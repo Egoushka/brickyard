@@ -20,7 +20,7 @@ question with one line per part. Re-indexing after an edit reparses only the fil
   <img alt="Terminal recording: brickyard on its own source: index, find, show, dups" src=".github/readme/demo-light.svg">
 </picture>
 
-<sub>Recorded by <code>readme-kit record</code> running the commands in <a href=".github/readme.toml">.github/readme.toml</a> on this repository's own source; the output is kept in <a href=".github/readme/demo.txt">.github/readme/demo.txt</a>.</sub>
+<sub>Recorded by <code>readme-kit record</code> running the commands in <a href=".github/readme/readme.toml">.github/readme/readme.toml</a> on this repository's own source; the output is kept in <a href=".github/readme/demo.txt">.github/readme/demo.txt</a>.</sub>
 
 ## Quickstart
 
