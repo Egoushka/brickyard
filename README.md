@@ -1,19 +1,82 @@
-# brickyard
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/readme/banner-dark.svg">
+  <img alt="brickyard: Ask your repository whether a part that does X already exists, and get one line per match: file, lines, kind, signature." src=".github/readme/banner-light.svg" width="100%">
+</picture>
 
-Code kept as a database of parts. Brickyard parses a repo with tree-sitter (Rust, Python, TypeScript, JavaScript, Go, C#), stores every definition in SQLite with content and shape hashes, and answers "is there already a part that does X?" in one line per part. Re-indexing after an edit reparses only the changed files.
+<p>
+  <a href="https://github.com/Egoushka/brickyard/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Egoushka/brickyard/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="Licence: MIT" src="https://img.shields.io/badge/licence-MIT-5f5a51"></a>
+</p>
 
+Ask your repository whether a part that does X already exists, and get one line per match: file, lines, kind, signature.
+
+Before writing a function, you or your coding agent should know whether the repository already has one. brickyard
+keeps the code as a database of parts: it parses the repository with tree-sitter (Rust, Python, TypeScript,
+JavaScript, Go, C#), stores every definition in SQLite with a content hash and a shape hash, and answers a plain-words
+question with one line per part. Re-indexing after an edit reparses only the files that changed.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/readme/demo-dark.svg">
+  <img alt="Terminal recording: brickyard on its own source: index, find, show, dups" src=".github/readme/demo-light.svg">
+</picture>
+
+<sub>Recorded by <code>readme-kit record</code> running the commands in <a href=".github/readme.toml">.github/readme.toml</a> on this repository's own source; the output is kept in <a href=".github/readme/demo.txt">.github/readme/demo.txt</a>.</sub>
+
+## Quickstart
+
+You need a Rust toolchain (1.85 or newer), a C compiler and git. There is no release binary yet, so this builds from a
+clone; the first build compiles the grammars and SQLite and takes a few minutes. Then brickyard indexes its own source
+and answers a question about it.
+
+```sh
+git clone https://github.com/Egoushka/brickyard && cd brickyard
+cargo install --locked --path .
+brickyard index
+brickyard find "hash the shape of a part"
+brickyard dups
 ```
-cargo install --path .
-brickyard find "parse config file"        # path:lines kind name  signature
-brickyard show src/config.rs:42           # that part's source
-brickyard dups                            # same-shape parts (renamed-variable clones)
-brickyard mcp                             # MCP server on stdio: find, show, dups, refresh
+
+### Use it from your coding agent
+
+`brickyard mcp` is an MCP server on stdio with four tools: `find`, `show`, `dups` and `refresh`. This part needs an MCP
+client (Claude Code, Cursor and others). Point it at the repository you want answers about:
+
+```text
+{"command": "brickyard", "args": ["mcp", "--root", "/path/to/repo"]}
 ```
 
-`--root DIR` picks the repo (default: current directory). The index lives in `$XDG_STATE_HOME/brickyard/`.
+## What it does
 
-MCP config: `{"command": "brickyard", "args": ["mcp", "--root", "/path/to/repo"]}`.
+- **Finds parts by what they do.** `brickyard find "parse config file"` searches names, signatures, doc comments and
+  paths with SQLite full-text search and prints `path:lines kind name signature`, one line per part.
+- **Shows one part.** `brickyard show src/config.rs:42` or `brickyard show parse_config` prints that part's current
+  source.
+- **Finds renamed-variable clones.** `brickyard dups` groups parts with the same shape hash, most duplicated lines
+  first.
+- **Stays current.** Every command refreshes the index first; only changed files are reparsed. The index lives in
+  `$XDG_STATE_HOME/brickyard/`, outside your working tree.
+- **Measures its own recall.** `brickyard eval` scores `find` on a labelled set and exits 1 below the baseline; CI runs
+  it on every change.
 
-Docs: <https://hrabovskyi.online/projects/brickyard/docs/>
+## What it does not do
 
-Design: [docs/superpowers/specs/2026-12-08-brickyard-design.md](docs/superpowers/specs/2026-12-08-brickyard-design.md). Licence: MIT.
+- It searches words, not meaning: no embeddings. A question phrased in words the code does not use can miss.
+- It does not run code, so it cannot tell that two differently shaped functions behave the same.
+- It has no server process, web page or UI: the command line and the MCP server are the whole interface.
+- It reads only the six languages above; other files are skipped.
+
+## Docs
+
+The guide (quickstart, MCP, reference, how it works, troubleshooting) is in [docs/guide](docs/guide/index.md) and on
+<https://hrabovskyi.online/projects/brickyard/docs/>. The design is in
+[docs/superpowers/specs/2026-12-08-brickyard-design.md](docs/superpowers/specs/2026-12-08-brickyard-design.md).
+
+## Help and feedback
+
+- **Something broke or surprised you:** [open an issue](https://github.com/Egoushka/brickyard/issues/new/choose) with
+  the output of `brickyard --version`, the command you ran and what it printed.
+- **A security problem:** follow the security policy linked from the issue page, not a public issue.
+
+## Licence
+
+[MIT](LICENSE).

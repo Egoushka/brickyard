@@ -1,0 +1,25 @@
+# README system (Egoushka/ci readme-kit): the banner, the promise line and the demo are drawn from this file.
+name = "brickyard"
+promise = "Ask your repository whether a part that does X already exists, and get one line per match: file, lines, kind, signature."
+kind = "tool"
+tags = ["Rust", "CLI", "MCP server", "tree-sitter + SQLite"]
+
+[demo]
+title = "brickyard on its own source: index, find, show, dups"
+cols = 72
+
+[[demo.step]]
+cmd = "brickyard index"
+
+[[demo.step]]
+cmd = "brickyard find \"hash the shape of a part\""
+
+[[demo.step]]
+cmd = "brickyard show src/store.rs:72"
+show = "1-8"
+
+[[demo.step]]
+cmd = "brickyard dups"
+
+[quickstart]
+image = "rust:1"
