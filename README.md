@@ -14,4 +14,6 @@ brickyard mcp                             # MCP server on stdio: find, show, dup
 
 MCP config: `{"command": "brickyard", "args": ["mcp", "--root", "/path/to/repo"]}`.
 
+Docs: <https://hrabovskyi.online/projects/brickyard/docs/>
+
 Design: [docs/superpowers/specs/2026-12-08-brickyard-design.md](docs/superpowers/specs/2026-12-08-brickyard-design.md). Licence: MIT.
