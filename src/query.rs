@@ -89,7 +89,7 @@ pub fn depth(store: &Store) -> Result<usize> {
 }
 
 /// Index of the last item kept: just before the largest relative drop between neighbours,
-/// but only when that drop stands out from this list's median drop; a flat list is kept whole.
+/// but only when that drop stands out from this list's other drops; a flat list is kept whole.
 pub fn largest_drop(values: &[f64]) -> usize {
     let keep_all = values.len().saturating_sub(1);
     if values.len() < 2 {
@@ -104,10 +104,14 @@ pub fn largest_drop(values: &[f64]) -> usize {
         .copied()
         .enumerate()
         .fold((0, f64::MIN), |b, (i, r)| if r > b.1 { (i, r) } else { b });
-    let mut sorted = ratios.clone();
-    sorted.sort_by(f64::total_cmp);
-    let median = sorted[(sorted.len() - 1) / 2]; // lower median
-    if top > median { best } else { keep_all }
+    // "Stands out": beyond the median drop by more than the drops' own median absolute deviation.
+    let lower_median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[(v.len() - 1) / 2]
+    };
+    let median = lower_median(ratios.clone());
+    let mad = lower_median(ratios.iter().map(|r| (r - median).abs()).collect());
+    if top - median > mad { best } else { keep_all }
 }
 
 /// Ranked candidates before the cut.
