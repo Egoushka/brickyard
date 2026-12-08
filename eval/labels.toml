@@ -1,0 +1,49 @@
+# Queries phrased by intent, not by the part's name. expect = qualified name (or its tail).
+[[case]]
+query = "try the call again after waiting longer each time"
+expect = "retry_with_backoff"
+[[case]]
+query = "compute the bill amount including tax"
+expect = "invoice_total"
+[[case]]
+query = "is the auth token past its expiry"
+expect = "isTokenExpired"
+[[case]]
+query = "turn a title into a url slug"
+expect = "slugify"
+[[case]]
+query = "hash file contents to detect changes"
+expect = "ChecksumFile"
+[[case]]
+query = "send an email to reset the password"
+expect = "SendPasswordReset"
+[[case]]
+query = "delay a callback until typing stops"
+expect = "debounce"
+[[case]]
+query = "store bytes under a key"
+expect = "BlobStore.Put"
+[[case]]
+query = "limit how often a key is allowed"
+expect = "RateLimiter.allow"
+[[case]]
+query = "split identifier into lowercase words"
+expect = "split_words"
+[[case]]
+query = "cut the result list where the score falls the most"
+expect = "largest_drop"
+[[case]]
+query = "re-index only files that changed on disk"
+expect = "Store.refresh"
+[[case]]
+query = "groups of cloned functions with renamed variables"
+expect = "dups"
+[[case]]
+query = "print the source code of one part"
+expect = "show"
+[[case]]
+query = "where the index database file is kept"
+expect = "default_db"
+[[case]]
+query = "add a row to the accounting book"
+expect = "Ledger.post_entry"

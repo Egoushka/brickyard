@@ -1,0 +1,17 @@
+# Calls the reusable in Egoushka/ci; change inputs there, not copies of the logic here (docs/contract.md).
+name: dependabot-automerge
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: [ci, agent-checks]
+    types: [completed]
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+  statuses: read
+jobs:
+  automerge:
+    uses: Egoushka/ci/.github/workflows/dependabot-automerge.yml@v1
+    secrets: inherit
