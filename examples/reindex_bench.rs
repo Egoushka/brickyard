@@ -1,6 +1,7 @@
 //! A1: one-file re-index on a synthetic 10k-file repo. Prints every timing; exits 1 when
 //! the edit reparses anything but one file, or costs more than the slowest no-op re-index
-//! plus the slowest single-file parse measured in this same run.
+//! plus the slowest re-index of that same file alone in a one-file store (parse, write and
+//! commit), both measured in this same run.
 
 use brickyard::store::Store;
 use std::fmt::Write;
@@ -40,16 +41,35 @@ fn main() -> anyhow::Result<()> {
     }
 
     let target = dir.path().join("m50/f5000.rs");
-    let mut src = std::fs::read_to_string(&target)?;
-    src.push_str("pub fn edited_part() -> u8 { 7 }\n");
-    std::fs::write(&target, src)?;
-    let edit = store.refresh()?;
-    let bar = noop_max + full.max_file_ms;
-    println!("edit   {edit}");
-    println!(
-        "bar    {bar:.1} ms = max noop {noop_max:.1} + max file parse {:.2}",
-        full.max_file_ms
+    let edited = format!(
+        "{}pub fn edited_part() -> u8 {{ 7 }}\n",
+        std::fs::read_to_string(&target)?
     );
+
+    // The same edit, alone: what writing one changed file costs on this machine.
+    let solo = tempfile::tempdir()?;
+    let solo_file = solo.path().join("f5000.rs");
+    std::fs::write(&solo_file, module(5000))?;
+    let mut solo_store = Store::open(solo.path(), Some(&solo.path().join(".bench.db")))?;
+    solo_store.refresh()?;
+    let mut solo_max = 0f64;
+    for n in 0..NOOP_SAMPLES {
+        let body = if n % 2 == 0 {
+            edited.clone()
+        } else {
+            module(5000)
+        };
+        std::fs::write(&solo_file, body)?;
+        let r = solo_store.refresh()?;
+        println!("solo{n}  {r}");
+        solo_max = solo_max.max(r.ms);
+    }
+
+    std::fs::write(&target, &edited)?;
+    let edit = store.refresh()?;
+    let bar = noop_max + solo_max;
+    println!("edit   {edit}");
+    println!("bar    {bar:.1} ms = max noop {noop_max:.1} + max one-file re-index {solo_max:.2}");
 
     if edit.reparsed != 1 {
         eprintln!("FAIL: edit reparsed {} files, expected 1", edit.reparsed);
