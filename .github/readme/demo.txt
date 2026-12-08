@@ -1,0 +1,21 @@
+$ brickyard index
+walked 14 reparsed 14 removed 0 parts 108 in 298.7 ms
+$ brickyard find "hash the shape of a part"
+src/parse.rs:279-314 fn hashes  fn hashes(node: Node, src: &[u8]) -> (String, String)
+src/parse.rs:390-397 fn tests.renamed_clone_shares_shape_not_content  fn renamed_clone_shares_shape_not_content()
+tests/cli.rs:48-61 fn a5_renamed_clone_is_grouped_and_different_shape_is_not  fn a5_renamed_clone_is_grouped_and_different_shape_is_not()
+src/query.rs:267-316 fn dups  pub fn dups(store: &Store, all: bool) -> Result<Vec<DupGroup>>
+$ brickyard show src/store.rs:72
+src/store.rs:72-85
+pub fn open(root: &Path, db: Option<&Path>) -> Result<Store> {
+        let root = root
+            .canonicalize()
+            .with_context(|| format!("root {}", root.display()))?;
+        let db = db
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| default_db(&root));
+…
+$ brickyard dups
+4 duplicated lines, 2 parts
+  src/query.rs:372-376 struct Case  pub struct Case
+  src/store.rs:11-14 struct Store  pub struct Store
