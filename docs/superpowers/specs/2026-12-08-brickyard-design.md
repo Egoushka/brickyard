@@ -48,10 +48,10 @@ The research's central finding (report.md:7-8): the catalogue is not the product
 
 ## Parts
 
-### 1. Parse (`src/lang.rs`, `src/parse.rs`)
+### 1. Parse (`src/parse.rs`, `src/parse.rs`)
 Tree-sitter grammars compiled in: Rust, Python, TypeScript/TSX, JavaScript, Go, C#. Each language lists its definition node kinds. A part carries: language, kind, qualified name (enclosing definitions joined by `.`), signature (text from the node start to its body, whitespace collapsed), doc (leading comments or Python docstring), line and byte span, `chash` = blake3 of leaf tokens without comments (formatting-insensitive identity), `shash` = blake3 of leaf kinds with identifiers and literals replaced (Type-2 clone key).
 
-### 2. Index store (`src/store.rs`, `src/index.rs`)
+### 2. Index store (`src/store.rs`, `src/store.rs`)
 SQLite (rusqlite, bundled, WAL) at `$XDG_STATE_HOME/brickyard/<blake3(root)>.db`, outside the repo. Tables: `files(path, mtime_ns, size, hash)`, `parts(...)`, `parts_fts` (FTS5: name words with camelCase/snake_case split, signature, doc, path words). Refresh: walk with `ignore` (honours .gitignore), stat each supported file; unchanged mtime+size skips; changed stat with same blake3 updates the stat only; otherwise reparse (rayon, parallel) and replace that file's parts in one transaction. Deleted files drop their parts. Every query refreshes first unless told not to, so answers are never stale.
 
 ### 3. Query API (`src/query.rs`)
@@ -71,7 +71,7 @@ rmcp stdio server, tools `find`, `show`, `dups`, `refresh`, with the same text o
 
 | ID | Check | Command | Fails when |
 |---|---|---|---|
-| A1 | One-file re-index on a 10k-file repo | `cargo run --release --example reindex_bench` (CI prints all timings) | a one-file edit reparses ≠ 1 file, or its time > max(no-op re-index samples) + max single-file parse time measured in the same run's full index |
+| A1 | One-file re-index on a 10k-file repo | `cargo run --release --example reindex_bench` (CI prints all timings) | a one-file edit reparses ≠ 1 file, or its time > max(no-op re-index samples) + max re-index of the same file alone in a one-file store (parse, write, commit), both measured in the same run |
 | A2 | Find recall on a labelled set | `brickyard eval eval/labels.toml --baseline eval/baseline.json` (CI) | recall@cut or recall@sqrt(N) below the last merged baseline (ratchet; first run records it) |
 | A3 | MCP round trip | `cargo test --test mcp` | `initialize`, `tools/list` (4 tools) or `tools/call find` returns no expected part |
 | A4 | Token-cheap output | `cargo test --test cli` | `find` output bytes ≥ the summed bytes of the hit parts' bodies (reading the answer must cost less than reading the code) |
