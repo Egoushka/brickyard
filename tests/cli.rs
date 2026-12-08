@@ -88,6 +88,7 @@ fn a6_edit_delete_and_rename_stay_correct() {
     let hits = query::find(&s, "token expired", &FindOpts::default()).unwrap();
     let h = hits.iter().find(|h| h.qname == "isTokenExpired").unwrap();
     assert_eq!(h.path, "auth.ts");
+    assert!(hits.iter().all(|h| h.path != "session.ts"));
 }
 
 #[test]
@@ -108,4 +109,37 @@ fn binary_find_and_show_round_trip() {
     assert!(found.contains("Mailer.SendPasswordReset"), "{found}");
     let shown = run(&["show", "slugify"]);
     assert!(shown.contains("toLowerCase()"), "{shown}");
+}
+
+#[test]
+fn show_matches_names_exactly_and_refuses_stale_spans() {
+    let dir = tempfile::tempdir().unwrap();
+    let py = dir.path().join("a.py");
+    std::fs::write(
+        &py,
+        "def helper():\n    return 1\n\n\nclass K:\n    def Helper(self):\n        return 2\n",
+    )
+    .unwrap();
+    let s = open(dir.path());
+    let one = query::show(&s, "helper").unwrap();
+    assert!(
+        one.contains("return 1") && !one.contains("parts named"),
+        "{one}"
+    );
+    std::fs::write(&py, "x = 1\n").unwrap();
+    let stale = query::show(&s, "a.py:6").unwrap();
+    assert!(stale.contains("changed since the index"), "{stale}");
+}
+
+#[test]
+fn flat_dups_are_all_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut src = String::new();
+    for (i, op) in ["+", "-", "*"].iter().enumerate() {
+        src +=
+            &format!("def f{i}(x):\n    return x {op} 1\n\ndef g{i}(y):\n    return y {op} 2\n\n");
+    }
+    std::fs::write(dir.path().join("a.py"), src).unwrap();
+    let s = open(dir.path());
+    assert_eq!(query::dups(&s, false).unwrap().len(), 3);
 }

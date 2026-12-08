@@ -49,7 +49,7 @@ enum Cmd {
         #[arg(long)]
         baseline: Option<PathBuf>,
         /// Write this run as the new baseline.
-        #[arg(long)]
+        #[arg(long, requires = "baseline")]
         write_baseline: bool,
     },
     /// MCP server on stdio.

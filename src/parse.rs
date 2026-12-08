@@ -129,21 +129,32 @@ fn collapse(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn walk(lang: Lang, node: Node, src: &[u8], scope: &mut Vec<String>, out: &mut Vec<Part>) {
-    let found = lang
-        .def_kind(node.kind())
-        .and_then(|k| part(lang, k, node, src, scope));
-    let pushed = found.is_some();
-    if let Some(p) = found {
-        scope.push(p.name.clone());
-        out.push(p);
+// Iterative: generated or minified files nest deeper than the thread stack allows.
+fn walk(lang: Lang, root: Node, src: &[u8], scope: &mut Vec<String>, out: &mut Vec<Part>) {
+    enum Step<'t> {
+        Visit(Node<'t>),
+        Leave,
     }
-    let mut c = node.walk();
-    for child in node.children(&mut c) {
-        walk(lang, child, src, scope, out);
-    }
-    if pushed {
-        scope.pop();
+    let mut stack = vec![Step::Visit(root)];
+    let mut cursor = root.walk();
+    while let Some(step) = stack.pop() {
+        let node = match step {
+            Step::Leave => {
+                scope.pop();
+                continue;
+            }
+            Step::Visit(n) => n,
+        };
+        let found = lang
+            .def_kind(node.kind())
+            .and_then(|k| part(lang, k, node, src, scope));
+        if let Some(p) = found {
+            scope.push(p.name.clone());
+            out.push(p);
+            stack.push(Step::Leave);
+        }
+        let kids: Vec<Node> = node.children(&mut cursor).collect();
+        stack.extend(kids.into_iter().rev().map(Step::Visit));
     }
 }
 
@@ -175,6 +186,15 @@ fn part(lang: Lang, kind: &'static str, node: Node, src: &[u8], scope: &[String]
         .or_else(|| node.child_by_field_name("value"));
     let sig_end = body.map_or(node.end_byte(), |b| b.start_byte());
     let sig = collapse(std::str::from_utf8(&src[node.start_byte()..sig_end]).unwrap_or(""));
+    let mut scope = scope.to_vec();
+    if lang == Lang::Go
+        && node.kind() == "method_declaration"
+        && let Some(t) = node
+            .child_by_field_name("receiver")
+            .and_then(go_receiver_type)
+    {
+        scope.push(text(t, src).to_string());
+    }
     let qname = if scope.is_empty() {
         name.clone()
     } else {
@@ -194,6 +214,20 @@ fn part(lang: Lang, kind: &'static str, node: Node, src: &[u8], scope: &[String]
         chash,
         shash,
     })
+}
+
+/// `func (b *BlobStore) Put` -> the `BlobStore` type identifier.
+fn go_receiver_type(receiver: Node) -> Option<Node> {
+    let mut stack = vec![receiver];
+    let mut cursor = receiver.walk();
+    while let Some(n) = stack.pop() {
+        if n.kind() == "type_identifier" {
+            return Some(n);
+        }
+        let kids: Vec<Node> = n.children(&mut cursor).collect();
+        stack.extend(kids.into_iter().rev());
+    }
+    None
 }
 
 fn is_comment(n: Node) -> bool {
@@ -329,6 +363,27 @@ mod tests {
         assert_eq!(names, ["add", "Foo", "Foo.bar"]);
         assert_eq!(p[0].doc, "Adds.");
         assert_eq!(p[0].sig, "fn add(a: i32) -> i32");
+    }
+
+    #[test]
+    fn go_method_is_qualified_by_receiver_type() {
+        let p = parse(
+            Lang::Go,
+            b"package s\nfunc (b *BlobStore) Put(k string) error { return nil }\n",
+        );
+        assert_eq!(p[0].qname, "BlobStore.Put");
+    }
+
+    #[test]
+    fn deep_nesting_does_not_overflow_the_stack() {
+        let depth = 100_000;
+        let src = format!(
+            "const x = {}{};\nfunction after() {{}}\n",
+            "[".repeat(depth),
+            "]".repeat(depth)
+        );
+        let p = parse(Lang::JavaScript, src.as_bytes());
+        assert!(p.iter().any(|p| p.name == "after"));
     }
 
     #[test]

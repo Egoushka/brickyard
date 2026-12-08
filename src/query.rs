@@ -88,19 +88,26 @@ pub fn depth(store: &Store) -> Result<usize> {
     Ok(((part_count(store)? as f64).sqrt().ceil() as usize).max(1))
 }
 
-/// Index of the last item kept: just before the largest relative drop between neighbours.
+/// Index of the last item kept: just before the largest relative drop between neighbours,
+/// but only when that drop stands out from this list's median drop; a flat list is kept whole.
 pub fn largest_drop(values: &[f64]) -> usize {
+    let keep_all = values.len().saturating_sub(1);
     if values.len() < 2 {
-        return values.len().saturating_sub(1);
+        return keep_all;
     }
-    let mut best = (0, f64::MIN);
-    for i in 0..values.len() - 1 {
-        let ratio = values[i] / values[i + 1].max(f64::MIN_POSITIVE);
-        if ratio > best.1 {
-            best = (i, ratio);
-        }
-    }
-    best.0
+    let ratios: Vec<f64> = values
+        .windows(2)
+        .map(|w| w[0] / w[1].max(f64::MIN_POSITIVE))
+        .collect();
+    let (best, top) = ratios
+        .iter()
+        .copied()
+        .enumerate()
+        .fold((0, f64::MIN), |b, (i, r)| if r > b.1 { (i, r) } else { b });
+    let mut sorted = ratios.clone();
+    sorted.sort_by(f64::total_cmp);
+    let median = sorted[(sorted.len() - 1) / 2]; // lower median
+    if top > median { best } else { keep_all }
 }
 
 /// Ranked candidates before the cut.
@@ -132,7 +139,7 @@ pub fn candidates(store: &Store, query: &str, opts: &FindOpts, n: usize) -> Resu
         args.push(l.clone());
         write!(sql, " AND p.lang = ?{}", args.len())?;
     }
-    write!(sql, " ORDER BY s DESC LIMIT {n}")?;
+    write!(sql, " ORDER BY s DESC LIMIT {}", n.min(i64::MAX as usize))?;
     let mut st = store.conn.prepare(&sql)?;
     let rows = st.query_map(params_from_iter(args.iter()), |r| {
         Ok(Hit {
@@ -206,7 +213,7 @@ pub fn show(store: &Store, at: &str) -> Result<String> {
             }
             None => {
                 st = store.conn.prepare(&format!(
-                    "{base} WHERE p.qname = ?1 OR p.name = ?1 OR p.qname LIKE '%.' || ?1
+                    "{base} WHERE p.qname = ?1 OR p.name = ?1 OR substr(p.qname, -(length(?1) + 1)) = '.' || ?1
                      ORDER BY f.path, p.start_line"
                 ))?;
                 st.query_map([at], map)?.collect::<rusqlite::Result<_>>()?
@@ -218,7 +225,20 @@ pub fn show(store: &Store, at: &str) -> Result<String> {
         [(h, a, b)] => {
             let src = std::fs::read(store.root.join(&h.path))
                 .with_context(|| format!("read {}", h.path))?;
-            let body = String::from_utf8_lossy(&src[*a as usize..*b as usize]);
+            let indexed: String =
+                store
+                    .conn
+                    .query_row("SELECT hash FROM files WHERE path = ?1", [&h.path], |r| {
+                        r.get(0)
+                    })?;
+            let span = src.get(*a as usize..*b as usize);
+            let (true, Some(span)) = (blake3::hash(&src).to_hex()[..32] == indexed, span) else {
+                return Ok(format!(
+                    "{} changed since the index; refresh and retry\n",
+                    h.path
+                ));
+            };
+            let body = String::from_utf8_lossy(span);
             Ok(format!(
                 "{}:{}-{}\n{}\n",
                 h.path, h.start_line, h.end_line, body
@@ -326,10 +346,16 @@ pub fn stats(store: &Store) -> Result<String> {
             ))
         })?
         .collect::<rusqlite::Result<_>>()?;
+    let db_bytes: i64 = store.conn.query_row(
+        "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
+        [],
+        |r| r.get(0),
+    )?;
     Ok(format!(
-        "files {files} parts {} ({})\n",
+        "files {files} parts {} ({}) db {} KiB\n",
         part_count(store)?,
-        langs.join(", ")
+        langs.join(", "),
+        db_bytes / 1024
     ))
 }
 
@@ -399,5 +425,8 @@ mod tests {
         assert_eq!(largest_drop(&[9.0, 8.5, 2.0, 1.9]), 1);
         assert_eq!(largest_drop(&[5.0]), 0);
         assert_eq!(largest_drop(&[10.0, 1.0, 0.9]), 0);
+        // No drop stands out: keep everything.
+        assert_eq!(largest_drop(&[3.0, 3.0, 3.0]), 2);
+        assert_eq!(largest_drop(&[2.0, 2.0]), 1);
     }
 }
