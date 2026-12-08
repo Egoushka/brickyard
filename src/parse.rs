@@ -39,6 +39,21 @@ impl Lang {
         }
     }
 
+    pub const ALL: [Lang; 7] = [
+        Lang::Rust,
+        Lang::Python,
+        Lang::TypeScript,
+        Lang::Tsx,
+        Lang::JavaScript,
+        Lang::Go,
+        Lang::CSharp,
+    ];
+
+    /// Whether the compiled-in grammar can be loaded into a parser.
+    pub fn grammar_loads(self) -> bool {
+        Parser::new().set_language(&self.grammar()).is_ok()
+    }
+
     fn grammar(self) -> Language {
         match self {
             Lang::Rust => tree_sitter_rust::LANGUAGE.into(),

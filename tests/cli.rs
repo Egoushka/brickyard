@@ -143,3 +143,67 @@ fn flat_dups_are_all_kept() {
     let s = open(dir.path());
     assert_eq!(query::dups(&s, false).unwrap().len(), 3);
 }
+
+mod doctor {
+    use std::process::{Command, Output};
+
+    const PLANTED: [&str; 6] = [
+        "ghp_PLANTEDfakeTOKEN0123456789abcdef",
+        "planted-secret-value-9f3a",
+        "fakepass-planted-77",
+        "planted-host-key-5e1c",
+        "172.16.9.9",
+        "plantedbox.lab",
+    ];
+
+    fn doctor(root: &std::path::Path, home: &std::path::Path, extra: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_brickyard"))
+            .arg("doctor")
+            .args(extra)
+            .arg("--root")
+            .arg(root)
+            .env_clear()
+            .env("HOME", home)
+            .env("XDG_STATE_HOME", home.join(format!("state-{}", PLANTED[0])))
+            .env("BRICKYARD_API_TOKEN", PLANTED[1])
+            .env("DB_PASSWORD", PLANTED[2])
+            .env("SOME_API_KEY", PLANTED[3])
+            .env(
+                "UPSTREAM",
+                format!(
+                    "https://user:{}@{}/x {}",
+                    PLANTED[2], PLANTED[5], PLANTED[4]
+                ),
+            )
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn report_has_sections_and_leaks_no_planted_secret() {
+        let home = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let out = doctor(root.path(), home.path(), &[]);
+        let text = String::from_utf8_lossy(&out.stdout).to_string()
+            + &String::from_utf8_lossy(&out.stderr);
+        for section in ["## Tool", "## Platform", "## Configuration", "## Checks"] {
+            assert!(text.contains(section), "missing {section}:\n{text}");
+        }
+        for secret in PLANTED {
+            assert!(!text.contains(secret), "{secret} leaked:\n{text}");
+        }
+        let home_str = home.path().to_string_lossy().to_string();
+        assert!(!text.contains(&home_str), "home path leaked:\n{text}");
+        assert!(out.status.success(), "{text}");
+    }
+
+    #[test]
+    fn exits_1_when_a_check_fails() {
+        let home = tempfile::tempdir().unwrap();
+        let missing = home.path().join("no-such-root");
+        let out = doctor(&missing, home.path(), &[]);
+        assert_eq!(out.status.code(), Some(1));
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("repo root: fail"), "{text}");
+    }
+}

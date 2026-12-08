@@ -54,10 +54,17 @@ enum Cmd {
     },
     /// MCP server on stdio.
     Mcp,
+    /// Print a redacted, paste-able report for bug reports; exits 1 when a check fails. Sends nothing anywhere.
+    Doctor,
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Cmd::Doctor = cli.cmd {
+        let (report, ok) = brickyard::doctor::report(&cli.root, cli.db.as_deref());
+        print!("{report}");
+        std::process::exit(if ok { 0 } else { 1 });
+    }
     let mut store = Store::open(&cli.root, cli.db.as_deref())?;
     if let Cmd::Mcp = cli.cmd {
         let rt = tokio::runtime::Runtime::new()?;
@@ -111,7 +118,7 @@ fn main() -> Result<()> {
             }
             return Ok(());
         }
-        Cmd::Index | Cmd::Mcp => unreachable!("handled above"),
+        Cmd::Index | Cmd::Mcp | Cmd::Doctor => unreachable!("handled above"),
     };
     print!("{out}");
     Ok(())
