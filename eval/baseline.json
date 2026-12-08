@@ -1,0 +1,10 @@
+{
+  "cases": 16,
+  "recall_cut": 0.75,
+  "recall_depth": 0.8125,
+  "misses": [
+    "BlobStore.Put",
+    "default_db",
+    "Ledger.post_entry"
+  ]
+}

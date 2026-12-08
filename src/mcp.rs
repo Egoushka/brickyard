@@ -1,0 +1,109 @@
+//! MCP server on stdio: the same verbs and text output as the CLI.
+
+use crate::query::{self, FindOpts};
+use crate::store::Store;
+use rmcp::{
+    ServerHandler, ServiceExt,
+    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
+    model::{InitializeResult, ServerCapabilities},
+    tool, tool_handler, tool_router,
+};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use std::sync::Mutex;
+
+pub struct Server {
+    store: Mutex<Store>,
+    tool_router: ToolRouter<Self>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct FindArgs {
+    /// What the code does, in plain words or identifiers ("retry with backoff", "parseConfig").
+    query: String,
+    /// Only this part kind: fn, method, class, struct, trait, interface, type, enum, impl.
+    kind: Option<String>,
+    /// Only this language: rust, python, typescript, javascript, go, csharp.
+    lang: Option<String>,
+    /// Exact number of results; omit to cut at the largest score drop.
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ShowArgs {
+    /// `path:line` from a find result, or a part's (qualified) name.
+    at: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct DupsArgs {
+    /// List every same-shape group instead of cutting at the largest drop.
+    all: Option<bool>,
+}
+
+impl Server {
+    fn with<F: FnOnce(&mut Store) -> anyhow::Result<String>>(&self, f: F) -> String {
+        let mut store = match self.store.lock() {
+            Ok(s) => s,
+            Err(p) => p.into_inner(),
+        };
+        let run = store.refresh().and_then(|_| f(&mut store));
+        run.unwrap_or_else(|e| format!("error: {e:#}\n"))
+    }
+}
+
+#[tool_router]
+impl Server {
+    pub fn new(store: Store) -> Self {
+        Server {
+            store: Mutex::new(store),
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    #[tool(
+        description = "Find existing code parts (functions, methods, types) by what they do. Call this before writing a new function. One line per part: path:lines kind name signature."
+    )]
+    async fn find(&self, Parameters(a): Parameters<FindArgs>) -> String {
+        let opts = FindOpts {
+            kind: a.kind,
+            lang: a.lang,
+            limit: a.limit,
+        };
+        self.with(|s| Ok(query::lines(&query::find(s, &a.query, &opts)?)))
+    }
+
+    #[tool(description = "Show the current source of one part, by path:line or name.")]
+    async fn show(&self, Parameters(a): Parameters<ShowArgs>) -> String {
+        self.with(|s| query::show(s, &a.at))
+    }
+
+    #[tool(
+        description = "Groups of same-shape parts (clones that differ only in names and literals), most duplicated lines first."
+    )]
+    async fn dups(&self, Parameters(a): Parameters<DupsArgs>) -> String {
+        self.with(|s| Ok(query::dup_lines(&query::dups(s, a.all.unwrap_or(false))?)))
+    }
+
+    #[tool(
+        description = "Re-index changed files now and report counts. Other tools already refresh first."
+    )]
+    async fn refresh(&self) -> String {
+        self.with(|s| Ok(format!("{}\n{}", s.refresh()?, query::stats(s)?)))
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for Server {
+    fn get_info(&self) -> InitializeResult {
+        InitializeResult::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
+            "brickyard: a database of this repo's code parts. Before writing a function, call find with what it should do; reuse a hit via show.",
+        )
+    }
+}
+
+pub async fn serve(store: Store) -> anyhow::Result<()> {
+    let service = Server::new(store).serve(rmcp::transport::stdio()).await?;
+    service.waiting().await?;
+    Ok(())
+}
