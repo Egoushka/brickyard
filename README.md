@@ -22,10 +22,19 @@ question with one line per part. Re-indexing after an edit reparses only the fil
 
 <sub>Recorded by <code>readme-kit record</code> running the commands in <a href=".github/readme/readme.toml">.github/readme/readme.toml</a> on this repository's own source; the output is kept in <a href=".github/readme/demo.txt">.github/readme/demo.txt</a>.</sub>
 
+## Install
+
+```sh
+curl -fsSL https://github.com/Egoushka/brickyard/releases/latest/download/install.sh | sh
+```
+
+The script picks the build for your OS and CPU, checks its sha256 and puts `brickyard` in `~/.local/bin` (`INSTALL_DIR` changes it). First run, in any repository: `brickyard index` then `brickyard find "parse config file"`.
+
+Something wrong? `brickyard doctor` prints a redacted report to paste into an issue. It sends nothing anywhere.
+
 ## Quickstart
 
-You need a Rust toolchain (1.85 or newer), a C compiler and git. There is no release binary yet, so this builds from a
-clone; the first build compiles the grammars and SQLite and takes a few minutes. Then brickyard indexes its own source
+You need a Rust toolchain (1.85 or newer), a C compiler and git. This builds from source; the first build compiles the grammars and SQLite and takes a few minutes. Then brickyard indexes its own source
 and answers a question about it.
 
 ```sh
