@@ -1,0 +1,111 @@
+//! A4 (token-cheap output), A5 (clone seed), A6 (incremental correctness).
+
+use brickyard::query::{self, FindOpts};
+use brickyard::store::Store;
+use std::path::Path;
+use std::process::Command;
+
+fn fixtures(dir: &Path) {
+    for f in std::fs::read_dir("tests/fixtures").unwrap() {
+        let f = f.unwrap();
+        std::fs::copy(f.path(), dir.join(f.file_name())).unwrap();
+    }
+}
+
+fn open(dir: &Path) -> Store {
+    let mut s = Store::open(dir, Some(&dir.join(".by.db"))).unwrap();
+    s.refresh().unwrap();
+    s
+}
+
+fn names(s: &Store, q: &str) -> Vec<String> {
+    let opts = FindOpts {
+        limit: Some(query::depth(s).unwrap()),
+        ..Default::default()
+    };
+    query::find(s, q, &opts)
+        .unwrap()
+        .into_iter()
+        .map(|h| h.qname)
+        .collect()
+}
+
+#[test]
+fn a4_find_output_is_smaller_than_the_code_it_points_at() {
+    let dir = tempfile::tempdir().unwrap();
+    fixtures(dir.path());
+    let s = open(dir.path());
+    for q in ["retry with backoff", "debounce typing", "invoice total tax"] {
+        let hits = query::find(&s, q, &FindOpts::default()).unwrap();
+        assert!(!hits.is_empty(), "{q}: no hits");
+        let out = query::lines(&hits).len() as i64;
+        let bodies: i64 = hits.iter().map(|h| h.bytes).sum();
+        assert!(out < bodies, "{q}: output {out} bytes >= bodies {bodies}");
+    }
+}
+
+#[test]
+fn a5_renamed_clone_is_grouped_and_different_shape_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    fixtures(dir.path());
+    let s = open(dir.path());
+    let groups = query::dups(&s, true).unwrap();
+    let group_of = |n: &str| {
+        groups
+            .iter()
+            .position(|g| g.members.iter().any(|h| h.qname == n))
+    };
+    let a = group_of("invoice_total").expect("invoice_total not grouped");
+    assert_eq!(group_of("sum_order_lines"), Some(a));
+    assert_eq!(group_of("retry_with_backoff"), None);
+}
+
+#[test]
+fn a6_edit_delete_and_rename_stay_correct() {
+    let dir = tempfile::tempdir().unwrap();
+    fixtures(dir.path());
+    let mut s = open(dir.path());
+    assert!(names(&s, "checksum file").contains(&"ChecksumFile".to_string()));
+
+    // Edit: rename a function inside a file.
+    let go = dir.path().join("storage.go");
+    let src = std::fs::read_to_string(&go).unwrap();
+    std::fs::write(&go, src.replace("ChecksumFile", "DigestFile")).unwrap();
+    let r = s.refresh().unwrap();
+    assert_eq!(r.reparsed, 1, "{r}");
+    assert!(!names(&s, "checksum file").contains(&"ChecksumFile".to_string()));
+    assert!(names(&s, "digest file").contains(&"DigestFile".to_string()));
+
+    // Delete a file.
+    std::fs::remove_file(dir.path().join("dom.js")).unwrap();
+    let r = s.refresh().unwrap();
+    assert_eq!(r.removed, 1, "{r}");
+    assert!(!names(&s, "debounce").contains(&"debounce".to_string()));
+
+    // Rename a file: the part moves to the new path.
+    std::fs::rename(dir.path().join("session.ts"), dir.path().join("auth.ts")).unwrap();
+    s.refresh().unwrap();
+    let hits = query::find(&s, "token expired", &FindOpts::default()).unwrap();
+    let h = hits.iter().find(|h| h.qname == "isTokenExpired").unwrap();
+    assert_eq!(h.path, "auth.ts");
+}
+
+#[test]
+fn binary_find_and_show_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    fixtures(dir.path());
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_brickyard"))
+            .args(["--root", dir.path().to_str().unwrap(), "--db"])
+            .arg(dir.path().join(".by.db"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap()
+    };
+    let found = run(&["find", "send password reset email"]);
+    assert!(found.contains("Mailer.SendPasswordReset"), "{found}");
+    let shown = run(&["show", "slugify"]);
+    assert!(shown.contains("toLowerCase()"), "{shown}");
+}
