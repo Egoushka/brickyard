@@ -48,10 +48,10 @@ The research's central finding (report.md:7-8): the catalogue is not the product
 
 ## Parts
 
-### 1. Parse (`src/parse.rs`, `src/parse.rs`)
+### 1. Parse (`src/parse.rs`)
 Tree-sitter grammars compiled in: Rust, Python, TypeScript/TSX, JavaScript, Go, C#. Each language lists its definition node kinds. A part carries: language, kind, qualified name (enclosing definitions joined by `.`), signature (text from the node start to its body, whitespace collapsed), doc (leading comments or Python docstring), line and byte span, `chash` = blake3 of leaf tokens without comments (formatting-insensitive identity), `shash` = blake3 of leaf kinds with identifiers and literals replaced (Type-2 clone key).
 
-### 2. Index store (`src/store.rs`, `src/store.rs`)
+### 2. Index store (`src/store.rs`)
 SQLite (rusqlite, bundled, WAL) at `$XDG_STATE_HOME/brickyard/<blake3(root)>.db`, outside the repo. Tables: `files(path, mtime_ns, size, hash)`, `parts(...)`, `parts_fts` (FTS5: name words with camelCase/snake_case split, signature, doc, path words). Refresh: walk with `ignore` (honours .gitignore), stat each supported file; unchanged mtime+size skips; changed stat with same blake3 updates the stat only; otherwise reparse (rayon, parallel) and replace that file's parts in one transaction. Deleted files drop their parts. Every query refreshes first unless told not to, so answers are never stale.
 
 ### 3. Query API (`src/query.rs`)
