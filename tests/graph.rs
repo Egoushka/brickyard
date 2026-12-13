@@ -127,3 +127,108 @@ fn edges_follow_an_edit_without_a_stale_leftover() {
     std::fs::remove_file(dir.path().join("web/package.json")).unwrap();
     assert!(!map(dir.path(), &[]).contains("planted-web"));
 }
+
+fn repo_with(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, text) in files {
+        let p = dir.path().join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    dir
+}
+
+const CARGO: (&str, &str) = (
+    "Cargo.toml",
+    "[package]\nname = \"p\"\nversion = \"0.1.0\"\n",
+);
+
+#[test]
+fn rust_super_and_crate_start_from_the_module_the_file_is_in() {
+    let dir = repo_with(&[
+        CARGO,
+        ("src/lib.rs", "mod a;\nmod c;\n"),
+        ("src/a/mod.rs", "mod b;\nmod c;\n"),
+        ("src/a/b.rs", "use super::c::f;\nfn g() { f() }\n"),
+        ("src/c.rs", "pub fn f() {}\n"),
+        ("src/a/c.rs", "pub fn f() {}\n"),
+        (
+            "src/bin/x.rs",
+            "mod y;\nuse crate::y::h;\nfn main() { h() }\n",
+        ),
+        ("src/bin/y.rs", "pub fn h() {}\n"),
+        ("src/y.rs", "pub fn h() {}\n"),
+    ]);
+    let m = map(dir.path(), &[]);
+    assert!(
+        m.contains("imports src/a/b.rs -> src/a/c.rs [exact]"),
+        "{m}"
+    );
+    assert!(
+        m.contains("calls src/a/b.rs::g -> src/a/c.rs::f [exact]"),
+        "{m}"
+    );
+    assert!(!m.contains("src/a/b.rs -> src/c.rs"), "{m}");
+    assert!(
+        m.contains("imports src/bin/x.rs -> src/bin/y.rs [exact]"),
+        "{m}"
+    );
+    assert!(!m.contains("src/bin/x.rs -> src/y.rs"), "{m}");
+}
+
+#[test]
+fn a_bare_call_does_not_reach_a_method_and_a_library_name_is_not_exact() {
+    let dir = repo_with(&[
+        (
+            "app/x.py",
+            "class K:\n    def open(self):\n        return open(\"f\")\n\n\ndef top():\n    return open(\"x\")\n",
+        ),
+        (
+            "app/m.py",
+            "from json import loads\n\n\ndef parse(t):\n    return loads(t)\n",
+        ),
+        ("tools/json.py", "def loads(t):\n    return t\n"),
+    ]);
+    let m = map(dir.path(), &[]);
+    assert!(
+        !m.contains("K.open"),
+        "a builtin call is not a call of the method: {m}"
+    );
+    assert!(
+        !m.lines().any(|l| l.starts_with("calls app/x.py::top")),
+        "{m}"
+    );
+    assert!(
+        m.contains("imports app/m.py -> tools/json.py [by-name]"),
+        "{m}"
+    );
+    assert!(
+        m.contains("calls app/m.py::parse -> tools/json.py::loads [by-name]"),
+        "{m}"
+    );
+}
+
+#[test]
+fn self_call_reaches_the_method_of_its_own_class() {
+    let dir = repo_with(&[(
+        "app/x.py",
+        "class A:\n    def go(self):\n        return self.run()\n\n    def run(self):\n        return 1\n\n\nclass B:\n    def run(self):\n        return 2\n",
+    )]);
+    let m = map(dir.path(), &[]);
+    assert!(
+        m.contains("calls app/x.py::A.go -> app/x.py::A.run [exact]"),
+        "{m}"
+    );
+    assert!(!m.contains("A.go -> app/x.py::B.run"), "{m}");
+}
+
+#[test]
+fn two_parts_on_one_line_are_not_nested() {
+    let dir = repo_with(&[(
+        "min.js",
+        "function a(){ return 1 } function b(){ return 2 }\n",
+    )]);
+    let m = map(dir.path(), &[]);
+    assert!(!m.contains("    unit a"), "{m}");
+    assert!(m.contains("unit min.js  parts 2"), "{m}");
+}

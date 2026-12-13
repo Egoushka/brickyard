@@ -33,6 +33,11 @@ struct Part {
     qname: String,
     start: i64,
     end: i64,
+    /// Byte span: containment is decided on bytes, two parts on one line are not nested by line numbers.
+    sb: i64,
+    eb: i64,
+    /// Innermost part whose span holds this one.
+    parent: Option<usize>,
     calls: Vec<(String, String)>,
 }
 
@@ -80,9 +85,9 @@ impl Repo {
         let mut parts: Vec<Part> = Vec::new();
         let mut by_id: HashMap<i64, usize> = HashMap::new();
         let mut st = store.conn.prepare(
-            "SELECT p.id, p.file_id, p.kind, p.name, p.qname, p.start_line, p.end_line
+            "SELECT p.id, p.file_id, p.kind, p.name, p.qname, p.start_line, p.end_line, p.start_byte, p.end_byte
              FROM parts p JOIN files f ON f.id = p.file_id WHERE f.repo = ?1
-             ORDER BY f.path, p.start_line, p.end_line DESC, p.id",
+             ORDER BY f.path, p.start_byte, p.end_byte DESC, p.id",
         )?;
         for r in st.query_map([repo], |r| {
             Ok((
@@ -93,9 +98,11 @@ impl Repo {
                 r.get::<_, String>(4)?,
                 r.get::<_, i64>(5)?,
                 r.get::<_, i64>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, i64>(8)?,
             ))
         })? {
-            let (id, fid, kind, name, qname, start, end) = r?;
+            let (id, fid, kind, name, qname, start, end, sb, eb) = r?;
             let Some(&file) = at.get(&fid) else { continue };
             by_id.insert(id, parts.len());
             parts.push(Part {
@@ -105,8 +112,23 @@ impl Repo {
                 qname,
                 start,
                 end,
+                sb,
+                eb,
+                parent: None,
                 calls: Vec::new(),
             });
+        }
+        // Parents: parts are in (file, start, end desc) order, so a stack of open spans finds the innermost holder.
+        let mut open: Vec<usize> = Vec::new();
+        for i in 0..parts.len() {
+            while open.last().is_some_and(|&o| {
+                parts[o].file != parts[i].file
+                    || !(parts[o].sb <= parts[i].sb && parts[i].eb <= parts[o].eb)
+            }) {
+                open.pop();
+            }
+            parts[i].parent = open.last().copied();
+            open.push(i);
         }
         let mut st = store.conn.prepare(
             "SELECT r.part_id, r.name, r.recv FROM refs r JOIN parts p ON p.id = r.part_id
@@ -184,17 +206,113 @@ fn normalize(path: &str) -> Option<String> {
 
 type Found = Vec<(String, &'static str)>;
 
+/// Lookups built once per repo so resolving an import never scans every file.
+struct Ctx<'a> {
+    repo: &'a Repo,
+    paths: HashSet<&'a str>,
+    dirs: HashSet<String>,
+    /// Every `/`-suffix of a python module path without its extension (`a/b/c`, `b/c`, `c`) to the files.
+    py: HashMap<String, Vec<&'a str>>,
+    /// Directories by last segment, for go import paths.
+    dirs_by_leaf: HashMap<String, Vec<String>>,
+    file_module: Vec<Option<usize>>,
+}
+
+impl<'a> Ctx<'a> {
+    fn new(repo: &'a Repo) -> Ctx<'a> {
+        let paths: HashSet<&str> = repo.files.iter().map(|f| f.path.as_str()).collect();
+        let mut dirs: HashSet<String> = HashSet::new();
+        let mut py: HashMap<String, Vec<&str>> = HashMap::new();
+        for f in &repo.files {
+            let mut d = dir_of(&f.path);
+            while !d.is_empty() {
+                dirs.insert(d.to_string());
+                d = dir_of(d);
+            }
+            if let Some(m) = f.path.strip_suffix(".py") {
+                let mut rest = m.strip_suffix("/__init__").unwrap_or(m);
+                loop {
+                    py.entry(rest.to_string())
+                        .or_default()
+                        .push(f.path.as_str());
+                    match rest.split_once('/') {
+                        Some((_, tail)) => rest = tail,
+                        None => break,
+                    }
+                }
+            }
+        }
+        let mut dirs_by_leaf: HashMap<String, Vec<String>> = HashMap::new();
+        for d in &dirs {
+            let leaf = d.rsplit('/').next().unwrap_or(d);
+            dirs_by_leaf
+                .entry(leaf.to_string())
+                .or_default()
+                .push(d.clone());
+        }
+        let file_module = repo.files.iter().map(|f| repo.module_of(&f.path)).collect();
+        Ctx {
+            repo,
+            paths,
+            dirs,
+            py,
+            dirs_by_leaf,
+            file_module,
+        }
+    }
+
+    fn module(&self, path: &str) -> Option<&Module> {
+        let i = self
+            .repo
+            .files
+            .binary_search_by(|f| f.path.as_str().cmp(path))
+            .ok()?;
+        self.file_module[i].map(|m| &self.repo.modules[m])
+    }
+}
+
+/// Is this Rust file the root of a crate (lib, main, a bin, test, example or bench target)? Its `mod x;` lives beside it.
+fn rust_crate_root(path: &str) -> bool {
+    let leaf = path.rsplit('/').next().unwrap_or(path);
+    let dir = dir_of(path);
+    let last = dir.rsplit('/').next().unwrap_or(dir);
+    matches!(leaf, "lib.rs" | "main.rs" | "build.rs")
+        || matches!(last, "tests" | "examples" | "benches")
+        || (last == "bin" && dir_of(dir).ends_with("src"))
+}
+
+/// Directory where the child modules of a Rust file live.
+fn rust_child_dir(path: &str) -> String {
+    let leaf = path.rsplit('/').next().unwrap_or(path);
+    if leaf == "mod.rs" || rust_crate_root(path) {
+        dir_of(path).to_string()
+    } else {
+        path.strip_suffix(".rs").unwrap_or(path).to_string()
+    }
+}
+
+/// Directory of the root module a `crate::` path starts from, for the file it is written in.
+fn rust_crate_dir(path: &str, module_dir: &str) -> String {
+    let dir = dir_of(path);
+    if rust_crate_root(path) {
+        return dir.to_string();
+    }
+    // Inside a multi-file bin (`src/bin/x/..`) or a test/example/bench directory: that directory's root.
+    for (i, seg) in dir.split('/').enumerate() {
+        if matches!(seg, "tests" | "examples" | "benches") {
+            return dir.split('/').take(i + 1).collect::<Vec<_>>().join("/");
+        }
+    }
+    join(module_dir, "src")
+}
+
 /// Files an import spec names, as repo paths (a trailing `/` names a directory), each with how it was found.
-fn resolve_import(
-    repo: &Repo,
-    paths: &HashSet<&str>,
-    dirs: &HashSet<String>,
-    from: &str,
-    spec: &str,
-) -> Found {
+/// `exact` only where the path names one file under the language's own rules; a suffix match is a guess.
+fn resolve_import(cx: &Ctx, from: &str, spec: &str) -> Found {
     let Some((lang, s)) = spec.split_once(':') else {
         return Vec::new();
     };
+    let (paths, repo) = (&cx.paths, cx.repo);
     let first = |cands: Vec<String>| -> Found {
         cands
             .into_iter()
@@ -202,6 +320,8 @@ fn resolve_import(
             .map(|c| vec![(c, "exact")])
             .unwrap_or_default()
     };
+    let module = cx.module(from);
+    let module_dir = module.map_or("", |m| m.dir.as_str());
     match lang {
         "ts" if s.starts_with('.') => {
             let Some(base) = normalize(&join(dir_of(from), s)) else {
@@ -234,27 +354,33 @@ fn resolve_import(
                 let p = join(&base, &rel);
                 return first(vec![format!("{p}.py"), format!("{p}/__init__.py")]);
             }
-            let direct = first(vec![format!("{rel}.py"), format!("{rel}/__init__.py")]);
+            // Absolute: exact from the importer's own package root (its pyproject directory) or the repo root;
+            // a file found only by suffix may be shadowing a library of the same name, so it is a guess.
+            let own = join(module_dir, &rel);
+            let direct = first(vec![
+                format!("{own}.py"),
+                format!("{own}/__init__.py"),
+                format!("{rel}.py"),
+                format!("{rel}/__init__.py"),
+            ]);
             if !direct.is_empty() {
                 return direct;
             }
-            let (a, b) = (format!("/{rel}.py"), format!("/{rel}/__init__.py"));
-            let found: Vec<&&str> = paths
-                .iter()
-                .filter(|p| (p.ends_with(&a) || p.ends_with(&b)) && **p != from)
-                .collect();
-            let how = if found.len() == 1 { "exact" } else { "by-name" };
-            let mut out: Found = found.into_iter().map(|p| (p.to_string(), how)).collect();
+            let mut out: Found = cx
+                .py
+                .get(&rel)
+                .map(|v| {
+                    v.iter()
+                        .filter(|p| **p != from)
+                        .map(|p| (p.to_string(), "by-name"))
+                        .collect()
+                })
+                .unwrap_or_default();
             out.sort();
             out
         }
         "mod" => {
-            let leaf = from.rsplit('/').next().unwrap_or(from);
-            let d = if matches!(leaf, "lib.rs" | "main.rs" | "mod.rs") {
-                dir_of(from).to_string()
-            } else {
-                from.strip_suffix(".rs").unwrap_or(from).to_string()
-            };
+            let d = rust_child_dir(from);
             first(vec![
                 format!("{}.rs", join(&d, s)),
                 format!("{}/mod.rs", join(&d, s)),
@@ -262,12 +388,24 @@ fn resolve_import(
         }
         "use" => {
             let segs: Vec<&str> = s.split("::").collect();
-            let module = repo.module_of(from).map(|i| &repo.modules[i]);
-            let src_root = |m: Option<&Module>| join(m.map_or("", |m| m.dir.as_str()), "src");
             let (mut cur, rest): (String, &[&str]) = match segs[0] {
-                "crate" => (src_root(module), &segs[1..]),
-                "self" => (dir_of(from).to_string(), &segs[1..]),
-                "super" => (dir_of(dir_of(from)).to_string(), &segs[1..]),
+                "crate" => (rust_crate_dir(from, module_dir), &segs[1..]),
+                "self" => (rust_child_dir(from), &segs[1..]),
+                "super" => {
+                    if rust_crate_root(from) {
+                        return Vec::new();
+                    }
+                    // Each further `super` climbs one more module.
+                    let mut up = 1;
+                    while segs.get(up) == Some(&"super") {
+                        up += 1;
+                    }
+                    let mut d = rust_child_dir(from);
+                    for _ in 0..up {
+                        d = dir_of(&d).to_string();
+                    }
+                    (d, &segs[up..])
+                }
                 other => {
                     // `use brickyard::x`: another module of this repo, by its crate name.
                     let Some(m) = repo
@@ -277,7 +415,7 @@ fn resolve_import(
                     else {
                         return Vec::new();
                     };
-                    (src_root(Some(m)), &segs[1..])
+                    (join(&m.dir, "src"), &segs[1..])
                 }
             };
             let mut found: Option<String> = None;
@@ -290,7 +428,7 @@ fn resolve_import(
                 let next = join(&cur, seg);
                 if let Some(h) = hit {
                     found = Some(h);
-                } else if !dirs.contains(&next) {
+                } else if !cx.dirs.contains(&next) {
                     break;
                 }
                 cur = next;
@@ -302,7 +440,11 @@ fn resolve_import(
         }
         "go" => {
             // The longest repo directory whose path ends the import path: a package by suffix, so by-name.
-            dirs.iter()
+            let leaf = s.rsplit('/').next().unwrap_or(s);
+            cx.dirs_by_leaf
+                .get(leaf)
+                .into_iter()
+                .flatten()
                 .filter(|d| s == d.as_str() || s.ends_with(&format!("/{d}")))
                 .max_by_key(|d| d.len())
                 .filter(|d| d.as_str() != dir_of(from))
@@ -348,16 +490,15 @@ pub fn edges(store: &Store, repo: &str) -> Result<Vec<Edge>> {
     Ok(edges_of(&Repo::load(store, repo)?))
 }
 
+fn is_container(kind: &str) -> bool {
+    matches!(
+        kind,
+        "impl" | "class" | "struct" | "trait" | "interface" | "record" | "enum"
+    )
+}
+
 fn edges_of(r: &Repo) -> Vec<Edge> {
-    let paths: HashSet<&str> = r.files.iter().map(|f| f.path.as_str()).collect();
-    let mut dirs: HashSet<String> = HashSet::new();
-    for f in &r.files {
-        let mut d = dir_of(&f.path);
-        while !d.is_empty() {
-            dirs.insert(d.to_string());
-            d = dir_of(d);
-        }
-    }
+    let cx = Ctx::new(r);
     let file_at: HashMap<&str, usize> = r
         .files
         .iter()
@@ -369,7 +510,7 @@ fn edges_of(r: &Repo) -> Vec<Edge> {
     let mut imported: Vec<Vec<(usize, &'static str)>> = vec![Vec::new(); r.files.len()];
     for (i, f) in r.files.iter().enumerate() {
         for spec in &f.imports {
-            for (to, how) in resolve_import(r, &paths, &dirs, &f.path, spec) {
+            for (to, how) in resolve_import(&cx, &f.path, spec) {
                 out.insert(Edge {
                     kind: "imports",
                     from: f.path.clone(),
@@ -378,9 +519,10 @@ fn edges_of(r: &Repo) -> Vec<Edge> {
                 });
                 if let Some(&j) = file_at.get(to.as_str()) {
                     imported[i].push((j, how));
-                } else {
+                } else if let Some(dir) = to.strip_suffix('/') {
+                    // A go package: the files directly in the directory.
                     for (j, g) in r.files.iter().enumerate() {
-                        if g.path.starts_with(&to) {
+                        if dir_of(&g.path) == dir {
                             imported[i].push((j, how));
                         }
                     }
@@ -397,37 +539,56 @@ fn edges_of(r: &Repo) -> Vec<Edge> {
     // A name shared by more parts than sqrt(parts) says nothing about which one is meant (same rule as find's depth).
     let too_common = (r.parts.len() as f64).sqrt().ceil() as usize;
     let id = |i: usize| format!("{}::{}", r.files[r.parts[i].file].path, r.parts[i].qname);
+    let is_member = |i: usize| {
+        r.parts[i]
+            .parent
+            .is_some_and(|p| is_container(&r.parts[p].kind))
+    };
     let test_part: Vec<bool> = r
         .parts
         .iter()
         .map(|p| is_test(&r.files[p.file].path, &p.name, &p.qname))
         .collect();
     for (si, sp) in r.parts.iter().enumerate() {
+        let fam = family(&r.files[sp.file].path);
         for (name, recv) in &sp.calls {
             let Some(all) = by_name.get(name.as_str()) else {
                 continue;
             };
-            let fam = family(&r.files[sp.file].path);
+            // Same language only. A bare `f()` never reaches a method (except in C#, where a class's own methods
+            // are in scope); `self.f()` only reaches methods; `x.f()` could be either.
             let cands: Vec<usize> = all
                 .iter()
                 .copied()
                 .filter(|&c| family(&r.files[r.parts[c].file].path) == fam)
+                .filter(|&c| match recv.as_str() {
+                    "bare" => fam == "csharp" || !is_member(c),
+                    "self" => is_member(c),
+                    _ => true,
+                })
                 .collect();
             if cands.is_empty() {
                 continue;
             }
-            let same: Vec<usize> = cands
-                .iter()
-                .copied()
-                .filter(|&c| r.parts[c].file == sp.file)
-                .collect();
-            let direct = recv != "member";
-            let targets: Vec<(usize, &'static str)> = if direct && same.len() == 1 {
-                vec![(same[0], "exact")]
-            } else if direct && same.len() > 1 {
-                same.iter().map(|&c| (c, "by-name")).collect()
+            let near: Vec<usize> = match recv.as_str() {
+                "bare" => cands
+                    .iter()
+                    .copied()
+                    .filter(|&c| r.parts[c].file == sp.file)
+                    .collect(),
+                "self" => cands
+                    .iter()
+                    .copied()
+                    .filter(|&c| sp.parent.is_some() && r.parts[c].parent == sp.parent)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let targets: Vec<(usize, &'static str)> = if near.len() == 1 {
+                vec![(near[0], "exact")]
+            } else if near.len() > 1 {
+                near.iter().map(|&c| (c, "by-name")).collect()
             } else {
-                let via: Vec<(usize, &'static str)> = if direct {
+                let via: Vec<(usize, &'static str)> = if recv == "bare" {
                     cands
                         .iter()
                         .filter_map(|&c| {
@@ -585,14 +746,15 @@ fn render(r: &Repo, prefix: &str, out: &mut String) -> Result<()> {
             let mut open: Vec<usize> = Vec::new();
             for (k, &p) in ps.iter().enumerate() {
                 let part = &r.parts[p];
-                while open.last().is_some_and(|&o| {
-                    !(r.parts[o].start <= part.start && part.end <= r.parts[o].end)
-                }) {
+                while open
+                    .last()
+                    .is_some_and(|&o| !(r.parts[o].sb <= part.sb && part.eb <= r.parts[o].eb))
+                {
                     open.pop();
                 }
                 let holds = ps[k + 1..]
                     .iter()
-                    .take_while(|&&q| r.parts[q].start <= part.end && r.parts[q].end <= part.end)
+                    .take_while(|&&q| part.sb <= r.parts[q].sb && r.parts[q].eb <= part.eb)
                     .count();
                 if holds > 0 {
                     writeln!(
