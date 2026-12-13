@@ -6,9 +6,13 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(version, about = "Code kept as a database of parts")]
 struct Cli {
-    /// Repo to index (default: current directory).
-    #[arg(long, global = true, default_value = ".")]
-    root: PathBuf,
+    /// Repo to index; repeat it to search several repos in one store. Default: a `repos.toml` in the
+    /// current directory or above it, else the current directory.
+    #[arg(long, global = true)]
+    root: Vec<PathBuf>,
+    /// A manifest (`repos.toml`, or $BRICKYARD_MANIFEST): index every active personal or infra repo it lists, one store for all.
+    #[arg(long, global = true)]
+    manifest: Option<PathBuf>,
     /// Store file (default: $XDG_STATE_HOME/brickyard/<root hash>.db).
     #[arg(long, global = true)]
     db: Option<PathBuf>,
@@ -30,6 +34,9 @@ enum Cmd {
         kind: Option<String>,
         #[arg(long)]
         lang: Option<String>,
+        /// Only this repo (workspace store).
+        #[arg(long)]
+        repo: Option<String>,
         /// Exact result count; default cuts at the largest score drop.
         #[arg(long)]
         limit: Option<usize>,
@@ -61,11 +68,17 @@ enum Cmd {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     if let Cmd::Doctor = cli.cmd {
-        let (report, ok) = brickyard::doctor::report(&cli.root, cli.db.as_deref());
+        let root = cli.root.first().cloned().unwrap_or_else(|| ".".into());
+        let (report, ok) = brickyard::doctor::report(&root, cli.db.as_deref());
         print!("{report}");
         std::process::exit(if ok { 0 } else { 1 });
     }
-    let mut store = Store::open(&cli.root, cli.db.as_deref())?;
+    let manifest = cli
+        .manifest
+        .clone()
+        .or_else(|| std::env::var_os("BRICKYARD_MANIFEST").map(PathBuf::from));
+    let roots = brickyard::store::resolve_roots(&cli.root, manifest.as_deref())?;
+    let mut store = Store::open_roots(roots, cli.db.as_deref())?;
     if let Cmd::Mcp = cli.cmd {
         let rt = tokio::runtime::Runtime::new()?;
         return rt.block_on(brickyard::mcp::serve(store));
@@ -82,9 +95,15 @@ fn main() -> Result<()> {
             words,
             kind,
             lang,
+            repo,
             limit,
         } => {
-            let opts = query::FindOpts { kind, lang, limit };
+            let opts = query::FindOpts {
+                kind,
+                lang,
+                repo,
+                limit,
+            };
             query::lines(&query::find(&store, &words.join(" "), &opts)?)
         }
         Cmd::Show { at } => query::show(&store, &at)?,

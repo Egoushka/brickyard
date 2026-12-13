@@ -1,0 +1,149 @@
+//! B1: one store over many repos, every answer line names its repo.
+
+use std::path::Path;
+use std::process::Command;
+
+fn write(p: &Path, text: &str) {
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+/// A manifest with two active repos, one parked repo and one work repo that must stay out.
+fn workspace(dir: &Path) {
+    write(
+        &dir.join("repos.toml"),
+        "[[repo]]\nname = \"alpha\"\npath = \"personal/alpha\"\nkind = \"personal\"\nstatus = \"active\"\n\
+         [[repo]]\nname = \"beta\"\npath = \"personal/beta\"\nkind = \"infra\"\nstatus = \"active\"\n\
+         [[repo]]\nname = \"old\"\npath = \"personal/old\"\nkind = \"personal\"\nstatus = \"parked\"\n\
+         [[repo]]\nname = \"employer\"\npath = \"work/employer\"\nkind = \"work\"\nstatus = \"active\"\n",
+    );
+    write(
+        &dir.join("personal/alpha/src/mail.py"),
+        "def send_password_reset(user):\n    return user\n",
+    );
+    write(
+        &dir.join("personal/beta/lib/slug.ts"),
+        "export function slugifyTitle(t: string) { return t.toLowerCase(); }\n",
+    );
+    write(
+        &dir.join("personal/old/x.py"),
+        "def parked_secret_helper():\n    return 1\n",
+    );
+    write(
+        &dir.join("work/employer/y.py"),
+        "def employer_secret_helper():\n    return 1\n",
+    );
+}
+
+fn run(dir: &Path, state: &Path, args: &[&str]) -> String {
+    let o = Command::new(env!("CARGO_BIN_EXE_brickyard"))
+        .current_dir(dir)
+        .env("XDG_STATE_HOME", state)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8(o.stdout).unwrap()
+}
+
+#[test]
+fn manifest_find_names_the_repo_on_every_line_and_skips_parked_and_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    workspace(dir.path());
+    // No --root: the repos.toml in the current directory is the workspace.
+    let a = run(dir.path(), state.path(), &["find", "send password reset"]);
+    assert!(a.lines().all(|l| l.starts_with("alpha:")), "{a}");
+    assert!(a.contains("send_password_reset"), "{a}");
+    let b = run(dir.path(), state.path(), &["find", "slugify title"]);
+    assert!(b.starts_with("beta:lib/slug.ts:"), "{b}");
+    for hidden in ["parked_secret_helper", "employer_secret_helper"] {
+        let c = run(dir.path(), state.path(), &["find", hidden]);
+        assert!(c.contains("no match") || !c.contains(hidden), "{c}");
+    }
+    let only = run(
+        dir.path(),
+        state.path(),
+        &["find", "password slugify", "--repo", "beta", "--limit", "9"],
+    );
+    assert!(only.lines().all(|l| l.starts_with("beta:")), "{only}");
+}
+
+#[test]
+fn show_takes_the_repo_prefix_and_refreshes_a_changed_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    workspace(dir.path());
+    let shown = run(dir.path(), state.path(), &["show", "beta:slugifyTitle"]);
+    assert!(shown.starts_with("beta:lib/slug.ts:1-1"), "{shown}");
+    assert!(shown.contains("toLowerCase"), "{shown}");
+    let by_line = run(dir.path(), state.path(), &["show", "alpha:src/mail.py:1"]);
+    assert!(by_line.contains("return user"), "{by_line}");
+    write(
+        &dir.path().join("personal/alpha/src/new.py"),
+        "def brand_new_thing():\n    return 2\n",
+    );
+    let f = run(dir.path(), state.path(), &["find", "brand new thing"]);
+    assert!(f.starts_with("alpha:src/new.py:"), "{f}");
+}
+
+#[test]
+fn repeated_root_flags_make_a_workspace_and_one_root_stays_per_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    workspace(dir.path());
+    let (a, b) = (
+        dir.path().join("personal/alpha"),
+        dir.path().join("personal/beta"),
+    );
+    let both = run(
+        dir.path(),
+        state.path(),
+        &[
+            "--root",
+            a.to_str().unwrap(),
+            "--root",
+            b.to_str().unwrap(),
+            "find",
+            "slugify title",
+        ],
+    );
+    assert!(both.starts_with("beta:lib/slug.ts:"), "{both}");
+    let one = run(
+        dir.path(),
+        state.path(),
+        &["--root", a.to_str().unwrap(), "find", "send password reset"],
+    );
+    assert!(
+        one.starts_with("src/mail.py:"),
+        "per-root lines stay bare: {one}"
+    );
+}
+
+#[test]
+fn a_root_nested_in_another_is_indexed_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    workspace(dir.path());
+    let outer = dir.path().join("personal");
+    let inner = dir.path().join("personal/alpha");
+    let out = run(
+        dir.path(),
+        state.path(),
+        &[
+            "--root",
+            outer.to_str().unwrap(),
+            "--root",
+            inner.to_str().unwrap(),
+            "find",
+            "send password reset",
+            "--limit",
+            "9",
+        ],
+    );
+    let n = out
+        .lines()
+        .filter(|l| l.contains("send_password_reset"))
+        .count();
+    assert_eq!(n, 1, "{out}");
+}
