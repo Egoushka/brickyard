@@ -49,7 +49,7 @@ fn a3_initialize_list_and_call_find() {
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     tools.sort();
-    assert_eq!(tools, ["dups", "find", "refresh", "show"]);
+    assert_eq!(tools, ["dups", "find", "map", "refresh", "show"]);
 
     send(
         json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{

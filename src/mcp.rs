@@ -38,6 +38,12 @@ pub struct ShowArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+pub struct MapArgs {
+    /// A repo name, `repo:path/prefix` or a path prefix; omit to list the repos.
+    target: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 pub struct DupsArgs {
     /// List every same-shape group instead of cutting at the largest drop.
     all: Option<bool>,
@@ -86,6 +92,13 @@ impl Server {
     )]
     async fn dups(&self, Parameters(a): Parameters<DupsArgs>) -> String {
         self.with(|s| Ok(query::dup_lines(&query::dups(s, a.all.unwrap_or(false))?)))
+    }
+
+    #[tool(
+        description = "What a repo is made of: its modules (from manifests), units (files and classes) and the imports, calls and tests edges between them, each marked exact or by-name (by-name edges are guesses from names, not types). Use before changing or reusing a part to see who calls it and which tests reach it."
+    )]
+    async fn map(&self, Parameters(a): Parameters<MapArgs>) -> String {
+        self.with(|s| crate::graph::map(s, a.target.as_deref()))
     }
 
     #[tool(

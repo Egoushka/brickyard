@@ -120,17 +120,38 @@ pub struct Part {
     pub chash: String,
     /// Clone key: blake3 of leaf kinds with identifiers and literals abstracted.
     pub shash: String,
+    /// Names this part calls, found in its own body (not in parts nested inside it), once each.
+    pub calls: Vec<Call>,
+}
+
+/// One call site's callee name and how it was written: `bare` (`f()`), `self` (`self.f()`, `this.f()`,
+/// `Self::f()`) or `member` (`x.f()`, `m::f()`, receiver unknown without types).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Call {
+    pub name: String,
+    pub recv: &'static str,
+}
+
+/// Everything one file yields: its parts and the raw import specs it names (`use:`, `mod:`, `py:`, `ts:`, `go:`).
+#[derive(Debug, Default)]
+pub struct FileParse {
+    pub parts: Vec<Part>,
+    pub imports: Vec<String>,
 }
 
 pub fn parse(lang: Lang, src: &[u8]) -> Vec<Part> {
+    parse_file(lang, src).parts
+}
+
+pub fn parse_file(lang: Lang, src: &[u8]) -> FileParse {
     let mut parser = Parser::new();
     if parser.set_language(&lang.grammar()).is_err() {
-        return Vec::new();
+        return FileParse::default();
     }
     let Some(tree) = parser.parse(src, None) else {
-        return Vec::new();
+        return FileParse::default();
     };
-    let mut out = Vec::new();
+    let mut out = FileParse::default();
     let mut scope = Vec::new();
     walk(lang, tree.root_node(), src, &mut scope, &mut out);
     out
@@ -145,27 +166,40 @@ fn collapse(s: &str) -> String {
 }
 
 // Iterative: generated or minified files nest deeper than the thread stack allows.
-fn walk(lang: Lang, root: Node, src: &[u8], scope: &mut Vec<String>, out: &mut Vec<Part>) {
+fn walk(lang: Lang, root: Node, src: &[u8], scope: &mut Vec<String>, out: &mut FileParse) {
     enum Step<'t> {
         Visit(Node<'t>),
         Leave,
     }
     let mut stack = vec![Step::Visit(root)];
     let mut cursor = root.walk();
+    // Indices (into out.parts) of the parts the walk is inside of; a call belongs to the innermost.
+    let mut open: Vec<usize> = Vec::new();
     while let Some(step) = stack.pop() {
         let node = match step {
             Step::Leave => {
                 scope.pop();
+                open.pop();
                 continue;
             }
             Step::Visit(n) => n,
         };
+        if let Some(c) = call_of(lang, node, src)
+            && let Some(&i) = open.last()
+        {
+            let parts: &mut Vec<Part> = &mut out.parts;
+            if !parts[i].calls.contains(&c) {
+                parts[i].calls.push(c);
+            }
+        }
+        import_of(lang, node, src, &mut out.imports);
         let found = lang
             .def_kind(node.kind())
             .and_then(|k| part(lang, k, node, src, scope));
         if let Some(p) = found {
             scope.push(p.name.clone());
-            out.push(p);
+            open.push(out.parts.len());
+            out.parts.push(p);
             stack.push(Step::Leave);
         }
         let kids: Vec<Node> = node.children(&mut cursor).collect();
@@ -228,7 +262,136 @@ fn part(lang: Lang, kind: &'static str, node: Node, src: &[u8], scope: &[String]
         end_byte: node.end_byte(),
         chash,
         shash,
+        calls: Vec::new(),
     })
+}
+
+/// The callee of a call node: `f(x)`, `x.f(y)`, `new F()`.
+fn call_of(lang: Lang, node: Node, src: &[u8]) -> Option<Call> {
+    let field = match (lang, node.kind()) {
+        (Lang::Rust | Lang::Go, "call_expression") => "function",
+        (Lang::Python, "call") => "function",
+        (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "call_expression") => "function",
+        (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "new_expression") => "constructor",
+        (Lang::CSharp, "invocation_expression") => "function",
+        (Lang::CSharp, "object_creation_expression") => "type",
+        _ => return None,
+    };
+    callee(node.child_by_field_name(field)?, src)
+}
+
+fn callee(f: Node, src: &[u8]) -> Option<Call> {
+    let bare = |n: Node| {
+        Some(Call {
+            name: text(n, src).to_string(),
+            recv: "bare",
+        })
+    };
+    match f.kind() {
+        "identifier" | "type_identifier" => bare(f),
+        // Rust `f::<T>(..)`, C# `F<T>(..)`.
+        "generic_function" => callee(f.child_by_field_name("function")?, src),
+        "generic_name" => bare(f.named_child(0)?),
+        "scoped_identifier"
+        | "field_expression"
+        | "attribute"
+        | "member_expression"
+        | "selector_expression"
+        | "member_access_expression"
+        | "qualified_name" => {
+            let pick = |names: &[&str]| names.iter().find_map(|n| f.child_by_field_name(n));
+            let name = pick(&["name", "field", "attribute", "property"])?;
+            let name = if name.kind() == "generic_name" {
+                name.named_child(0)?
+            } else {
+                name
+            };
+            let recv = pick(&[
+                "value",
+                "object",
+                "operand",
+                "expression",
+                "path",
+                "qualifier",
+            ])
+            .map_or("", |r| text(r, src));
+            Some(Call {
+                name: text(name, src).to_string(),
+                recv: if matches!(recv, "self" | "this" | "Self" | "cls" | "base") {
+                    "self"
+                } else {
+                    "member"
+                },
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Raw import specs a node names; `graph::resolve_import` turns them into files.
+fn import_of(lang: Lang, node: Node, src: &[u8], out: &mut Vec<String>) {
+    let unquote = |s: &str| s.trim_matches(['"', '\'', '`']).to_string();
+    match (lang, node.kind()) {
+        (Lang::Rust, "use_declaration") => {
+            if let Some(a) = node.child_by_field_name("argument") {
+                let t: String = text(a, src).split_whitespace().collect();
+                let head = t.split('{').next().unwrap_or("").trim_end_matches("::");
+                if !head.is_empty() {
+                    out.push(format!("use:{head}"));
+                }
+            }
+        }
+        (Lang::Rust, "mod_item") if node.child_by_field_name("body").is_none() => {
+            if let Some(n) = node.child_by_field_name("name") {
+                out.push(format!("mod:{}", text(n, src)));
+            }
+        }
+        (Lang::Python, "import_statement") => {
+            let mut c = node.walk();
+            for n in node.children_by_field_name("name", &mut c) {
+                let n = if n.kind() == "aliased_import" {
+                    n.child_by_field_name("name").unwrap_or(n)
+                } else {
+                    n
+                };
+                out.push(format!("py:{}", text(n, src)));
+            }
+        }
+        (Lang::Python, "import_from_statement") => {
+            let Some(m) = node.child_by_field_name("module_name") else {
+                return;
+            };
+            let m = text(m, src);
+            if m.chars().all(|c| c == '.') {
+                // `from . import x` names the module `.x`.
+                let mut c = node.walk();
+                for n in node.children_by_field_name("name", &mut c) {
+                    let n = if n.kind() == "aliased_import" {
+                        n.child_by_field_name("name").unwrap_or(n)
+                    } else {
+                        n
+                    };
+                    out.push(format!("py:{m}{}", text(n, src)));
+                }
+            } else {
+                out.push(format!("py:{m}"));
+            }
+        }
+        (
+            Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
+            "import_statement" | "export_statement",
+        ) => {
+            if let Some(s) = node.child_by_field_name("source") {
+                out.push(format!("ts:{}", unquote(text(s, src))));
+            }
+        }
+        (Lang::Go, "import_spec") => {
+            if let Some(p) = node.child_by_field_name("path") {
+                out.push(format!("go:{}", unquote(text(p, src))));
+            }
+        }
+        _ => {}
+    }
 }
 
 /// `func (b *BlobStore) Put` -> the `BlobStore` type identifier.
