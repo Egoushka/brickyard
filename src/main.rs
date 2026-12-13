@@ -50,6 +50,9 @@ enum Cmd {
     },
     /// Files and parts per language.
     Stats,
+    /// Levels of a repo: modules, units, and the imports, calls and tests edges, each exact or by-name.
+    /// Target: a repo name, `repo:path/prefix` or a path prefix; none lists the repos of a workspace store.
+    Map { target: Option<String> },
     /// Recall of find on a labelled set; exits 1 below the baseline.
     Eval {
         labels: PathBuf,
@@ -109,6 +112,7 @@ fn main() -> Result<()> {
         Cmd::Show { at } => query::show(&store, &at)?,
         Cmd::Dups { all } => query::dup_lines(&query::dups(&store, all)?),
         Cmd::Stats => query::stats(&store)?,
+        Cmd::Map { target } => brickyard::graph::map(&store, target.as_deref())?,
         Cmd::Eval {
             labels,
             baseline,

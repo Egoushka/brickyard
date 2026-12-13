@@ -47,7 +47,7 @@ brickyard dups
 
 ### Use it from your coding agent
 
-`brickyard mcp` is an MCP server on stdio with four tools: `find`, `show`, `dups` and `refresh`. This part needs an MCP
+`brickyard mcp` is an MCP server on stdio with five tools: `find`, `show`, `dups`, `map` and `refresh`. This part needs an MCP
 client (Claude Code, Cursor and others). Point it at the repository you want answers about:
 
 ```text
@@ -66,6 +66,12 @@ one repo and `brickyard show repo:path:line` takes the same prefix.
   paths with SQLite full-text search and prints `path:lines kind name signature`, one line per part.
 - **Shows one part.** `brickyard show src/config.rs:42` or `brickyard show parse_config` prints that part's current
   source.
+- **Maps what a repo is made of.** `brickyard map REPO` (or `repo:path/prefix`, or a path prefix) prints its modules
+  (from `Cargo.toml`, `package.json`, `pyproject.toml`, `*.csproj`, `go.mod`), its units (files, and any class,
+  struct or impl that holds other parts) and the `imports`, `calls` and `tests` edges between them. Each edge ends in
+  `[exact]` (resolved inside one file or through an import that names one file) or `[by-name]` (several parts share
+  the name, or `x.f()` where the receiver's type is unknown: a guess from names, not types). Calls never cross
+  languages. A test part's call to a non-test part is also a `tests` edge. Imports of C# are not resolved yet.
 - **Finds renamed-variable clones.** `brickyard dups` groups parts with the same shape hash, most duplicated lines
   first.
 - **Stays current.** Every command refreshes the index first; only changed files are reparsed. The index lives in
