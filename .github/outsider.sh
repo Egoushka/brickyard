@@ -2,7 +2,7 @@
 # Clean-install check: acts as a stranger on a bare machine. Fresh HOME, an empty working directory, a bare PATH, nothing
 # from this checkout. Installs the latest published release with its install.sh, runs brickyard once, then `brickyard doctor`.
 # Exit 0 only when every step worked. No published release is a failure, not a skip.
-# Optional: GH_TOKEN raises the GitHub API rate limit; it is never required.
+# No token and no GitHub API call: a stranger has neither.
 set -euo pipefail
 
 REPO=Egoushka/brickyard
@@ -21,21 +21,18 @@ unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME
 
 command -v curl >/dev/null || fail "curl is required on the machine"
 
-auth=()
-[ -z "${GH_TOKEN:-}" ] || auth=(-H "Authorization: Bearer $GH_TOKEN")
-
+# The latest tag comes from the public release page redirect, not the REST API: the API answers 403 to anonymous callers on a
+# shared runner IP once its small hourly limit is gone (outsider run 49140669419, 2026-12-13), and a stranger has no token.
 echo "== latest release of $REPO"
-code=$(curl -sS -o "$work/latest.json" -w '%{http_code}' ${auth[@]+"${auth[@]}"} \
-  -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/releases/latest") \
-  || fail "could not reach the GitHub API"
-case "$code" in
-  200) ;;
-  404) fail "$REPO has no published release yet; there is nothing to install" ;;
-  403 | 429) fail "GitHub API rate limit (HTTP $code); set GH_TOKEN and retry" ;;
-  *) fail "GitHub API answered HTTP $code" ;;
+final=$(curl -sSL -o /dev/null -w '%{http_code} %{url_effective}' "https://github.com/$REPO/releases/latest") \
+  || fail "could not reach github.com"
+code=${final%% *}
+url=${final#* }
+case "$url" in
+  */releases/tag/*) tag=${url##*/releases/tag/} ;;
+  *) fail "$REPO has no published release yet; there is nothing to install (HTTP $code, $url)" ;;
 esac
-tag=$(sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' "$work/latest.json" | head -n 1)
-[ -n "$tag" ] || fail "the latest release has no tag_name"
+[ -n "$tag" ] || fail "the latest release has no tag"
 echo "latest: $tag"
 
 echo "== install from the release asset"
