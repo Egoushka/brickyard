@@ -25,13 +25,15 @@ pub struct FindArgs {
     kind: Option<String>,
     /// Only this language: rust, python, typescript, javascript, go, csharp.
     lang: Option<String>,
+    /// Only this repo (names are the first part of each result line, before the first colon).
+    repo: Option<String>,
     /// Exact number of results; omit to cut at the largest score drop.
     limit: Option<usize>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub struct ShowArgs {
-    /// `path:line` from a find result, or a part's (qualified) name.
+    /// `[repo:]path:line` from a find result, or a part's (qualified) name.
     at: String,
 }
 
@@ -62,12 +64,13 @@ impl Server {
     }
 
     #[tool(
-        description = "Find existing code parts (functions, methods, types) by what they do. Call this before writing a new function. One line per part: path:lines kind name signature."
+        description = "Find existing code parts (functions, methods, types) by what they do. Call this before writing a new function. One line per part: [repo:]path:lines kind name signature; the repo prefix appears when several repos are indexed. Search every repo of the owner before writing, reuse over rewrite."
     )]
     async fn find(&self, Parameters(a): Parameters<FindArgs>) -> String {
         let opts = FindOpts {
             kind: a.kind,
             lang: a.lang,
+            repo: a.repo,
             limit: a.limit,
         };
         self.with(|s| Ok(query::lines(&query::find(s, &a.query, &opts)?)))
@@ -97,7 +100,7 @@ impl Server {
 impl ServerHandler for Server {
     fn get_info(&self) -> InitializeResult {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "brickyard: a database of this repo's code parts. Before writing a function, call find with what it should do; reuse a hit via show.",
+            "brickyard: a database of code parts across the owner's repos. Before writing a function, call find with what it should do; reuse a hit via show.",
         )
     }
 }

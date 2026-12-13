@@ -9,6 +9,8 @@ use std::fmt::Write;
 
 #[derive(Debug, Clone)]
 pub struct Hit {
+    /// Repo name in a workspace store; empty in a per-root store.
+    pub repo: String,
     pub path: String,
     pub start_line: i64,
     pub end_line: i64,
@@ -23,8 +25,22 @@ impl Hit {
     pub fn line(&self) -> String {
         format!(
             "{}:{}-{} {} {}  {}",
-            self.path, self.start_line, self.end_line, self.kind, self.qname, self.sig
+            self.place(),
+            self.start_line,
+            self.end_line,
+            self.kind,
+            self.qname,
+            self.sig
         )
+    }
+
+    /// `repo:path` in a workspace store, `path` in a per-root one.
+    pub fn place(&self) -> String {
+        if self.repo.is_empty() {
+            self.path.clone()
+        } else {
+            format!("{}:{}", self.repo, self.path)
+        }
     }
 }
 
@@ -32,6 +48,7 @@ impl Hit {
 pub struct FindOpts {
     pub kind: Option<String>,
     pub lang: Option<String>,
+    pub repo: Option<String>,
     pub limit: Option<usize>,
 }
 
@@ -130,7 +147,7 @@ pub fn candidates(store: &Store, query: &str, opts: &FindOpts, n: usize) -> Resu
         .join(" OR ");
     let mut sql = String::from(
         "SELECT f.path, p.start_line, p.end_line, p.kind, p.qname, p.sig,
-                -bm25(parts_fts, 10.0, 3.0, 2.0, 1.0) AS s, p.end_byte - p.start_byte
+                -bm25(parts_fts, 10.0, 3.0, 2.0, 1.0) AS s, p.end_byte - p.start_byte, f.repo
          FROM parts_fts JOIN parts p ON p.id = parts_fts.rowid JOIN files f ON f.id = p.file_id
          WHERE parts_fts MATCH ?1",
     );
@@ -142,6 +159,10 @@ pub fn candidates(store: &Store, query: &str, opts: &FindOpts, n: usize) -> Resu
     if let Some(l) = &opts.lang {
         args.push(l.clone());
         write!(sql, " AND p.lang = ?{}", args.len())?;
+    }
+    if let Some(r) = &opts.repo {
+        args.push(r.clone());
+        write!(sql, " AND f.repo = ?{}", args.len())?;
     }
     write!(sql, " ORDER BY s DESC LIMIT {}", n.min(i64::MAX as usize))?;
     let mut st = store.conn.prepare(&sql)?;
@@ -155,6 +176,7 @@ pub fn candidates(store: &Store, query: &str, opts: &FindOpts, n: usize) -> Resu
             sig: r.get(5)?,
             score: r.get(6)?,
             bytes: r.get(7)?,
+            repo: r.get(8)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -183,8 +205,15 @@ pub fn lines(hits: &[Hit]) -> String {
 /// Source of one part, addressed by `path:line` or by (qualified) name.
 pub fn show(store: &Store, at: &str) -> Result<String> {
     let base = "SELECT f.path, p.start_line, p.end_line, p.kind, p.qname, p.sig, 0.0,
-                       p.end_byte - p.start_byte, p.start_byte, p.end_byte
+                       p.end_byte - p.start_byte, p.start_byte, p.end_byte, f.repo
                 FROM parts p JOIN files f ON f.id = p.file_id";
+    // `repo:path:line` or `repo:name` names the repo; the prefix counts only when it is a repo of this store.
+    let (repo, at) = match at.split_once(':') {
+        Some((r, rest)) if !r.is_empty() && store.roots.iter().any(|x| x.name == r) => {
+            (Some(r.to_string()), rest)
+        }
+        _ => (None, at),
+    };
     let by_line = at
         .rsplit_once(':')
         .and_then(|(p, l)| l.parse::<i64>().ok().map(|l| (p, l)));
@@ -201,6 +230,7 @@ pub fn show(store: &Store, at: &str) -> Result<String> {
                     sig: r.get(5)?,
                     score: r.get(6)?,
                     bytes: r.get(7)?,
+                    repo: r.get(10)?,
                 },
                 r.get(8)?,
                 r.get(9)?,
@@ -209,43 +239,51 @@ pub fn show(store: &Store, at: &str) -> Result<String> {
         match by_line {
             Some((path, line)) => {
                 st = store.conn.prepare(&format!(
-                    "{base} WHERE f.path = ?1 AND p.start_line <= ?2 AND p.end_line >= ?2
+                    "{base} WHERE f.path = :at AND p.start_line <= :line AND p.end_line >= :line
+                       AND (:repo IS NULL OR f.repo = :repo)
                      ORDER BY p.end_line - p.start_line LIMIT 1"
                 ))?;
-                st.query_map(rusqlite::params![path, line], map)?
-                    .collect::<rusqlite::Result<_>>()?
+                st.query_map(
+                    rusqlite::named_params! {":at": path, ":line": line, ":repo": repo},
+                    map,
+                )?
+                .collect::<rusqlite::Result<_>>()?
             }
             None => {
                 st = store.conn.prepare(&format!(
-                    "{base} WHERE p.qname = ?1 OR p.name = ?1 OR substr(p.qname, -(length(?1) + 1)) = '.' || ?1
-                     ORDER BY f.path, p.start_line"
+                    "{base} WHERE (p.qname = :at OR p.name = :at OR substr(p.qname, -(length(:at) + 1)) = '.' || :at)
+                       AND (:repo IS NULL OR f.repo = :repo)
+                     ORDER BY f.repo, f.path, p.start_line"
                 ))?;
-                st.query_map([at], map)?.collect::<rusqlite::Result<_>>()?
+                st.query_map(rusqlite::named_params! {":at": at, ":repo": repo}, map)?
+                    .collect::<rusqlite::Result<_>>()?
             }
         }
     };
     match rows.as_slice() {
         [] => Ok(format!("no part at {at}\n")),
         [(h, a, b)] => {
-            let src = std::fs::read(store.root.join(&h.path))
-                .with_context(|| format!("read {}", h.path))?;
-            let indexed: String =
-                store
-                    .conn
-                    .query_row("SELECT hash FROM files WHERE path = ?1", [&h.path], |r| {
-                        r.get(0)
-                    })?;
+            let src = std::fs::read(store.abs(&h.repo, &h.path))
+                .with_context(|| format!("read {}", h.place()))?;
+            let indexed: String = store.conn.query_row(
+                "SELECT hash FROM files WHERE repo = ?1 AND path = ?2",
+                [&h.repo, &h.path],
+                |r| r.get(0),
+            )?;
             let span = src.get(*a as usize..*b as usize);
             let (true, Some(span)) = (blake3::hash(&src).to_hex()[..32] == indexed, span) else {
                 return Ok(format!(
                     "{} changed since the index; refresh and retry\n",
-                    h.path
+                    h.place()
                 ));
             };
             let body = String::from_utf8_lossy(span);
             Ok(format!(
                 "{}:{}-{}\n{}\n",
-                h.path, h.start_line, h.end_line, body
+                h.place(),
+                h.start_line,
+                h.end_line,
+                body
             ))
         }
         many => Ok(format!(
@@ -266,10 +304,10 @@ pub struct DupGroup {
 /// Same-shape parts (renamed-identifier clones), most duplicated lines first.
 pub fn dups(store: &Store, all: bool) -> Result<Vec<DupGroup>> {
     let mut st = store.conn.prepare(
-        "SELECT p.shash, f.path, p.start_line, p.end_line, p.kind, p.qname, p.sig, p.end_byte - p.start_byte
+        "SELECT p.shash, f.path, p.start_line, p.end_line, p.kind, p.qname, p.sig, p.end_byte - p.start_byte, f.repo
          FROM parts p JOIN files f ON f.id = p.file_id
          WHERE p.shash IN (SELECT shash FROM parts GROUP BY shash HAVING count(*) > 1)
-         ORDER BY p.shash, f.path, p.start_line",
+         ORDER BY p.shash, f.repo, f.path, p.start_line",
     )?;
     let rows = st.query_map([], |r| {
         Ok((
@@ -283,6 +321,7 @@ pub fn dups(store: &Store, all: bool) -> Result<Vec<DupGroup>> {
                 sig: r.get(6)?,
                 score: 0.0,
                 bytes: r.get(7)?,
+                repo: r.get(8)?,
             },
         ))
     })?;
