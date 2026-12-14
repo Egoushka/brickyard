@@ -56,7 +56,8 @@ struct Repo {
 }
 
 impl Repo {
-    fn load(store: &Store, repo: &str) -> Result<Repo> {
+    /// The files of a repo with their import specs, and each file id's index.
+    fn load_files(store: &Store, repo: &str) -> Result<(Vec<File>, HashMap<i64, usize>)> {
         let mut files: Vec<File> = Vec::new();
         let mut at: HashMap<i64, usize> = HashMap::new();
         let mut st = store
@@ -83,6 +84,28 @@ impl Repo {
                 files[i].imports.push(spec);
             }
         }
+        Ok((files, at))
+    }
+
+    fn load_modules(store: &Store, repo: &str) -> Result<Vec<Module>> {
+        let mut modules = Vec::new();
+        let mut st = store
+            .conn
+            .prepare("SELECT dir, name, kind FROM modules WHERE repo = ?1 ORDER BY dir")?;
+        for r in st.query_map([repo], |r| {
+            Ok(Module {
+                dir: r.get(0)?,
+                name: r.get(1)?,
+                kind: r.get(2)?,
+            })
+        })? {
+            modules.push(r?);
+        }
+        Ok(modules)
+    }
+
+    fn load(store: &Store, repo: &str) -> Result<Repo> {
+        let (files, at) = Repo::load_files(store, repo)?;
         let mut parts: Vec<Part> = Vec::new();
         let mut by_id: HashMap<i64, usize> = HashMap::new();
         let mut st = store.conn.prepare(
@@ -149,19 +172,7 @@ impl Repo {
                 parts[i].calls.push((name, recv));
             }
         }
-        let mut modules = Vec::new();
-        let mut st = store
-            .conn
-            .prepare("SELECT dir, name, kind FROM modules WHERE repo = ?1 ORDER BY dir")?;
-        for r in st.query_map([repo], |r| {
-            Ok(Module {
-                dir: r.get(0)?,
-                name: r.get(1)?,
-                kind: r.get(2)?,
-            })
-        })? {
-            modules.push(r?);
-        }
+        let modules = Repo::load_modules(store, repo)?;
         Ok(Repo {
             files,
             parts,
@@ -495,14 +506,15 @@ pub fn edges(store: &Store, repo: &str) -> Result<Vec<Edge>> {
     Ok(edges_of(&Repo::load(store, repo)?))
 }
 
-fn is_container(kind: &str) -> bool {
+pub fn is_container(kind: &str) -> bool {
     matches!(
         kind,
         "impl" | "class" | "struct" | "trait" | "interface" | "record" | "enum"
     )
 }
 
-fn edges_of(r: &Repo) -> Vec<Edge> {
+/// The import edges of a repo and, per file, the files it imports (with how each was resolved).
+fn import_links(r: &Repo) -> (BTreeSet<Edge>, Vec<Vec<(usize, &'static str)>>) {
     let cx = Ctx::new(r);
     let file_at: HashMap<&str, usize> = r
         .files
@@ -535,6 +547,40 @@ fn edges_of(r: &Repo) -> Vec<Edge> {
             }
         }
     }
+    (out, imported)
+}
+
+/// A repo's files and modules without its parts: enough to say which files a file imports.
+pub struct Sight {
+    repo: Repo,
+    imported: std::cell::OnceCell<Vec<Vec<(usize, &'static str)>>>,
+}
+
+impl Sight {
+    pub fn load(store: &Store, repo: &str) -> Result<Sight> {
+        let (files, _) = Repo::load_files(store, repo)?;
+        Ok(Sight {
+            repo: Repo {
+                files,
+                parts: Vec::new(),
+                modules: Repo::load_modules(store, repo)?,
+            },
+            imported: std::cell::OnceCell::new(),
+        })
+    }
+
+    /// How `from` imports `to` (both repo-relative paths), if it does.
+    pub fn imports(&self, from: &str, to: &str) -> Option<&'static str> {
+        let files = &self.repo.files;
+        let f = files.binary_search_by(|x| x.path.as_str().cmp(from)).ok()?;
+        let t = files.binary_search_by(|x| x.path.as_str().cmp(to)).ok()?;
+        let links = self.imported.get_or_init(|| import_links(&self.repo).1);
+        links[f].iter().find(|(j, _)| *j == t).map(|(_, how)| *how)
+    }
+}
+
+fn edges_of(r: &Repo) -> Vec<Edge> {
+    let (mut out, imported) = import_links(r);
     let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, p) in r.parts.iter().enumerate() {
         if !matches!(p.kind.as_str(), "impl" | "mod") {

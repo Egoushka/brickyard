@@ -72,8 +72,10 @@ CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY, file_id INTEGER NOT N
 CREATE INDEX IF NOT EXISTS entries_file ON entries(file_id);
 CREATE TABLE IF NOT EXISTS entry_roots(entry_id INTEGER NOT NULL, part_id INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS entry_roots_entry ON entry_roots(entry_id);
+CREATE INDEX IF NOT EXISTS entry_roots_part ON entry_roots(part_id);
 CREATE TABLE IF NOT EXISTS entry_refs(entry_id INTEGER NOT NULL, name TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS entry_refs_entry ON entry_refs(entry_id);
+CREATE INDEX IF NOT EXISTS entry_refs_name ON entry_refs(name);
 CREATE TABLE IF NOT EXISTS heads(repo TEXT PRIMARY KEY, head TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS changed(repo TEXT NOT NULL, path TEXT NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(repo, path));
 CREATE TABLE IF NOT EXISTS imports(file_id INTEGER NOT NULL, spec TEXT NOT NULL);
