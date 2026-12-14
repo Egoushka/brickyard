@@ -1,6 +1,6 @@
 //! A4 (token-cheap output), A5 (clone seed), A6 (incremental correctness).
 
-use brickyard::query::{self, FindOpts};
+use brickyard::query::{self, DupOpts, FindOpts};
 use brickyard::store::Store;
 use std::path::Path;
 use std::process::Command;
@@ -49,7 +49,11 @@ fn a5_renamed_clone_is_grouped_and_different_shape_is_not() {
     let dir = tempfile::tempdir().unwrap();
     fixtures(dir.path());
     let s = open(dir.path());
-    let groups = query::dups(&s, true).unwrap();
+    let all = DupOpts {
+        all: true,
+        ..Default::default()
+    };
+    let groups = query::dups(&s, &all).unwrap().groups;
     let group_of = |n: &str| {
         groups
             .iter()
@@ -155,7 +159,10 @@ fn flat_dups_are_all_kept() {
     }
     std::fs::write(dir.path().join("a.py"), src).unwrap();
     let s = open(dir.path());
-    assert_eq!(query::dups(&s, false).unwrap().len(), 3);
+    assert_eq!(
+        query::dups(&s, &DupOpts::default()).unwrap().groups.len(),
+        3
+    );
 }
 
 mod doctor {

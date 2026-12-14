@@ -43,10 +43,42 @@ enum Cmd {
     },
     /// Print one part's source, by path:line or name.
     Show { at: String },
-    /// Same-shape parts, most duplicated lines first.
+    /// Same-shape parts, most duplicated lines first, one line per group. Default cuts at the largest drop.
     Dups {
+        /// `repo`, `repo:path/prefix` or a path prefix: only groups with a copy there.
+        target: Option<String>,
+        /// Only groups with a copy in this repo.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Only copies in this language.
+        #[arg(long)]
+        lang: Option<String>,
+        /// Only groups whose copies sit in two or more repos.
+        #[arg(long)]
+        across: bool,
+        /// Every group, still one line per group.
         #[arg(long)]
         all: bool,
+        /// The members of one group, by the hash printed on its line.
+        #[arg(long)]
+        group: Option<String>,
+    },
+    /// Every implementation of a capability across repos, grouped by shape, with facts. Favours recall: any
+    /// query word matches, nothing is cut by score.
+    Same {
+        words: Vec<String>,
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long)]
+        lang: Option<String>,
+    },
+    /// Everything one entry point (route, CLI command, MCP tool, hook, job) reaches: parts, tests, config.
+    /// No name: list the entry points of the target.
+    Feature {
+        name: Vec<String>,
+        /// A repo name, `repo:path/prefix` or a path prefix to look in.
+        #[arg(long)]
+        target: Option<String>,
     },
     /// Files and parts per language.
     Stats,
@@ -84,7 +116,11 @@ fn main() -> Result<()> {
     let mut store = Store::open_roots(roots, cli.db.as_deref())?;
     if let Cmd::Mcp = cli.cmd {
         let rt = tokio::runtime::Runtime::new()?;
-        return rt.block_on(brickyard::mcp::serve(store));
+        let resolver = brickyard::mcp::Resolver {
+            roots: cli.root.clone(),
+            manifest: manifest.clone(),
+        };
+        return rt.block_on(brickyard::mcp::serve(store, Some(resolver)));
     }
     if matches!(cli.cmd, Cmd::Index) {
         println!("{}", store.refresh()?);
@@ -107,10 +143,35 @@ fn main() -> Result<()> {
                 repo,
                 limit,
             };
-            query::lines(&query::find(&store, &words.join(" "), &opts)?)
+            query::found_lines(&query::find_facts(&store, &words.join(" "), &opts)?)
         }
         Cmd::Show { at } => query::show(&store, &at)?,
-        Cmd::Dups { all } => query::dup_lines(&query::dups(&store, all)?),
+        Cmd::Dups {
+            target,
+            repo,
+            lang,
+            across,
+            all,
+            group,
+        } => {
+            let opts = query::DupOpts {
+                target,
+                repo,
+                lang,
+                across,
+                all,
+                group,
+            };
+            query::dup_report(&query::dups(&store, &opts)?)
+        }
+        Cmd::Same { words, repo, lang } => {
+            let opts = brickyard::same::SameOpts { repo, lang };
+            brickyard::same::same(&store, &words.join(" "), &opts)?
+        }
+        Cmd::Feature { name, target } => {
+            let name = name.join(" ");
+            brickyard::feature::feature(&store, Some(name.as_str()), target.as_deref())?
+        }
         Cmd::Stats => query::stats(&store)?,
         Cmd::Map { target } => brickyard::graph::map(&store, target.as_deref())?,
         Cmd::Eval {

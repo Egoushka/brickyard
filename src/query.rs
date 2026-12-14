@@ -1,5 +1,7 @@
 //! Read side: find, show, dups, stats, eval. Output is one line per part to keep agent context small.
 
+use crate::facts::{self, Facts};
+use crate::graph;
 use crate::parse::split_words;
 use crate::store::Store;
 use anyhow::{Context, Result, bail};
@@ -9,6 +11,8 @@ use std::fmt::Write;
 
 #[derive(Debug, Clone)]
 pub struct Hit {
+    /// Row id of the part in this store.
+    pub id: i64,
     /// Repo name in a workspace store; empty in a per-root store.
     pub repo: String,
     pub path: String,
@@ -53,7 +57,7 @@ pub struct FindOpts {
 }
 
 // Words that carry no intent in a natural-language query.
-const STOP: &[&str] = &[
+pub const STOP: &[&str] = &[
     "a",
     "an",
     "the",
@@ -105,8 +109,9 @@ pub fn depth(store: &Store) -> Result<usize> {
     Ok(((part_count(store)? as f64).sqrt().ceil() as usize).max(1))
 }
 
-/// Index of the last item kept: just before the largest relative drop between neighbours,
-/// but only when that drop stands out from this list's other drops; a flat list is kept whole.
+/// Where to cut a ranked result list: the index of the last item kept, just before the score falls the most
+/// (the largest relative drop between neighbours), but only when that drop stands out from this list's other
+/// drops; a flat list is kept whole.
 pub fn largest_drop(values: &[f64]) -> usize {
     let keep_all = values.len().saturating_sub(1);
     if values.len() < 2 {
@@ -131,6 +136,29 @@ pub fn largest_drop(values: &[f64]) -> usize {
     if top - median > mad { best } else { keep_all }
 }
 
+/// Index of the last item kept of a descending list of weights: the point where the running share of the total
+/// stands furthest above a straight line, i.e. where the next item adds less than the average item. Used where
+/// a heavy tail of small integers makes the largest relative drop fall on the last step (2 to 1) and keep
+/// everything. A flat list is kept whole.
+pub fn knee(values: &[f64]) -> usize {
+    let keep_all = values.len().saturating_sub(1);
+    let total: f64 = values.iter().sum();
+    if values.len() < 2 || total <= 0.0 {
+        return keep_all;
+    }
+    let n = values.len() as f64;
+    let mut run = 0.0;
+    let mut best = (keep_all, 0.0);
+    for (i, v) in values.iter().enumerate() {
+        run += v;
+        let gap = run / total - (i + 1) as f64 / n;
+        if gap > best.1 + 1e-12 {
+            best = (i, gap);
+        }
+    }
+    best.0
+}
+
 /// Ranked candidates before the cut.
 pub fn candidates(store: &Store, query: &str, opts: &FindOpts, n: usize) -> Result<Vec<Hit>> {
     let words: Vec<String> = split_words(query)
@@ -147,7 +175,7 @@ pub fn candidates(store: &Store, query: &str, opts: &FindOpts, n: usize) -> Resu
         .join(" OR ");
     let mut sql = String::from(
         "SELECT f.path, p.start_line, p.end_line, p.kind, p.qname, p.sig,
-                -bm25(parts_fts, 10.0, 3.0, 2.0, 1.0) AS s, p.end_byte - p.start_byte, f.repo
+                -bm25(parts_fts, 10.0, 3.0, 2.0, 1.0) AS s, p.end_byte - p.start_byte, f.repo, p.id
          FROM parts_fts JOIN parts p ON p.id = parts_fts.rowid JOIN files f ON f.id = p.file_id
          WHERE parts_fts MATCH ?1",
     );
@@ -177,6 +205,7 @@ pub fn candidates(store: &Store, query: &str, opts: &FindOpts, n: usize) -> Resu
             score: r.get(6)?,
             bytes: r.get(7)?,
             repo: r.get(8)?,
+            id: r.get(9)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -205,7 +234,7 @@ pub fn lines(hits: &[Hit]) -> String {
 /// Source of one part, addressed by `path:line` or by (qualified) name.
 pub fn show(store: &Store, at: &str) -> Result<String> {
     let base = "SELECT f.path, p.start_line, p.end_line, p.kind, p.qname, p.sig, 0.0,
-                       p.end_byte - p.start_byte, p.start_byte, p.end_byte, f.repo
+                       p.end_byte - p.start_byte, p.start_byte, p.end_byte, f.repo, p.id
                 FROM parts p JOIN files f ON f.id = p.file_id";
     // `repo:path:line` or `repo:name` names the repo; the prefix counts only when it is a repo of this store.
     let (repo, at) = match at.split_once(':') {
@@ -231,6 +260,7 @@ pub fn show(store: &Store, at: &str) -> Result<String> {
                     score: r.get(6)?,
                     bytes: r.get(7)?,
                     repo: r.get(10)?,
+                    id: r.get(11)?,
                 },
                 r.get(8)?,
                 r.get(9)?,
@@ -296,20 +326,112 @@ pub fn show(store: &Store, at: &str) -> Result<String> {
     }
 }
 
+/// A hit with the facts computed for it.
+pub struct Found {
+    pub hit: Hit,
+    pub facts: Facts,
+}
+
+/// Tier of each score, best first: a new tier starts where the relative drop to the next score is bigger than
+/// the list's own average drop, so scores that differ by noise (the same words in two copies) share a tier.
+fn tiers(scores: &[f64]) -> Vec<usize> {
+    let drops: Vec<f64> = scores
+        .windows(2)
+        .map(|w| ((w[0] - w[1]) / w[0].abs().max(f64::MIN_POSITIVE)).max(0.0))
+        .collect();
+    let mean = drops.iter().sum::<f64>() / drops.len().max(1) as f64;
+    let mut tier = 0;
+    let mut out = vec![0];
+    for d in drops {
+        if d > mean {
+            tier += 1;
+        }
+        out.push(tier);
+    }
+    out.truncate(scores.len());
+    out
+}
+
+/// `find` with facts: the same hits as `find`, ordered by text first (score tiers) and facts second (tested,
+/// then how much reaches the part) inside a tier.
+pub fn find_facts(store: &Store, query: &str, opts: &FindOpts) -> Result<Vec<Found>> {
+    let hits = find(store, query, opts)?;
+    let facts = facts::of(store, &hits, false)?;
+    let scores: Vec<f64> = hits.iter().map(|h| h.score).collect();
+    let tier = tiers(&scores);
+    let mut found: Vec<(usize, Found)> = tier
+        .into_iter()
+        .zip(hits.into_iter().zip(facts))
+        .map(|(t, (hit, facts))| (t, Found { hit, facts }))
+        .collect();
+    found.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| b.1.facts.rank().cmp(&a.1.facts.rank()))
+    });
+    Ok(found.into_iter().map(|(_, f)| f).collect())
+}
+
+pub fn found_lines(found: &[Found]) -> String {
+    if found.is_empty() {
+        return "no match\n".into();
+    }
+    found
+        .iter()
+        .map(|f| format!("{}  | {}\n", f.hit.line(), f.facts.text()))
+        .collect()
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct DupOpts {
+    /// `repo`, `repo:path/prefix` or a path prefix, as in `map`.
+    pub target: Option<String>,
+    pub repo: Option<String>,
+    pub lang: Option<String>,
+    /// Only groups whose copies sit in two or more repos.
+    pub across: bool,
+    /// Every group, still one line per group.
+    pub all: bool,
+    /// The members of one group, by shape hash (a prefix is enough).
+    pub group: Option<String>,
+}
+
 pub struct DupGroup {
+    pub shash: String,
     pub dup_lines: i64,
     pub members: Vec<Hit>,
 }
 
-/// Same-shape parts (renamed-identifier clones), most duplicated lines first.
-pub fn dups(store: &Store, all: bool) -> Result<Vec<DupGroup>> {
+pub struct DupReport {
+    pub groups: Vec<DupGroup>,
+    /// Groups and their duplicated lines the cut left out.
+    pub hidden_groups: usize,
+    pub hidden_lines: i64,
+    /// The members list of one group (`group` was given) rather than a line per group.
+    pub members: bool,
+}
+
+/// Where a part sits relative to a `dups` scope.
+fn in_dup_scope(h: &Hit, store: &Store, opts: &DupOpts) -> bool {
+    if opts.repo.as_ref().is_some_and(|r| *r != h.repo) {
+        return false;
+    }
+    let Some(t) = &opts.target else { return true };
+    let (repo, prefix) = graph::split_target(store, t);
+    repo.is_none_or(|r| r == h.repo) && graph::in_scope(&h.path, &prefix)
+}
+
+/// Same-shape parts (renamed-identifier clones), most duplicated lines first. The scope (target, repo) picks the
+/// groups that have a copy inside it; every copy of those groups counts, wherever it is, because a duplicate is
+/// as much a duplicate for the copy outside the scope. `lang` filters the copies themselves.
+pub fn dups(store: &Store, opts: &DupOpts) -> Result<DupReport> {
     let mut st = store.conn.prepare(
-        "SELECT p.shash, f.path, p.start_line, p.end_line, p.kind, p.qname, p.sig, p.end_byte - p.start_byte, f.repo
+        "SELECT p.shash, f.path, p.start_line, p.end_line, p.kind, p.qname, p.sig, p.end_byte - p.start_byte, f.repo, p.id
          FROM parts p JOIN files f ON f.id = p.file_id
          WHERE p.shash IN (SELECT shash FROM parts GROUP BY shash HAVING count(*) > 1)
+           AND (?1 IS NULL OR p.lang = ?1)
          ORDER BY p.shash, f.repo, f.path, p.start_line",
     )?;
-    let rows = st.query_map([], |r| {
+    let rows = st.query_map([&opts.lang], |r| {
         Ok((
             r.get::<_, String>(0)?,
             Hit {
@@ -322,53 +444,174 @@ pub fn dups(store: &Store, all: bool) -> Result<Vec<DupGroup>> {
                 score: 0.0,
                 bytes: r.get(7)?,
                 repo: r.get(8)?,
+                id: r.get(9)?,
             },
         ))
     })?;
     let mut groups: Vec<DupGroup> = Vec::new();
-    let mut last = String::new();
     for row in rows {
         let (shash, hit) = row?;
-        if shash != last || groups.is_empty() {
-            groups.push(DupGroup {
+        match groups.last_mut() {
+            Some(g) if g.shash == shash => g.members.push(hit),
+            _ => groups.push(DupGroup {
+                shash,
                 dup_lines: 0,
-                members: Vec::new(),
-            });
-            last = shash;
+                members: vec![hit],
+            }),
         }
-        groups.last_mut().expect("pushed").members.push(hit);
+    }
+    groups.retain(|g| g.members.len() > 1);
+    if let Some(prefix) = &opts.group {
+        groups.retain(|g| g.shash.starts_with(prefix.as_str()));
+        for g in &mut groups {
+            g.dup_lines = dup_lines_of(&g.members);
+        }
+        return Ok(DupReport {
+            groups,
+            hidden_groups: 0,
+            hidden_lines: 0,
+            members: true,
+        });
+    }
+    groups.retain(|g| g.members.iter().any(|h| in_dup_scope(h, store, opts)));
+    if opts.across {
+        groups.retain(|g| {
+            let mut repos: Vec<&str> = g.members.iter().map(|h| h.repo.as_str()).collect();
+            repos.sort_unstable();
+            repos.dedup();
+            repos.len() > 1
+        });
     }
     for g in &mut groups {
-        let sizes: Vec<i64> = g
-            .members
-            .iter()
-            .map(|h| h.end_line - h.start_line + 1)
-            .collect();
-        g.dup_lines = sizes.iter().sum::<i64>() - sizes.iter().max().copied().unwrap_or(0);
+        g.dup_lines = dup_lines_of(&g.members);
     }
-    groups.sort_by_key(|g| std::cmp::Reverse(g.dup_lines));
-    if !all && !groups.is_empty() {
+    groups.sort_by(|a, b| {
+        b.dup_lines
+            .cmp(&a.dup_lines)
+            .then_with(|| a.shash.cmp(&b.shash))
+    });
+    let (mut hidden_groups, mut hidden_lines) = (0, 0);
+    if !opts.all && !groups.is_empty() {
         let v: Vec<f64> = groups.iter().map(|g| g.dup_lines as f64).collect();
-        groups.truncate(largest_drop(&v) + 1);
+        let keep = knee(&v) + 1;
+        hidden_groups = groups.len() - keep;
+        hidden_lines = groups[keep..].iter().map(|g| g.dup_lines).sum();
+        groups.truncate(keep);
     }
-    Ok(groups)
+    Ok(DupReport {
+        groups,
+        hidden_groups,
+        hidden_lines,
+        members: false,
+    })
 }
 
-pub fn dup_lines(groups: &[DupGroup]) -> String {
-    if groups.is_empty() {
+/// Lines beyond the biggest copy: what removing the duplication would save.
+fn dup_lines_of(members: &[Hit]) -> i64 {
+    let sizes: Vec<i64> = members
+        .iter()
+        .map(|h| h.end_line - h.start_line + 1)
+        .collect();
+    sizes.iter().sum::<i64>() - sizes.iter().max().copied().unwrap_or(0)
+}
+
+/// Shape hash as printed: long enough to be unique in practice, short enough for a line.
+fn short_hash(shash: &str) -> &str {
+    &shash[..shash.len().min(12)]
+}
+
+/// Which members of a group a line names: the first in each repo, then the next ones until the count reaches
+/// `want`. `names` is the usual `want`: the square root of the copies (at least two), the way the candidate depth
+/// grows.
+pub fn names(n: usize) -> usize {
+    ((n as f64).sqrt().ceil() as usize).max(2).min(n)
+}
+
+pub fn spread(members: &[Hit], want: usize) -> Vec<bool> {
+    let n = members.len();
+    let mut pick = vec![false; n];
+    let mut seen = std::collections::HashSet::new();
+    for (i, h) in members.iter().enumerate() {
+        if seen.insert(h.repo.as_str()) {
+            pick[i] = true;
+        }
+    }
+    let have = pick.iter().filter(|p| **p).count();
+    for p in pick
+        .iter_mut()
+        .filter(|p| !**p)
+        .take(want.saturating_sub(have))
+    {
+        *p = true;
+    }
+    pick
+}
+
+/// One line per group: copies, duplicated lines, the first locations and "+N more"; then one line on what the
+/// cut left out. With `group`, one line per member instead.
+pub fn dup_report(r: &DupReport) -> String {
+    if r.groups.is_empty() {
         return "no same-shape parts\n".into();
     }
     let mut out = String::new();
-    for g in groups {
+    for g in &r.groups {
+        if r.members {
+            let _ = writeln!(
+                out,
+                "{} {} duplicated lines, {} parts",
+                short_hash(&g.shash),
+                g.dup_lines,
+                g.members.len()
+            );
+            for h in &g.members {
+                let _ = writeln!(out, "  {}", h.line());
+            }
+            continue;
+        }
+        // The first locations shown grow with the square root of the copies, as the candidate depth does.
+        let n = g.members.len();
+        let pick = spread(&g.members, 2.min(n));
+        let mut per_repo: Vec<(&str, usize)> = Vec::new();
+        for h in &g.members {
+            match per_repo.iter_mut().find(|(r, _)| *r == h.repo) {
+                Some((_, c)) => *c += 1,
+                None => per_repo.push((h.repo.as_str(), 1)),
+            }
+        }
+        let in_repos = if per_repo.len() > 1 {
+            let list: Vec<String> = per_repo.iter().map(|(r, c)| format!("{r} {c}")).collect();
+            format!(" ({})", list.join(", "))
+        } else {
+            String::new()
+        };
+        let shown = pick.iter().filter(|p| **p).count();
+        let places: Vec<String> = g
+            .members
+            .iter()
+            .zip(&pick)
+            .filter(|(_, p)| **p)
+            .map(|(h, _)| format!("{}:{}-{} {}", h.place(), h.start_line, h.end_line, h.qname))
+            .collect();
+        let more = if n > shown {
+            format!(" +{} more", n - shown)
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             out,
-            "{} duplicated lines, {} parts",
+            "{} copies{in_repos}, {} duplicated lines  {}{more}  [{}]",
+            n,
             g.dup_lines,
-            g.members.len()
+            places.join("; "),
+            short_hash(&g.shash)
         );
-        for h in &g.members {
-            let _ = writeln!(out, "  {}", h.line());
-        }
+    }
+    if r.hidden_groups > 0 {
+        let _ = writeln!(
+            out,
+            "{} more groups ({} duplicated lines) not shown: narrow with a target, --repo, --lang or --across, or list all with --all; members of one group: --group HASH",
+            r.hidden_groups, r.hidden_lines
+        );
     }
     out
 }
@@ -461,7 +704,7 @@ pub fn eval(store: &Store, labels: &Labels) -> Result<Recall> {
 
 #[cfg(test)]
 mod tests {
-    use super::largest_drop;
+    use super::{knee, largest_drop};
 
     #[test]
     fn cut_lands_before_the_biggest_relative_drop() {
@@ -471,5 +714,9 @@ mod tests {
         // No drop stands out: keep everything.
         assert_eq!(largest_drop(&[3.0, 3.0, 3.0]), 2);
         assert_eq!(largest_drop(&[2.0, 2.0]), 1);
+        // The knee keeps the items above the average contribution and the whole of a flat list.
+        assert_eq!(knee(&[3.0, 3.0, 3.0]), 2);
+        assert_eq!(knee(&[100.0, 50.0, 2.0, 1.0, 1.0, 1.0, 1.0]), 1);
+        assert_eq!(knee(&[5.0]), 0);
     }
 }

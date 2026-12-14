@@ -1,7 +1,8 @@
 //! MCP server on stdio: the same verbs and text output as the CLI.
 
-use crate::query::{self, FindOpts};
-use crate::store::Store;
+use crate::query::{self, DupOpts, FindOpts};
+use crate::same::SameOpts;
+use crate::store::{self, Store};
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -10,10 +11,19 @@ use rmcp::{
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
+use std::path::PathBuf;
 use std::sync::Mutex;
+
+/// How the server finds its roots again before each call: the `--root`s and manifest it was started with.
+#[derive(Clone, Default)]
+pub struct Resolver {
+    pub roots: Vec<PathBuf>,
+    pub manifest: Option<PathBuf>,
+}
 
 pub struct Server {
     store: Mutex<Store>,
+    resolver: Option<Resolver>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -23,7 +33,7 @@ pub struct FindArgs {
     query: String,
     /// Only this part kind: fn, method, class, struct, trait, interface, type, enum, impl.
     kind: Option<String>,
-    /// Only this language: rust, python, typescript, javascript, go, csharp.
+    /// Only this language: rust, python, typescript, javascript, go, csharp, shell, kotlin.
     lang: Option<String>,
     /// Only this repo (names are the first part of each result line, before the first colon).
     repo: Option<String>,
@@ -45,8 +55,36 @@ pub struct MapArgs {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct DupsArgs {
-    /// List every same-shape group instead of cutting at the largest drop.
+    /// A repo name, `repo:path/prefix` or a path prefix: only groups with a copy there. Omit for the whole store.
+    target: Option<String>,
+    /// Only groups with a copy in this repo.
+    repo: Option<String>,
+    /// Only copies in this language.
+    lang: Option<String>,
+    /// Only groups whose copies sit in two or more repos.
+    across: Option<bool>,
+    /// List every group (still one line per group) instead of cutting at the largest drop.
     all: Option<bool>,
+    /// The members of one group, by the hash printed at the end of its line.
+    group: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct SameArgs {
+    /// The capability in plain words ("price of a turn", "retry with backoff").
+    query: String,
+    /// Only this repo.
+    repo: Option<String>,
+    /// Only this language.
+    lang: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct FeatureArgs {
+    /// An entry point (a route, CLI command, MCP tool name, hook or job); omit to list the entry points of the target.
+    name: Option<String>,
+    /// A repo name, `repo:path/prefix` or a path prefix to look in.
+    target: Option<String>,
 }
 
 impl Server {
@@ -55,6 +93,14 @@ impl Server {
             Ok(s) => s,
             Err(p) => p.into_inner(),
         };
+        // A repo cloned or a manifest edited since the server started changes the roots: pick them up now.
+        if let Some(Ok(roots)) = self
+            .resolver
+            .as_ref()
+            .map(|r| store::resolve_roots(&r.roots, r.manifest.as_deref()))
+        {
+            store.set_roots(roots);
+        }
         let run = store.refresh().and_then(|_| f(&mut store));
         run.unwrap_or_else(|e| format!("error: {e:#}\n"))
     }
@@ -63,14 +109,19 @@ impl Server {
 #[tool_router]
 impl Server {
     pub fn new(store: Store) -> Self {
+        Self::with_resolver(store, None)
+    }
+
+    pub fn with_resolver(store: Store, resolver: Option<Resolver>) -> Self {
         Server {
             store: Mutex::new(store),
+            resolver,
             tool_router: Self::tool_router(),
         }
     }
 
     #[tool(
-        description = "Find existing code parts (functions, methods, types) by what they do. Call this before writing a new function. One line per part: [repo:]path:lines kind name signature; the repo prefix appears when several repos are indexed. Search every repo of the owner before writing, reuse over rewrite."
+        description = "Find existing code parts (functions, methods, types) by what they do. Call this before writing a new function. One line per part: [repo:]path:lines kind name signature | facts (tested by, used in, copies, repos); the repo prefix appears when several repos are indexed. Counts that rest on names alone say about N. Search every repo of the owner before writing, reuse over rewrite."
     )]
     async fn find(&self, Parameters(a): Parameters<FindArgs>) -> String {
         let opts = FindOpts {
@@ -79,7 +130,7 @@ impl Server {
             repo: a.repo,
             limit: a.limit,
         };
-        self.with(|s| Ok(query::lines(&query::find(s, &a.query, &opts)?)))
+        self.with(|s| Ok(query::found_lines(&query::find_facts(s, &a.query, &opts)?)))
     }
 
     #[tool(description = "Show the current source of one part, by path:line or name.")]
@@ -88,10 +139,36 @@ impl Server {
     }
 
     #[tool(
-        description = "Groups of same-shape parts (clones that differ only in names and literals), most duplicated lines first."
+        description = "Groups of same-shape parts (clones that differ only in names and literals), most duplicated lines first, one line per group: copies, duplicated lines, first locations, a hash. The default cuts at the largest drop and says how many groups it left out; narrow with target, repo, lang or across (copies in two or more repos), or list every group with all. group=HASH lists one group's members."
     )]
     async fn dups(&self, Parameters(a): Parameters<DupsArgs>) -> String {
-        self.with(|s| Ok(query::dup_lines(&query::dups(s, a.all.unwrap_or(false))?)))
+        let opts = DupOpts {
+            target: a.target,
+            repo: a.repo,
+            lang: a.lang,
+            across: a.across.unwrap_or(false),
+            all: a.all.unwrap_or(false),
+            group: a.group,
+        };
+        self.with(|s| Ok(query::dup_report(&query::dups(s, &opts)?)))
+    }
+
+    #[tool(
+        description = "Every implementation of a capability across the repos, built for recall: matches on any word of the query (stemmed, identifiers split), cuts nothing by score. Parts of the same or a renamed shape are one line naming their repos; then single parts with facts (tested by, used in, copies, last change); parts matching only by file name come last, one line per file. Use before building or merging something to see what already exists."
+    )]
+    async fn same(&self, Parameters(a): Parameters<SameArgs>) -> String {
+        let opts = SameOpts {
+            repo: a.repo,
+            lang: a.lang,
+        };
+        self.with(|s| crate::same::same(s, &a.query, &opts))
+    }
+
+    #[tool(
+        description = "Everything one entry point reaches: the entry (HTTP route, CLI command, MCP tool, hook, scheduled job), the parts reached through calls (exact or by name), the tests that reach them and the config files touched. Without a name, lists the entry points of the target."
+    )]
+    async fn feature(&self, Parameters(a): Parameters<FeatureArgs>) -> String {
+        self.with(|s| crate::feature::feature(s, a.name.as_deref(), a.target.as_deref()))
     }
 
     #[tool(
@@ -118,8 +195,10 @@ impl ServerHandler for Server {
     }
 }
 
-pub async fn serve(store: Store) -> anyhow::Result<()> {
-    let service = Server::new(store).serve(rmcp::transport::stdio()).await?;
+pub async fn serve(store: Store, resolver: Option<Resolver>) -> anyhow::Result<()> {
+    let service = Server::with_resolver(store, resolver)
+        .serve(rmcp::transport::stdio())
+        .await?;
     service.waiting().await?;
     Ok(())
 }

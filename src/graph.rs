@@ -28,6 +28,7 @@ struct File {
 
 struct Part {
     file: usize,
+    fam: &'static str,
     kind: String,
     name: String,
     qname: String,
@@ -85,7 +86,7 @@ impl Repo {
         let mut parts: Vec<Part> = Vec::new();
         let mut by_id: HashMap<i64, usize> = HashMap::new();
         let mut st = store.conn.prepare(
-            "SELECT p.id, p.file_id, p.kind, p.name, p.qname, p.start_line, p.end_line, p.start_byte, p.end_byte
+            "SELECT p.id, p.file_id, p.kind, p.name, p.qname, p.start_line, p.end_line, p.start_byte, p.end_byte, p.lang
              FROM parts p JOIN files f ON f.id = p.file_id WHERE f.repo = ?1
              ORDER BY f.path, p.start_byte, p.end_byte DESC, p.id",
         )?;
@@ -100,13 +101,15 @@ impl Repo {
                 r.get::<_, i64>(6)?,
                 r.get::<_, i64>(7)?,
                 r.get::<_, i64>(8)?,
+                r.get::<_, String>(9)?,
             ))
         })? {
-            let (id, fid, kind, name, qname, start, end, sb, eb) = r?;
+            let (id, fid, kind, name, qname, start, end, sb, eb, lang) = r?;
             let Some(&file) = at.get(&fid) else { continue };
             by_id.insert(id, parts.len());
             parts.push(Part {
                 file,
+                fam: family(&lang),
                 kind,
                 name,
                 qname,
@@ -455,14 +458,16 @@ fn resolve_import(cx: &Ctx, from: &str, spec: &str) -> Found {
     }
 }
 
-/// Calls do not cross languages: a Rust `run()` never reaches a Python `run`.
-fn family(path: &str) -> &'static str {
-    match path.rsplit('.').next().unwrap_or("") {
-        "rs" => "rust",
-        "py" => "python",
-        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => "js",
+/// Calls do not cross languages: a Rust `run()` never reaches a Python `run`. TypeScript and JavaScript call each other.
+pub fn family(lang: &str) -> &'static str {
+    match lang {
+        "rust" => "rust",
+        "python" => "python",
+        "typescript" | "javascript" => "js",
         "go" => "go",
-        "cs" => "csharp",
+        "csharp" => "csharp",
+        "shell" => "shell",
+        "kotlin" => "kotlin",
         _ => "other",
     }
 }
@@ -550,7 +555,7 @@ fn edges_of(r: &Repo) -> Vec<Edge> {
         .map(|p| is_test(&r.files[p.file].path, &p.name, &p.qname))
         .collect();
     for (si, sp) in r.parts.iter().enumerate() {
-        let fam = family(&r.files[sp.file].path);
+        let fam = sp.fam;
         for (name, recv) in &sp.calls {
             let Some(all) = by_name.get(name.as_str()) else {
                 continue;
@@ -560,7 +565,7 @@ fn edges_of(r: &Repo) -> Vec<Edge> {
             let cands: Vec<usize> = all
                 .iter()
                 .copied()
-                .filter(|&c| family(&r.files[r.parts[c].file].path) == fam)
+                .filter(|&c| r.parts[c].fam == fam)
                 .filter(|&c| match recv.as_str() {
                     "bare" => fam == "csharp" || !is_member(c),
                     "self" => is_member(c),
@@ -644,19 +649,10 @@ pub fn map(store: &Store, target: Option<&str>) -> Result<String> {
     let (repos, prefix): (Vec<String>, String) = match target {
         None if single => (vec![String::new()], String::new()),
         None => return repo_list(store),
-        Some(t) => {
-            let (head, tail) = t.split_once(':').unwrap_or((t, ""));
-            if let Some(r) = store
-                .roots
-                .iter()
-                .find(|r| r.name == head && !head.is_empty())
-            {
-                (vec![r.name.clone()], tail.trim_matches('/').to_string())
-            } else {
-                let all = store.roots.iter().map(|r| r.name.clone()).collect();
-                (all, t.trim_matches('/').to_string())
-            }
-        }
+        Some(t) => match split_target(store, t) {
+            (Some(r), prefix) => (vec![r], prefix),
+            (None, prefix) => (store.roots.iter().map(|r| r.name.clone()).collect(), prefix),
+        },
     };
     let mut out = String::new();
     for repo in repos {
@@ -688,16 +684,34 @@ fn repo_list(store: &Store) -> Result<String> {
             "SELECT count(*) FROM parts p JOIN files f ON f.id = p.file_id WHERE f.repo = ?1",
         )?;
         let modules = count("SELECT count(*) FROM modules WHERE repo = ?1")?;
+        let why = if files == 0 {
+            "  no file of a supported language"
+        } else {
+            ""
+        };
         writeln!(
             out,
-            "repo {} files {files} parts {parts} modules {modules}",
+            "repo {} files {files} parts {parts} modules {modules}{why}",
             root.name
         )?;
     }
     Ok(out)
 }
 
-fn in_scope(path: &str, prefix: &str) -> bool {
+/// A target as `map` and `dups` read it: `repo`, `repo:path/prefix` or a path prefix over every repo.
+pub fn split_target(store: &Store, t: &str) -> (Option<String>, String) {
+    let (head, tail) = t.split_once(':').unwrap_or((t, ""));
+    match store
+        .roots
+        .iter()
+        .find(|r| r.name == head && !head.is_empty())
+    {
+        Some(r) => (Some(r.name.clone()), tail.trim_matches('/').to_string()),
+        None => (None, t.trim_matches('/').to_string()),
+    }
+}
+
+pub fn in_scope(path: &str, prefix: &str) -> bool {
     prefix.is_empty() || path == prefix || path.starts_with(&format!("{prefix}/"))
 }
 

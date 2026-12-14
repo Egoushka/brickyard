@@ -11,6 +11,8 @@ pub enum Lang {
     JavaScript,
     Go,
     CSharp,
+    Bash,
+    Kotlin,
 }
 
 impl Lang {
@@ -24,6 +26,27 @@ impl Lang {
             "js" | "mjs" | "cjs" | "jsx" => Lang::JavaScript,
             "go" => Lang::Go,
             "cs" => Lang::CSharp,
+            "sh" | "bash" => Lang::Bash,
+            "kt" | "kts" => Lang::Kotlin,
+            _ => return None,
+        })
+    }
+
+    /// Language of an extensionless script from its first line: `#!/usr/bin/env python3`, `#!/bin/sh`.
+    pub fn from_shebang(line: &str) -> Option<Lang> {
+        let mut words = line.strip_prefix("#!")?.split_whitespace();
+        let base = |w: &str| w.rsplit('/').next().unwrap_or(w).to_string();
+        let mut prog = base(words.next()?);
+        if prog == "env" {
+            // `env -S node`, `env FOO=1 python3`: the first word that is neither a flag nor an assignment.
+            prog = base(words.find(|w| !w.starts_with('-') && !w.contains('='))?);
+        }
+        // `python3.11` is python.
+        let prog = prog.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        Some(match prog {
+            "python" => Lang::Python,
+            "sh" | "bash" | "dash" | "ash" | "ksh" | "zsh" => Lang::Bash,
+            "node" | "nodejs" => Lang::JavaScript,
             _ => return None,
         })
     }
@@ -36,10 +59,12 @@ impl Lang {
             Lang::JavaScript => "javascript",
             Lang::Go => "go",
             Lang::CSharp => "csharp",
+            Lang::Bash => "shell",
+            Lang::Kotlin => "kotlin",
         }
     }
 
-    pub const ALL: [Lang; 7] = [
+    pub const ALL: [Lang; 9] = [
         Lang::Rust,
         Lang::Python,
         Lang::TypeScript,
@@ -47,6 +72,8 @@ impl Lang {
         Lang::JavaScript,
         Lang::Go,
         Lang::CSharp,
+        Lang::Bash,
+        Lang::Kotlin,
     ];
 
     /// Whether the compiled-in grammar can be loaded into a parser.
@@ -63,6 +90,8 @@ impl Lang {
             Lang::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
             Lang::Go => tree_sitter_go::LANGUAGE.into(),
             Lang::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
+            Lang::Bash => tree_sitter_bash::LANGUAGE.into(),
+            Lang::Kotlin => tree_sitter_kotlin_ng::LANGUAGE.into(),
         }
     }
 
@@ -100,6 +129,9 @@ impl Lang {
             (CSharp, "record_declaration") => "record",
             (CSharp, "enum_declaration") => "enum",
             (CSharp, "property_declaration") => "property",
+            (Bash, "function_definition") => "fn",
+            (Kotlin, "function_declaration") => "fn",
+            (Kotlin, "class_declaration" | "object_declaration") => "class",
             _ => return None,
         })
     }
@@ -230,9 +262,15 @@ fn part(lang: Lang, kind: &'static str, node: Node, src: &[u8], scope: &[String]
     if name.is_empty() {
         return None;
     }
+    // Kotlin keeps its body as an unnamed-field child.
+    let mut cur = node.walk();
     let body = node
         .child_by_field_name("body")
-        .or_else(|| node.child_by_field_name("value"));
+        .or_else(|| node.child_by_field_name("value"))
+        .or_else(|| {
+            node.named_children(&mut cur)
+                .find(|c| matches!(c.kind(), "function_body" | "class_body" | "enum_class_body"))
+        });
     let sig_end = body.map_or(node.end_byte(), |b| b.start_byte());
     let sig = collapse(std::str::from_utf8(&src[node.start_byte()..sig_end]).unwrap_or(""));
     let mut scope = scope.to_vec();
@@ -249,7 +287,12 @@ fn part(lang: Lang, kind: &'static str, node: Node, src: &[u8], scope: &[String]
     } else {
         format!("{}.{}", scope.join("."), name)
     };
-    let (chash, shash) = hashes(node, src);
+    let (chash, shash) = hashes(lang, node, src);
+    let kind = match (lang, kind) {
+        (Lang::Kotlin, "fn") if !scope.is_empty() => "method",
+        (Lang::Kotlin, "class") => kotlin_class_kind(node, src),
+        _ => kind,
+    };
     Some(Part {
         kind,
         name,
@@ -275,9 +318,53 @@ fn call_of(lang: Lang, node: Node, src: &[u8]) -> Option<Call> {
         (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "new_expression") => "constructor",
         (Lang::CSharp, "invocation_expression") => "function",
         (Lang::CSharp, "object_creation_expression") => "type",
+        (Lang::Bash, "command") => {
+            let name = node.child_by_field_name("name")?;
+            return Some(Call {
+                name: text(name, src).to_string(),
+                recv: "bare",
+            });
+        }
+        (Lang::Kotlin, "call_expression") => return kotlin_callee(node.named_child(0)?, src),
         _ => return None,
     };
     callee(node.child_by_field_name(field)?, src)
+}
+
+/// `f(x)`, `x.f(y)`: Kotlin's call node has no fields, its first child is the callee.
+fn kotlin_callee(f: Node, src: &[u8]) -> Option<Call> {
+    match f.kind() {
+        "identifier" => Some(Call {
+            name: text(f, src).to_string(),
+            recv: "bare",
+        }),
+        "navigation_expression" => {
+            let name = f.named_child(u32::try_from(f.named_child_count().checked_sub(1)?).ok()?)?;
+            let recv = text(f.named_child(0)?, src);
+            Some(Call {
+                name: text(name, src).to_string(),
+                recv: if matches!(recv, "this" | "super") {
+                    "self"
+                } else {
+                    "member"
+                },
+            })
+        }
+        _ => None,
+    }
+}
+
+/// `interface` and `enum` are keywords of Kotlin's one class node.
+fn kotlin_class_kind(node: Node, src: &[u8]) -> &'static str {
+    let mut c = node.walk();
+    if node.children(&mut c).any(|k| k.kind() == "interface") {
+        return "interface";
+    }
+    let enum_mod = node
+        .named_children(&mut c)
+        .find(|k| k.kind() == "modifiers")
+        .is_some_and(|m| text(m, src).split_whitespace().any(|w| w == "enum"));
+    if enum_mod { "enum" } else { "class" }
 }
 
 fn callee(f: Node, src: &[u8]) -> Option<Call> {
@@ -432,7 +519,9 @@ fn doc(lang: Lang, node: Node, src: &[u8]) -> String {
     let mut prev = anchor.prev_sibling();
     while let Some(p) = prev {
         if is_comment(p) {
-            lines.push(text(p, src).to_string());
+            if !text(p, src).starts_with("#!") {
+                lines.push(text(p, src).to_string());
+            }
         } else if p.kind() != "attribute_item" {
             break;
         }
@@ -454,7 +543,7 @@ fn doc(lang: Lang, node: Node, src: &[u8]) -> String {
     collapse(&lines.join(" ").replace(['/', '*', '#', '"', '\''], " "))
 }
 
-fn hashes(node: Node, src: &[u8]) -> (String, String) {
+fn hashes(lang: Lang, node: Node, src: &[u8]) -> (String, String) {
     let mut c = blake3::Hasher::new();
     let mut s = blake3::Hasher::new();
     let mut cursor = node.walk();
@@ -468,7 +557,12 @@ fn hashes(node: Node, src: &[u8]) -> (String, String) {
             let t = text(n, src);
             c.update(t.as_bytes());
             c.update(b"\x00");
-            let abstracted = k.contains("identifier")
+            // Shell has no identifier node: its names and arguments are `word`s, only a command's own name is not.
+            let shell_name = lang == Lang::Bash
+                && (k == "variable_name"
+                    || (k == "word" && n.parent().is_none_or(|p| p.kind() != "command_name")));
+            let abstracted = shell_name
+                || k.contains("identifier")
                 || k.contains("literal")
                 || k.contains("string")
                 || k.contains("number")

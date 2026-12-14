@@ -1,6 +1,10 @@
 pub mod doctor;
+pub mod entry;
+pub mod facts;
+pub mod feature;
 pub mod graph;
 pub mod mcp;
 pub mod parse;
 pub mod query;
+pub mod same;
 pub mod store;

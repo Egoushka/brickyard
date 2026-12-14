@@ -1,5 +1,6 @@
 //! SQLite store and incremental refresh.
 
+use crate::entry;
 use crate::parse::{self, Lang, Part};
 use anyhow::{Context, Result};
 use rayon::prelude::*;
@@ -13,6 +14,14 @@ use std::time::{Instant, UNIX_EPOCH};
 pub struct Root {
     pub name: String,
     pub path: PathBuf,
+    /// Directories under `path` this root never walks: repos the manifest lists that are not roots of their own.
+    pub skip: Vec<PathBuf>,
+}
+
+impl PartialEq for Root {
+    fn eq(&self, o: &Root) -> bool {
+        self.name == o.name && self.path == o.path
+    }
 }
 
 pub struct Store {
@@ -44,7 +53,7 @@ impl std::fmt::Display for Refresh {
 }
 
 /// Bumped when the tables change; an older store is only a cache, so it is dropped and rebuilt.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = "
 PRAGMA journal_mode=WAL;
@@ -57,6 +66,16 @@ CREATE TABLE IF NOT EXISTS parts(id INTEGER PRIMARY KEY, file_id INTEGER NOT NUL
   chash TEXT NOT NULL, shash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS refs(part_id INTEGER NOT NULL, name TEXT NOT NULL, recv TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS refs_part ON refs(part_id);
+CREATE INDEX IF NOT EXISTS refs_name ON refs(name);
+CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL, line INTEGER NOT NULL,
+  kind TEXT NOT NULL, label TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS entries_file ON entries(file_id);
+CREATE TABLE IF NOT EXISTS entry_roots(entry_id INTEGER NOT NULL, part_id INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS entry_roots_entry ON entry_roots(entry_id);
+CREATE TABLE IF NOT EXISTS entry_refs(entry_id INTEGER NOT NULL, name TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS entry_refs_entry ON entry_refs(entry_id);
+CREATE TABLE IF NOT EXISTS heads(repo TEXT PRIMARY KEY, head TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS changed(repo TEXT NOT NULL, path TEXT NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(repo, path));
 CREATE TABLE IF NOT EXISTS imports(file_id INTEGER NOT NULL, spec TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS imports_file ON imports(file_id);
 CREATE TABLE IF NOT EXISTS manifests(repo TEXT NOT NULL, path TEXT NOT NULL, mtime INTEGER NOT NULL, size INTEGER NOT NULL);
@@ -96,6 +115,9 @@ pub fn default_db_roots(roots: &[Root]) -> PathBuf {
 }
 
 /// Repos a manifest (`repos.toml`) lists as active and ours: kind personal or infra, never work or oss.
+/// A `[workspace]` table is the manifest's own directory: it becomes the root `workspace`, which never walks
+/// into any `[[repo]]` directory, whatever its kind or status (a repo that is not ours must not be indexed
+/// through the workspace; an active one is its own root).
 pub fn manifest_roots(manifest: &Path) -> Result<Vec<Root>> {
     #[derive(serde::Deserialize)]
     struct Row {
@@ -110,22 +132,42 @@ pub fn manifest_roots(manifest: &Path) -> Result<Vec<Root>> {
     struct Doc {
         #[serde(default)]
         repo: Vec<Row>,
+        workspace: Option<toml::Value>,
     }
     let text = std::fs::read_to_string(manifest)
         .with_context(|| format!("manifest {}", manifest.display()))?;
     let doc: Doc =
         toml::from_str(&text).with_context(|| format!("parse {}", manifest.display()))?;
-    let base = manifest.parent().unwrap_or(Path::new("."));
-    Ok(doc
+    let base = match manifest.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let skip: Vec<PathBuf> = doc
         .repo
-        .into_iter()
-        .filter(|r| r.status == "active" && (r.kind == "personal" || r.kind == "infra"))
-        .map(|r| Root {
-            path: base.join(&r.path),
-            name: r.name,
-        })
-        .filter(|r| r.path.is_dir())
-        .collect())
+        .iter()
+        .map(|r| base.join(&r.path))
+        .filter(|p| p != base)
+        .collect();
+    let mut roots = Vec::new();
+    if doc.workspace.is_some() {
+        roots.push(Root {
+            name: "workspace".into(),
+            path: base.to_path_buf(),
+            skip,
+        });
+    }
+    roots.extend(
+        doc.repo
+            .into_iter()
+            .filter(|r| r.status == "active" && (r.kind == "personal" || r.kind == "infra"))
+            .map(|r| Root {
+                path: base.join(&r.path),
+                name: r.name,
+                skip: Vec::new(),
+            })
+            .filter(|r| r.path.is_dir()),
+    );
+    Ok(roots)
 }
 
 /// Pick what to index: explicit `--root`s win, then `--manifest`, then a `repos.toml` in the current
@@ -172,7 +214,11 @@ pub fn plain_roots(paths: &[PathBuf]) -> Result<Vec<Root>> {
         if roots.iter().any(|r| r.name == name) {
             name = format!("{}-{}", path.parent().map(leaf).unwrap_or_default(), name);
         }
-        roots.push(Root { name, path });
+        roots.push(Root {
+            name,
+            path,
+            skip: Vec::new(),
+        });
     }
     Ok(roots)
 }
@@ -186,6 +232,7 @@ struct Parsed {
     hash: String,
     parts: Vec<Part>,
     imports: Vec<String>,
+    entries: Vec<entry::Entry>,
 }
 
 /// A manifest file seen in the walk: it makes a module of its directory.
@@ -195,6 +242,24 @@ struct Manifest {
     mtime: i64,
     size: i64,
     abs: PathBuf,
+}
+
+/// Language of an extensionless file from its shebang. Only the first line is read, and only when the
+/// file starts with `#!`.
+fn script_lang(path: &Path, rel: &str) -> Option<Lang> {
+    use std::io::{BufRead, Read};
+    if rel.rsplit('/').next()?.contains('.') {
+        return None;
+    }
+    let mut f = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let mut magic = [0u8; 2];
+    f.read_exact(&mut magic).ok()?;
+    if &magic != b"#!" {
+        return None;
+    }
+    let mut line = Vec::new();
+    f.read_until(b'\n', &mut line).ok()?;
+    Lang::from_shebang(&format!("#!{}", String::from_utf8_lossy(&line)))
 }
 
 fn is_manifest(rel: &str) -> bool {
@@ -304,6 +369,7 @@ impl Store {
             vec![Root {
                 name: String::new(),
                 path: root,
+                skip: Vec::new(),
             }],
             db,
         )
@@ -323,7 +389,8 @@ impl Store {
         if have != SCHEMA_VERSION {
             conn.execute_batch(
                 "DROP TABLE IF EXISTS parts_fts; DROP TABLE IF EXISTS parts; DROP TABLE IF EXISTS files;
-                 DROP TABLE IF EXISTS refs; DROP TABLE IF EXISTS imports; DROP TABLE IF EXISTS manifests; DROP TABLE IF EXISTS modules;",
+                 DROP TABLE IF EXISTS refs; DROP TABLE IF EXISTS imports; DROP TABLE IF EXISTS manifests; DROP TABLE IF EXISTS modules;
+                 DROP TABLE IF EXISTS entries; DROP TABLE IF EXISTS entry_roots; DROP TABLE IF EXISTS entry_refs; DROP TABLE IF EXISTS heads; DROP TABLE IF EXISTS changed;",
             )?;
         }
         conn.execute_batch(SCHEMA)?;
@@ -333,6 +400,22 @@ impl Store {
             roots,
             conn,
         })
+    }
+
+    /// Point the store at a new root list (a manifest changed, a repo was cloned since the server started); the
+    /// next refresh indexes the difference. Returns whether anything changed, skip lists included.
+    pub fn set_roots(&mut self, roots: Vec<Root>) -> bool {
+        let same = roots.len() == self.roots.len()
+            && roots
+                .iter()
+                .zip(&self.roots)
+                .all(|(a, b)| a.name == b.name && a.path == b.path && a.skip == b.skip);
+        if same || roots.is_empty() {
+            return false;
+        }
+        self.root = roots[0].path.clone();
+        self.roots = roots;
+        true
     }
 
     /// Absolute path of a file in a repo of this store.
@@ -366,12 +449,13 @@ impl Store {
         let mut manifests: Vec<Manifest> = Vec::new();
         for root in &self.roots {
             // A root nested inside this one is walked as its own repo, not twice.
-            let nested: Vec<PathBuf> = self
+            let mut nested: Vec<PathBuf> = self
                 .roots
                 .iter()
                 .filter(|o| o.path != root.path && o.path.starts_with(&root.path))
                 .map(|o| o.path.clone())
                 .collect();
+            nested.extend(root.skip.iter().cloned());
             let walker = ignore::WalkBuilder::new(&root.path)
                 .filter_entry(move |e| !nested.iter().any(|n| e.path() == n))
                 .build();
@@ -385,7 +469,7 @@ impl Store {
                     .unwrap_or(path)
                     .to_string_lossy()
                     .replace('\\', "/");
-                let lang = Lang::from_path(&rel);
+                let lang = Lang::from_path(&rel).or_else(|| script_lang(path, &rel));
                 let manifest = is_manifest(&rel);
                 if lang.is_none() && !manifest {
                     continue;
@@ -427,7 +511,13 @@ impl Store {
                     _ => Some(parse::parse_file(lang, &src)),
                 };
                 let ms = t.elapsed().as_secs_f64() * 1e3;
+                let fresh = parsed.is_some();
                 let (parts, imports) = parsed.map(|p| (p.parts, p.imports)).unwrap_or_default();
+                let entries = if fresh {
+                    entry::scan(lang.name(), &rel, &String::from_utf8_lossy(&src), &parts)
+                } else {
+                    Vec::new()
+                };
                 Some((
                     Parsed {
                         repo,
@@ -438,6 +528,7 @@ impl Store {
                         hash,
                         parts,
                         imports,
+                        entries,
                     },
                     ms,
                 ))
@@ -483,6 +574,7 @@ impl Store {
             }
             let path_words = format!("{} {}", p.repo, p.rel);
             let path_words = parse::split_words(&path_words).join(" ");
+            let mut part_ids: Vec<i64> = Vec::with_capacity(p.parts.len());
             for part in &p.parts {
                 tx.execute(
                     "INSERT INTO parts(file_id, lang, kind, name, qname, sig, doc, start_line, end_line,
@@ -504,6 +596,7 @@ impl Store {
                     ],
                 )?;
                 let id = tx.last_insert_rowid();
+                part_ids.push(id);
                 for c in &part.calls {
                     tx.execute(
                         "INSERT INTO refs(part_id, name, recv) VALUES(?1,?2,?3)",
@@ -526,7 +619,27 @@ impl Store {
                     ],
                 )?;
             }
+            for e in &p.entries {
+                tx.execute(
+                    "INSERT INTO entries(file_id, line, kind, label) VALUES(?1,?2,?3,?4)",
+                    params![file_id, e.line as i64, e.kind, e.label],
+                )?;
+                let eid = tx.last_insert_rowid();
+                for &r in e.roots.iter().filter_map(|r| part_ids.get(*r)) {
+                    tx.execute(
+                        "INSERT INTO entry_roots(entry_id, part_id) VALUES(?1,?2)",
+                        params![eid, r],
+                    )?;
+                }
+                for name in &e.refs {
+                    tx.execute(
+                        "INSERT INTO entry_refs(entry_id, name) VALUES(?1,?2)",
+                        params![eid, name],
+                    )?;
+                }
+            }
         }
+
         for (key, (id, ..)) in &known {
             if !seen.contains(key) {
                 drop_file_parts(&tx, *id)?;
@@ -555,6 +668,13 @@ fn drop_file_parts(tx: &rusqlite::Transaction, file_id: i64) -> Result<()> {
         [file_id],
     )?;
     tx.execute("DELETE FROM imports WHERE file_id=?1", [file_id])?;
+    for t in ["entry_roots", "entry_refs"] {
+        tx.execute(
+            &format!("DELETE FROM {t} WHERE entry_id IN (SELECT id FROM entries WHERE file_id=?1)"),
+            [file_id],
+        )?;
+    }
+    tx.execute("DELETE FROM entries WHERE file_id=?1", [file_id])?;
     tx.execute("DELETE FROM parts WHERE file_id=?1", [file_id])?;
     Ok(())
 }
