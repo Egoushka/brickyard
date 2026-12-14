@@ -113,10 +113,16 @@ fn binary_find_and_show_round_trip() {
 
 #[test]
 fn binary_prints_the_crate_version() {
-    let o = Command::new(env!("CARGO_BIN_EXE_brickyard")).arg("--version").output().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_brickyard"))
+        .arg("--version")
+        .output()
+        .unwrap();
     assert!(o.status.success());
     let out = String::from_utf8(o.stdout).unwrap();
-    assert_eq!(out.trim(), format!("brickyard {}", env!("CARGO_PKG_VERSION")));
+    assert_eq!(
+        out.trim(),
+        format!("brickyard {}", env!("CARGO_PKG_VERSION"))
+    );
 }
 
 #[test]
