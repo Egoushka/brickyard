@@ -70,6 +70,34 @@ fn manifest_find_names_the_repo_on_every_line_and_skips_parked_and_work() {
 }
 
 #[test]
+fn the_manifests_own_repo_is_indexed_without_any_tree_a_row_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    workspace(dir.path());
+    let m = dir.path().join("repos.toml");
+    let rows = std::fs::read_to_string(&m).unwrap();
+    write(
+        &m,
+        &format!("[workspace]\nremote = \"https://example.test/me/base.git\"\n\n{rows}"),
+    );
+    write(
+        &dir.path().join("bin/tool.py"),
+        "def rank_waiting_items(rows):\n    return rows\n",
+    );
+    let own = run(dir.path(), state.path(), &["find", "rank waiting items"]);
+    assert!(own.starts_with("base:bin/tool.py:"), "{own}");
+    // an active repo keeps its own name; a parked or employer tree is in no repo, the own one included
+    let a = run(dir.path(), state.path(), &["find", "send password reset"]);
+    assert!(a.lines().all(|l| l.starts_with("alpha:")), "{a}");
+    for hidden in ["parked_secret_helper", "employer_secret_helper"] {
+        let c = run(dir.path(), state.path(), &["find", hidden]);
+        assert!(c.contains("no match") || !c.contains(hidden), "{c}");
+    }
+    let map = run(dir.path(), state.path(), &["map"]);
+    assert!(map.contains("repo base files 1 "), "{map}");
+}
+
+#[test]
 fn show_takes_the_repo_prefix_and_refreshes_a_changed_repo() {
     let dir = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();

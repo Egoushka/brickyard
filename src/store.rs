@@ -13,6 +13,9 @@ use std::time::{Instant, UNIX_EPOCH};
 pub struct Root {
     pub name: String,
     pub path: PathBuf,
+    /// Directories under `path` that are never walked: for the manifest's own repo, every tree a row names
+    /// (a parked or employer repo is not ours to index, whatever .gitignore says).
+    pub skip: Vec<PathBuf>,
 }
 
 pub struct Store {
@@ -107,25 +110,47 @@ pub fn manifest_roots(manifest: &Path) -> Result<Vec<Root>> {
         status: String,
     }
     #[derive(serde::Deserialize)]
+    struct Own {
+        #[serde(default)]
+        remote: String,
+    }
+    #[derive(serde::Deserialize)]
     struct Doc {
         #[serde(default)]
         repo: Vec<Row>,
+        workspace: Option<Own>,
     }
     let text = std::fs::read_to_string(manifest)
         .with_context(|| format!("manifest {}", manifest.display()))?;
     let doc: Doc =
         toml::from_str(&text).with_context(|| format!("parse {}", manifest.display()))?;
     let base = manifest.parent().unwrap_or(Path::new("."));
-    Ok(doc
+    // The repo that holds the manifest (`[workspace]` with a remote) is ours too: its tools were in no index.
+    // It is named after its remote and walked without any tree a row names.
+    let own = doc
+        .workspace
+        .as_ref()
+        .and_then(|w| w.remote.trim_end_matches('/').rsplit('/').next())
+        .map(|n| n.trim_end_matches(".git").to_string())
+        .filter(|n| !n.is_empty() && doc.repo.iter().all(|r| &r.name != n))
+        .map(|name| Root {
+            name,
+            path: base.to_path_buf(),
+            skip: doc.repo.iter().map(|r| base.join(&r.path)).collect(),
+        });
+    let mut roots: Vec<Root> = doc
         .repo
         .into_iter()
         .filter(|r| r.status == "active" && (r.kind == "personal" || r.kind == "infra"))
         .map(|r| Root {
             path: base.join(&r.path),
             name: r.name,
+            skip: Vec::new(),
         })
         .filter(|r| r.path.is_dir())
-        .collect())
+        .collect();
+    roots.extend(own);
+    Ok(roots)
 }
 
 /// Pick what to index: explicit `--root`s win, then `--manifest`, then a `repos.toml` in the current
@@ -172,7 +197,11 @@ pub fn plain_roots(paths: &[PathBuf]) -> Result<Vec<Root>> {
         if roots.iter().any(|r| r.name == name) {
             name = format!("{}-{}", path.parent().map(leaf).unwrap_or_default(), name);
         }
-        roots.push(Root { name, path });
+        roots.push(Root {
+            name,
+            path,
+            skip: Vec::new(),
+        });
     }
     Ok(roots)
 }
@@ -304,6 +333,7 @@ impl Store {
             vec![Root {
                 name: String::new(),
                 path: root,
+                skip: Vec::new(),
             }],
             db,
         )
@@ -371,6 +401,7 @@ impl Store {
                 .iter()
                 .filter(|o| o.path != root.path && o.path.starts_with(&root.path))
                 .map(|o| o.path.clone())
+                .chain(root.skip.iter().cloned())
                 .collect();
             let walker = ignore::WalkBuilder::new(&root.path)
                 .filter_entry(move |e| !nested.iter().any(|n| e.path() == n))
