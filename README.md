@@ -56,7 +56,7 @@ client (Claude Code, Cursor and others). Point it at the repository you want ans
 
 To search several repositories at once, give `--root` more than once or a manifest (`--manifest repos.toml`, or
 `$BRICKYARD_MANIFEST`) that lists them with `[[repo]]` tables (`name`, `path`, `kind`, `status`; only active
-`personal` and `infra` repos are read). With no `--root`, a `repos.toml` in the current directory or above it is used.
+`personal` and `infra` repos are read). With no `--root`, a `repos.toml` in the current directory or above it is used. A manifest whose `[workspace]` table has a `remote` is a repository itself: it is indexed too, named after that remote, without any directory a row names.
 Every answer line then starts with the repo it came from, `repo:path:lines kind name signature`; `--repo NAME` keeps
 one repo and `brickyard show repo:path:line` takes the same prefix.
 
