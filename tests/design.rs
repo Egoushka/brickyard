@@ -23,6 +23,12 @@ fn planted() -> tempfile::TempDir {
     dir
 }
 
+fn planted_d3() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    copy_tree(Path::new("tests/design_fixture_d3"), dir.path());
+    dir
+}
+
 fn run(dir: &Path, args: &[&str]) -> String {
     let o = Command::new(env!("CARGO_BIN_EXE_brickyard"))
         .args(["--root", dir.to_str().unwrap(), "--db"])
@@ -30,6 +36,17 @@ fn run(dir: &Path, args: &[&str]) -> String {
         .args(args)
         .output()
         .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8(o.stdout).unwrap()
+}
+
+fn run_roots(parent: &Path, roots: &[&Path], args: &[&str]) -> String {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_brickyard"));
+    for root in roots {
+        cmd.arg("--root").arg(root);
+    }
+    cmd.arg("--db").arg(parent.join(".by.db")).args(args);
+    let o = cmd.output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     String::from_utf8(o.stdout).unwrap()
 }
@@ -68,7 +85,37 @@ fn design_parts_parse_find_show_map_and_dups() {
 
     let dups = run(dir.path(), &["design", "dups"]);
     assert!(dups.contains("token:--gap (2)"), "{dups}");
-    assert!(dups.contains("class:shape:.field (2)"), "{dups}");
+    assert!(!dups.contains("class:shape:"), "{dups}");
+    let class_dups = run(dir.path(), &["design", "dups", "--kind", "class"]);
+    assert!(class_dups.contains("class:shape:.field (2)"), "{class_dups}");
+}
+
+#[test]
+fn design_facts_rank_and_same_groups_renamed_copies() {
+    let dir = planted_d3();
+    let app = dir.path().join("app");
+    let other = dir.path().join("other");
+
+    let found = run_roots(
+        dir.path(),
+        &[app.as_path(), other.as_path()],
+        &["design", "find", "button", "--kind", "component"],
+    );
+    let lines: Vec<&str> = found.lines().collect();
+    assert!(lines.len() >= 2, "{found}");
+    assert!(lines[0].contains("ActionButton"), "{found}");
+    assert!(lines[0].contains("used_by=3"), "{found}");
+    assert!(lines[0].contains("approved_by=1"), "{found}");
+    assert!(lines[1].contains("ButtonLike"), "{found}");
+
+    let same = run_roots(
+        dir.path(),
+        &[app.as_path(), other.as_path()],
+        &["design", "same", "button"],
+    );
+    assert!(same.contains("app:Button.tsx"), "{same}");
+    assert!(same.contains("other:ButtonLike.tsx"), "{same}");
+    assert!(same.contains("component:shape:"), "{same}");
 }
 
 #[test]

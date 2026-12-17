@@ -10,7 +10,7 @@ use anyhow::Result;
 use rusqlite::{Connection, Transaction, params};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// One design file the walker saw. `repo` is empty in a per-root store.
 pub struct DesignFile {
@@ -48,6 +48,8 @@ pub struct Hit {
     pub sig: String,
     pub doc: String,
     pub shape: String,
+    pub used_by: i64,
+    pub approved_by: i64,
 }
 
 /// Directories never walked for design parts.
@@ -620,7 +622,166 @@ fn rebuild_code_components(tx: &Transaction) -> Result<()> {
 /// Update the design tables for the design files the walker saw. Incremental by file mtime, size and content hash;
 /// code components are re-derived from the code parts table on every refresh (uppercase TSX/JSX/TS/JS parts).
 /// `notes` are `(repo, path, note)` rows about design-looking files the parsers do not read.
-pub fn refresh(conn: &mut Connection, files: &[DesignFile], notes: &[(String, String, String)]) -> Result<()> {
+/// Token references a design file makes: `var(--name)` in CSS and `{token.name}` in markdown.
+fn collect_token_uses(rel: &str, text: &str) -> Vec<(String, i64)> {
+    let leaf = rel.rsplit('/').next().unwrap_or(rel);
+    let mut counts: HashMap<String, i64> = HashMap::new();
+    if leaf.ends_with(".css") {
+        let body = without_block_comments(text);
+        let mut rest = body.as_str();
+        while let Some(pos) = rest.find("var(") {
+            let after = &rest[pos + 4..];
+            let end = after.find(')').unwrap_or(after.len());
+            let inner = after[..end].trim();
+            let name = inner.split(',').next().unwrap_or("").trim();
+            if name.starts_with("--")
+                && name.len() > 2
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            {
+                *counts.entry(name.to_string()).or_default() += 1;
+            }
+            rest = &after[end.min(after.len())..];
+        }
+    } else if leaf.ends_with(".md") {
+        let mut rest = text;
+        while let Some(pos) = rest.find('{') {
+            let after = &rest[pos + 1..];
+            if let Some(end) = after.find('}') {
+                let inner = after[..end].trim();
+                if !inner.is_empty()
+                    && inner.len() < 80
+                    && inner
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                {
+                    *counts.entry(inner.to_string()).or_default() += 1;
+                }
+                rest = &after[end + 1..];
+            } else {
+                break;
+            }
+        }
+    }
+    counts.into_iter().collect()
+}
+
+/// Passing ui-gate records per repo: a record names `repo`/`project`, or its `file` sits under the root.
+fn ui_gate_approvals(roots: &[(String, PathBuf)]) -> HashMap<String, i64> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(h) = std::env::var_os("UI_GATE_HOME") {
+        let dir = PathBuf::from(h);
+        if dir.is_dir() {
+            dirs.push(dir);
+        }
+    }
+    for (_, root) in roots {
+        for ancestor in root.ancestors() {
+            let cand = ancestor.join(".devbox/state/ui-gate");
+            if cand.is_dir() && !dirs.contains(&cand) {
+                dirs.push(cand);
+            }
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let cand = PathBuf::from(home).join(".local/state/ui-gate");
+        if cand.is_dir() && !dirs.contains(&cand) {
+            dirs.push(cand);
+        }
+    }
+    let mut approvals: HashMap<String, i64> = HashMap::new();
+    for dir in dirs {
+        let Ok(text) = std::fs::read_to_string(dir.join("records.jsonl")) else {
+            continue;
+        };
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let Ok(rec) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            let pass = rec
+                .get("pass")
+                .and_then(|v| v.as_bool())
+                .or_else(|| {
+                    rec.get("judge")
+                        .and_then(|j| j.get("pass"))
+                        .and_then(|v| v.as_bool())
+                })
+                .unwrap_or(false);
+            if !pass {
+                continue;
+            }
+            let repo = rec
+                .get("repo")
+                .and_then(|v| v.as_str())
+                .filter(|r| roots.iter().any(|(name, _)| name == r))
+                .map(str::to_string)
+                .or_else(|| {
+                    rec.get("project")
+                        .and_then(|v| v.as_str())
+                        .filter(|p| roots.iter().any(|(name, _)| name == p))
+                        .map(str::to_string)
+                })
+                .or_else(|| {
+                    let file = rec.get("file")?.as_str()?;
+                    let path = Path::new(file);
+                    roots
+                        .iter()
+                        .find(|(_, root)| path.starts_with(root))
+                        .map(|(name, _)| name.clone())
+                });
+            if let Some(repo) = repo {
+                *approvals.entry(repo).or_default() += 1;
+            }
+        }
+    }
+    approvals
+}
+
+/// Recompute design facts: component users from refs, token users from reference counts, ui-gate approvals per repo.
+fn compute_facts(tx: &Transaction, roots: &[(String, PathBuf)]) -> Result<()> {
+    tx.execute("UPDATE design_parts SET used_by=0, approved_by=0", [])?;
+    let ref_counts: Vec<(String, i64)> = {
+        let mut st = tx.prepare("SELECT name, count(DISTINCT part_id) FROM refs GROUP BY name")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (name, count) in ref_counts {
+        tx.execute(
+            "UPDATE design_parts SET used_by=?1 WHERE origin='code' AND name=?2",
+            params![count, name],
+        )?;
+    }
+    let token_counts: Vec<(String, i64)> = {
+        let mut st = tx.prepare("SELECT name, sum(count) FROM design_token_uses GROUP BY name")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (name, count) in token_counts {
+        tx.execute(
+            "UPDATE design_parts SET used_by=?1 WHERE kind='token' AND name=?2",
+            params![count, name],
+        )?;
+    }
+    for (repo, count) in ui_gate_approvals(roots) {
+        tx.execute(
+            "UPDATE design_parts SET approved_by=?1 WHERE repo=?2",
+            params![count, repo],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn refresh(
+    conn: &mut Connection,
+    roots: &[(String, PathBuf)],
+    files: &[DesignFile],
+    notes: &[(String, String, String)],
+) -> Result<()> {
     type Key = (String, String);
     let known: HashMap<Key, (i64, i64, i64, String)> = {
         let mut st = conn.prepare("SELECT repo, path, id, mtime, size, hash FROM design_files")?;
@@ -633,8 +794,9 @@ pub fn refresh(conn: &mut Connection, files: &[DesignFile], notes: &[(String, St
         rows.collect::<rusqlite::Result<_>>()?
     };
     let mut seen: HashSet<Key> = HashSet::new();
-    // (key, file, content hash, kind, parsed parts; None = metadata-only change or unreadable)
-    let mut parsed: Vec<(Key, &DesignFile, String, &'static str, Vec<Part>)> = Vec::new();
+    // (key, file, content hash, kind, parsed parts, token uses)
+    let mut parsed: Vec<(Key, &DesignFile, String, &'static str, Vec<Part>, Vec<(String, i64)>)> =
+        Vec::new();
     for f in files {
         let key = (f.repo.clone(), f.rel.clone());
         seen.insert(key.clone());
@@ -653,14 +815,21 @@ pub fn refresh(conn: &mut Connection, files: &[DesignFile], notes: &[(String, St
         if let Some((_, _, _, old_hash)) = known.get(&key)
             && *old_hash == h
         {
-            parsed.push((key, f, h, kind, Vec::new()));
+            parsed.push((key, f, h, kind, Vec::new(), Vec::new()));
             continue;
         }
         let text = String::from_utf8_lossy(&bytes);
-        parsed.push((key, f, h, kind, parse_design_file(&f.rel, &text)));
+        parsed.push((
+            key,
+            f,
+            h,
+            kind,
+            parse_design_file(&f.rel, &text),
+            collect_token_uses(&f.rel, &text),
+        ));
     }
     let tx = conn.transaction()?;
-    for (key, f, h, kind, parts) in &parsed {
+    for (key, f, h, kind, parts, uses) in &parsed {
         let parts = &parts[..];
         if parts.is_empty() && known.contains_key(key) {
             // Same content (or a file with no parsed parts): only metadata moved.
@@ -675,12 +844,22 @@ pub fn refresh(conn: &mut Connection, files: &[DesignFile], notes: &[(String, St
             params![f.repo, f.rel],
         )?;
         tx.execute(
+            "DELETE FROM design_token_uses WHERE repo=?1 AND path=?2",
+            params![f.repo, f.rel],
+        )?;
+        tx.execute(
             "INSERT INTO design_files(repo, path, mtime, size, hash, kind) VALUES(?1,?2,?3,?4,?5,?6)
              ON CONFLICT(repo, path) DO UPDATE SET mtime=excluded.mtime, size=excluded.size, hash=excluded.hash, kind=excluded.kind",
             params![f.repo, f.rel, f.mtime, f.size, h, kind],
         )?;
         for part in parts {
             insert_part(&tx, &f.repo, &f.rel, "design", part)?;
+        }
+        for (name, count) in uses {
+            tx.execute(
+                "INSERT INTO design_token_uses(repo, path, name, count) VALUES(?1,?2,?3,?4)",
+                params![f.repo, f.rel, name, count],
+            )?;
         }
         let _ = key;
     }
@@ -690,10 +869,15 @@ pub fn refresh(conn: &mut Connection, files: &[DesignFile], notes: &[(String, St
                 "DELETE FROM design_parts WHERE origin='design' AND repo=?1 AND path=?2",
                 params![key.0, key.1],
             )?;
+            tx.execute(
+                "DELETE FROM design_token_uses WHERE repo=?1 AND path=?2",
+                params![key.0, key.1],
+            )?;
             tx.execute("DELETE FROM design_files WHERE id=?1", [id])?;
         }
     }
     rebuild_code_components(&tx)?;
+    compute_facts(&tx, roots)?;
     tx.execute("DELETE FROM design_notes", [])?;
     for (repo, path, note) in notes {
         tx.execute(
@@ -753,6 +937,12 @@ pub fn stats(store: &Store) -> Result<String> {
         write!(out, " {l}={n}")?;
     }
     writeln!(out)?;
+    let (used, approved): (i64, i64) = store.conn.query_row(
+        "SELECT sum(CASE WHEN used_by > 0 THEN 1 ELSE 0 END), sum(CASE WHEN approved_by > 0 THEN 1 ELSE 0 END) FROM design_parts",
+        [],
+        |r| Ok((r.get::<_, Option<i64>>(0)?.unwrap_or(0), r.get::<_, Option<i64>>(1)?.unwrap_or(0))),
+    )?;
+    writeln!(out, "facts: used={used} approved={approved}")?;
     let mut pst = store.conn.prepare(
         "SELECT repo, path, count(*) FROM design_parts GROUP BY repo, path ORDER BY repo, path",
     )?;
@@ -815,7 +1005,8 @@ pub fn find(
         return Ok((Vec::new(), "no match\n".into()));
     }
     let mut st = store.conn.prepare(
-        "SELECT repo, path, line, kind, name, qname, value, sig, doc, shape FROM design_parts ORDER BY level, repo, path, line",
+        "SELECT repo, path, line, kind, name, qname, value, sig, doc, shape, used_by, approved_by
+         FROM design_parts ORDER BY level, repo, path, line",
     )?;
     let mapped = st.query_map([], |r| {
         Ok(Hit {
@@ -829,6 +1020,8 @@ pub fn find(
             sig: r.get(7)?,
             doc: r.get(8)?,
             shape: r.get(9)?,
+            used_by: r.get(10)?,
+            approved_by: r.get(11)?,
         })
     })?;
     let mut rows: Vec<Hit> = Vec::new();
@@ -851,6 +1044,16 @@ pub fn find(
             rows.push(hit);
         }
     }
+    rows.sort_by(|a, b| {
+        text_score(b, &words)
+            .cmp(&text_score(a, &words))
+            .then_with(|| {
+                (b.approved_by * 4 + b.used_by * 2).cmp(&(a.approved_by * 4 + a.used_by * 2))
+            })
+            .then_with(|| a.repo.cmp(&b.repo))
+            .then_with(|| a.path.cmp(&b.path))
+            .then_with(|| a.line.cmp(&b.line))
+    });
     rows.truncate(limit.unwrap_or(20));
     let mut out = String::new();
     if rows.is_empty() {
@@ -872,21 +1075,70 @@ pub fn find(
         };
         writeln!(
             out,
-            "{}:{} {} {}  {}",
+            "{}:{} {} {}  {}{}",
             place(&h.repo, &h.path),
             h.line,
             h.kind,
             h.name,
-            text
+            text,
+            facts_suffix(h)
         )?;
     }
     Ok((rows, out))
 }
 
+fn text_score(h: &Hit, words: &[String]) -> i64 {
+    let name = h.name.to_ascii_lowercase();
+    let qname = h.qname.to_ascii_lowercase();
+    let path = h.path.to_ascii_lowercase();
+    let value = h.value.to_ascii_lowercase();
+    let sig = h.sig.to_ascii_lowercase();
+    let doc = h.doc.to_ascii_lowercase();
+    let mut score = 0;
+    for w in words {
+        if name == *w {
+            score += 12;
+        } else if name.contains(w) {
+            score += 8;
+        }
+        if qname.contains(w) {
+            score += 4;
+        }
+        if path.contains(w) {
+            score += 2;
+        }
+        if value.contains(w) {
+            score += 3;
+        }
+        if sig.contains(w) {
+            score += 2;
+        }
+        if doc.contains(w) {
+            score += 1;
+        }
+    }
+    score
+}
+
+fn facts_suffix(h: &Hit) -> String {
+    if h.used_by == 0 && h.approved_by == 0 {
+        return String::new();
+    }
+    let mut parts = Vec::new();
+    if h.used_by > 0 {
+        parts.push(format!("used_by={}", h.used_by));
+    }
+    if h.approved_by > 0 {
+        parts.push(format!("approved_by={}", h.approved_by));
+    }
+    format!("  [{}]", parts.join(" "))
+}
+
 pub fn show(store: &Store, at: &str) -> Result<String> {
     let needle = at.trim();
     let mut st = store.conn.prepare(
-        "SELECT repo, path, line, kind, name, qname, value, sig, doc, shape FROM design_parts
+        "SELECT repo, path, line, kind, name, qname, value, sig, doc, shape, used_by, approved_by
+         FROM design_parts
          WHERE lower(name)=lower(?1) OR lower(qname)=lower(?1)
          ORDER BY level, repo, path, line LIMIT 20",
     )?;
@@ -903,6 +1155,8 @@ pub fn show(store: &Store, at: &str) -> Result<String> {
                 sig: r.get(7)?,
                 doc: r.get(8)?,
                 shape: r.get(9)?,
+                used_by: r.get(10)?,
+                approved_by: r.get(11)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -939,6 +1193,11 @@ pub fn show(store: &Store, at: &str) -> Result<String> {
             };
             writeln!(out, "  doc: {doc}")?;
         }
+        writeln!(
+            out,
+            "  facts: used_by={} approved_by={}",
+            h.used_by, h.approved_by
+        )?;
         writeln!(out, "  shape: {} ({copies} copies)", h.shape)?;
     }
     Ok(out)
@@ -1035,9 +1294,14 @@ fn group_key(kind: &str, name: &str, shape: &str) -> String {
     }
 }
 
-fn duplicate_groups(store: &Store, filter: Option<&str>) -> Result<Vec<(String, Vec<Hit>)>> {
+fn duplicate_groups(
+    store: &Store,
+    filter: Option<&str>,
+    kind: Option<&str>,
+) -> Result<Vec<(String, Vec<Hit>)>> {
     let mut st = store.conn.prepare(
-        "SELECT repo, path, line, kind, name, qname, value, sig, doc, shape FROM design_parts ORDER BY repo, path, line",
+        "SELECT repo, path, line, kind, name, qname, value, sig, doc, shape, used_by, approved_by
+         FROM design_parts ORDER BY repo, path, line",
     )?;
     let rows: Vec<Hit> = st
         .query_map([], |r| {
@@ -1052,6 +1316,8 @@ fn duplicate_groups(store: &Store, filter: Option<&str>) -> Result<Vec<(String, 
                 sig: r.get(7)?,
                 doc: r.get(8)?,
                 shape: r.get(9)?,
+                used_by: r.get(10)?,
+                approved_by: r.get(11)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -1063,26 +1329,49 @@ fn duplicate_groups(store: &Store, filter: Option<&str>) -> Result<Vec<(String, 
         let hay = haystack(&h.name, &h.qname, &h.value, &h.sig, &h.doc, &h.path);
         words.iter().all(|w| hay.contains(w))
     };
+    let mut seen: HashSet<(String, String, String, String, i64)> = HashSet::new();
     let mut groups: BTreeMap<String, Vec<Hit>> = BTreeMap::new();
     for h in rows {
+        // Shared class names (active/on/field) are CSS state noise unless explicitly asked for.
+        match kind {
+            Some(k) if h.kind != k => continue,
+            None if h.kind == "class" => continue,
+            _ => {}
+        }
+        // A token or class repeated in one file is one definition, not several copies.
+        let dedupe_key = if matches!(h.kind.as_str(), "class" | "token") {
+            (h.kind.clone(), h.repo.clone(), h.path.clone(), h.name.clone(), 0)
+        } else {
+            (
+                h.kind.clone(),
+                h.repo.clone(),
+                h.path.clone(),
+                h.name.clone(),
+                h.line,
+            )
+        };
+        if !seen.insert(dedupe_key) {
+            continue;
+        }
         groups
             .entry(group_key(&h.kind, &h.name, &h.shape))
             .or_default()
             .push(h);
     }
-    let out = groups
+    let mut out: Vec<(String, Vec<Hit>)> = groups
         .into_iter()
         .filter(|(_, members)| members.len() > 1 && (words.is_empty() || members.iter().any(matches)))
         .collect();
+    out.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
     Ok(out)
 }
 
-pub fn dups(store: &Store) -> Result<String> {
-    render_groups(duplicate_groups(store, None)?)
+pub fn dups(store: &Store, kind: Option<&str>) -> Result<String> {
+    render_groups(duplicate_groups(store, None, kind)?)
 }
 
-pub fn same(store: &Store, query: &str) -> Result<String> {
-    let groups = duplicate_groups(store, Some(query))?;
+pub fn same(store: &Store, query: &str, kind: Option<&str>) -> Result<String> {
+    let groups = duplicate_groups(store, Some(query), kind)?;
     if groups.is_empty() {
         return Ok(format!("no duplicates match {query}\n"));
     }
@@ -1101,12 +1390,13 @@ fn render_groups(groups: Vec<(String, Vec<Hit>)>) -> Result<String> {
             let text = collapse(if !h.value.is_empty() { &h.value } else { &h.sig });
             writeln!(
                 out,
-                "  {} {}  {}:{}  {}",
+                "  {} {}  {}:{}  {}{}",
                 h.kind,
                 h.name,
                 place(&h.repo, &h.path),
                 h.line,
-                text
+                text,
+                facts_suffix(h)
             )?;
         }
     }

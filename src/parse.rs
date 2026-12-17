@@ -266,8 +266,19 @@ fn part(lang: Lang, kind: &'static str, node: Node, src: &[u8], scope: &[String]
     })
 }
 
-/// The callee of a call node: `f(x)`, `x.f(y)`, `new F()`.
+/// The callee of a call node: `f(x)`, `x.f(y)`, `new F()`, and a JSX component usage `<F />`.
 fn call_of(lang: Lang, node: Node, src: &[u8]) -> Option<Call> {
+    if matches!(lang, Lang::Tsx | Lang::JavaScript)
+        && matches!(node.kind(), "jsx_opening_element" | "jsx_self_closing_element")
+    {
+        let name = node.child_by_field_name("name")?;
+        let call = callee(name, src)?;
+        // `<div />` is an intrinsic element, not a component part; only uppercase names are uses.
+        if call.name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            return Some(call);
+        }
+        return None;
+    }
     let field = match (lang, node.kind()) {
         (Lang::Rust | Lang::Go, "call_expression") => "function",
         (Lang::Python, "call") => "function",
@@ -572,6 +583,17 @@ mod tests {
         assert_eq!(a[0].shash, b[0].shash);
         assert_ne!(a[0].chash, b[0].chash);
         assert_ne!(a[0].shash, c[0].shash);
+    }
+
+    #[test]
+    fn jsx_component_usage_is_a_reference_and_intrinsics_are_not() {
+        let p = parse(
+            Lang::Tsx,
+            b"export function Button() { return <div><Icon /></div>; }\nfunction Use() { return <Button />; }\n",
+        );
+        let use_part = p.iter().find(|p| p.name == "Use").unwrap();
+        let names: Vec<&str> = use_part.calls.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Button"]);
     }
 
     #[test]

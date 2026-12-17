@@ -94,10 +94,17 @@ enum DesignCmd {
     },
     /// Design parts by level: tokens, components, patterns and rules.
     Map { target: Option<String> },
-    /// Same-shape design parts (same token name or component shape).
-    Dups,
+    /// Same-shape design parts (same token name or component shape); CSS classes only with --kind class.
+    Dups {
+        #[arg(long)]
+        kind: Option<String>,
+    },
     /// Same-shape design parts matching a query.
-    Same { words: Vec<String> },
+    Same {
+        words: Vec<String>,
+        #[arg(long)]
+        kind: Option<String>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -164,8 +171,10 @@ fn main() -> Result<()> {
             }
             DesignCmd::Show { at } => brickyard::design::show(&store, &at)?,
             DesignCmd::Map { target } => brickyard::design::map(&store, target.as_deref())?,
-            DesignCmd::Dups => brickyard::design::dups(&store)?,
-            DesignCmd::Same { words } => brickyard::design::same(&store, &words.join(" "))?,
+            DesignCmd::Dups { kind } => brickyard::design::dups(&store, kind.as_deref())?,
+            DesignCmd::Same { words, kind } => {
+                brickyard::design::same(&store, &words.join(" "), kind.as_deref())?
+            }
         },
         Cmd::Eval {
             labels,
