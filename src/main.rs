@@ -62,10 +62,42 @@ enum Cmd {
         #[arg(long, requires = "baseline")]
         write_baseline: bool,
     },
+    /// Design domain: tokens, components, patterns and rules from DESIGN.md, CSS and code.
+    Design {
+        #[command(subcommand)]
+        cmd: DesignCmd,
+    },
     /// MCP server on stdio.
     Mcp,
     /// Print a redacted, paste-able report for bug reports; exits 1 when a check fails. Sends nothing anywhere.
     Doctor,
+}
+
+#[derive(Subcommand)]
+enum DesignCmd {
+    /// Design parts, files and notes in the store.
+    Stats,
+    /// Find design parts by name, value or text.
+    Find {
+        words: Vec<String>,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Print one design part by name.
+    Show {
+        #[arg(allow_hyphen_values = true)]
+        at: String,
+    },
+    /// Design parts by level: tokens, components, patterns and rules.
+    Map { target: Option<String> },
+    /// Same-shape design parts (same token name or component shape).
+    Dups,
+    /// Same-shape design parts matching a query.
+    Same { words: Vec<String> },
 }
 
 fn main() -> Result<()> {
@@ -113,6 +145,28 @@ fn main() -> Result<()> {
         Cmd::Dups { all } => query::dup_lines(&query::dups(&store, all)?),
         Cmd::Stats => query::stats(&store)?,
         Cmd::Map { target } => brickyard::graph::map(&store, target.as_deref())?,
+        Cmd::Design { cmd } => match cmd {
+            DesignCmd::Stats => brickyard::design::stats(&store)?,
+            DesignCmd::Find {
+                words,
+                kind,
+                repo,
+                limit,
+            } => {
+                let (_, out) = brickyard::design::find(
+                    &store,
+                    &words.join(" "),
+                    kind.as_deref(),
+                    repo.as_deref(),
+                    limit,
+                )?;
+                out
+            }
+            DesignCmd::Show { at } => brickyard::design::show(&store, &at)?,
+            DesignCmd::Map { target } => brickyard::design::map(&store, target.as_deref())?,
+            DesignCmd::Dups => brickyard::design::dups(&store)?,
+            DesignCmd::Same { words } => brickyard::design::same(&store, &words.join(" "))?,
+        },
         Cmd::Eval {
             labels,
             baseline,

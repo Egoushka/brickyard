@@ -47,7 +47,7 @@ impl std::fmt::Display for Refresh {
 }
 
 /// Bumped when the tables change; an older store is only a cache, so it is dropped and rebuilt.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = "
 PRAGMA journal_mode=WAL;
@@ -69,6 +69,16 @@ CREATE INDEX IF NOT EXISTS parts_file ON parts(file_id);
 CREATE INDEX IF NOT EXISTS parts_shash ON parts(shash);
 CREATE INDEX IF NOT EXISTS parts_qname ON parts(qname);
 CREATE VIRTUAL TABLE IF NOT EXISTS parts_fts USING fts5(names, sig, doc, path, tokenize='unicode61');
+CREATE TABLE IF NOT EXISTS design_files(id INTEGER PRIMARY KEY, repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL,
+  mtime INTEGER NOT NULL, size INTEGER NOT NULL, hash TEXT NOT NULL, kind TEXT NOT NULL, UNIQUE(repo, path));
+CREATE TABLE IF NOT EXISTS design_parts(id INTEGER PRIMARY KEY, repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL,
+  line INTEGER NOT NULL, level INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, qname TEXT NOT NULL,
+  value TEXT NOT NULL, sig TEXT NOT NULL, doc TEXT NOT NULL, chash TEXT NOT NULL, shape TEXT NOT NULL,
+  origin TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS design_parts_name ON design_parts(name);
+CREATE INDEX IF NOT EXISTS design_parts_kind ON design_parts(kind);
+CREATE INDEX IF NOT EXISTS design_parts_shape ON design_parts(shape);
+CREATE TABLE IF NOT EXISTS design_notes(repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL, note TEXT NOT NULL);
 ";
 
 /// Default store location: `$XDG_STATE_HOME/brickyard/<hash of root>.db`.
@@ -353,7 +363,8 @@ impl Store {
         if have != SCHEMA_VERSION {
             conn.execute_batch(
                 "DROP TABLE IF EXISTS parts_fts; DROP TABLE IF EXISTS parts; DROP TABLE IF EXISTS files;
-                 DROP TABLE IF EXISTS refs; DROP TABLE IF EXISTS imports; DROP TABLE IF EXISTS manifests; DROP TABLE IF EXISTS modules;",
+                 DROP TABLE IF EXISTS refs; DROP TABLE IF EXISTS imports; DROP TABLE IF EXISTS manifests; DROP TABLE IF EXISTS modules;
+                 DROP TABLE IF EXISTS design_notes; DROP TABLE IF EXISTS design_parts; DROP TABLE IF EXISTS design_files;",
             )?;
         }
         conn.execute_batch(SCHEMA)?;
@@ -394,6 +405,8 @@ impl Store {
         let mut seen: Vec<Key> = Vec::new();
         let mut candidates = Vec::new();
         let mut manifests: Vec<Manifest> = Vec::new();
+        let mut design_files: Vec<crate::design::DesignFile> = Vec::new();
+        let mut design_notes: Vec<(String, String, String)> = Vec::new();
         for root in &self.roots {
             // A root nested inside this one is walked as its own repo, not twice.
             let nested: Vec<PathBuf> = self
@@ -418,7 +431,9 @@ impl Store {
                     .replace('\\', "/");
                 let lang = Lang::from_path(&rel);
                 let manifest = is_manifest(&rel);
-                if lang.is_none() && !manifest {
+                let design = crate::design::is_design_file(&rel);
+                let unsupported_design = crate::design::is_unsupported_design_file(&rel);
+                if lang.is_none() && !manifest && !design && !unsupported_design {
                     continue;
                 }
                 let Ok(meta) = entry.metadata() else { continue };
@@ -436,6 +451,22 @@ impl Store {
                         size,
                         abs: path.to_path_buf(),
                     });
+                }
+                if design {
+                    design_files.push(crate::design::DesignFile {
+                        repo: root.name.clone(),
+                        rel: rel.clone(),
+                        mtime,
+                        size,
+                        abs: path.to_path_buf(),
+                    });
+                }
+                if unsupported_design {
+                    design_notes.push((
+                        root.name.clone(),
+                        rel.clone(),
+                        "unsupported design file (not parsed)".to_string(),
+                    ));
                 }
                 let Some(lang) = lang else { continue };
                 let key = (root.name.clone(), rel);
@@ -567,6 +598,7 @@ impl Store {
         }
         rebuild_modules(&tx, &manifests)?;
         tx.commit()?;
+        crate::design::refresh(&mut self.conn, &design_files, &design_notes)?;
         out.parts = self
             .conn
             .query_row("SELECT count(*) FROM parts", [], |r| r.get::<_, i64>(0))?
