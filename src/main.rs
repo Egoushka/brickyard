@@ -16,6 +16,9 @@ struct Cli {
     /// Store file (default: $XDG_STATE_HOME/brickyard/<root hash>.db).
     #[arg(long, global = true)]
     db: Option<PathBuf>,
+    /// Taste ledger file (default: workspace/taste/taste.toml in the current directory or above, or $BRICKYARD_TASTE_LEDGER).
+    #[arg(long, global = true)]
+    ledger: Option<PathBuf>,
     /// Skip the refresh before answering.
     #[arg(long, global = true)]
     no_refresh: bool,
@@ -66,6 +69,46 @@ enum Cmd {
     Mcp,
     /// Print a redacted, paste-able report for bug reports; exits 1 when a check fails. Sends nothing anywhere.
     Doctor,
+    /// Query and render the structured taste ledger.
+    Taste {
+        #[command(subcommand)]
+        cmd: TasteCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum TasteCmd {
+    /// Search taste verdicts and rules by words; omit words to list entries.
+    Find {
+        words: Vec<String>,
+        /// Only this kind: like, dislike or rule.
+        #[arg(long, value_enum)]
+        kind: Option<brickyard::taste::Kind>,
+        /// Only this precedence: owner-verdict or standing-rule.
+        #[arg(long, value_enum)]
+        precedence: Option<brickyard::taste::Precedence>,
+        /// Only this scope: global or project.
+        #[arg(long, value_enum)]
+        scope: Option<brickyard::taste::Scope>,
+        /// Only this project.
+        #[arg(long)]
+        project: Option<String>,
+        /// Exact result count; default keeps all matches.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Print JSON instead of one line per entry.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print one entry by id.
+    Show {
+        id: String,
+        /// Print JSON instead of the field view.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Render the structured ledger as markdown for humans.
+    Render,
 }
 
 fn main() -> Result<()> {
@@ -75,6 +118,46 @@ fn main() -> Result<()> {
         let (report, ok) = brickyard::doctor::report(&root, cli.db.as_deref());
         print!("{report}");
         std::process::exit(if ok { 0 } else { 1 });
+    }
+    if let Cmd::Taste { cmd } = &cli.cmd {
+        let path = brickyard::taste::resolve_ledger(cli.ledger.as_deref())?;
+        let ledger = brickyard::taste::load(&path)?;
+        match cmd {
+            TasteCmd::Find {
+                words,
+                kind,
+                precedence,
+                scope,
+                project,
+                limit,
+                json,
+            } => {
+                let filter = brickyard::taste::Filter {
+                    query: words.join(" "),
+                    kind: *kind,
+                    precedence: *precedence,
+                    scope: *scope,
+                    project: project.clone(),
+                    limit: *limit,
+                };
+                let hits = brickyard::taste::search(&ledger, &filter);
+                if *json {
+                    println!("{}", serde_json::to_string_pretty(&hits)?);
+                } else {
+                    print!("{}", brickyard::taste::lines(&hits));
+                }
+            }
+            TasteCmd::Show { id, json } => {
+                let entry = brickyard::taste::get(&ledger, id)?;
+                if *json {
+                    println!("{}", serde_json::to_string_pretty(entry)?);
+                } else {
+                    print!("{}", brickyard::taste::format_entry(entry));
+                }
+            }
+            TasteCmd::Render => print!("{}", brickyard::taste::render(&ledger)),
+        }
+        return Ok(());
     }
     let manifest = cli
         .manifest
@@ -141,7 +224,7 @@ fn main() -> Result<()> {
             }
             return Ok(());
         }
-        Cmd::Index | Cmd::Mcp | Cmd::Doctor => unreachable!("handled above"),
+        Cmd::Index | Cmd::Mcp | Cmd::Doctor | Cmd::Taste { .. } => unreachable!("handled above"),
     };
     print!("{out}");
     Ok(())

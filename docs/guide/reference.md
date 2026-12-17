@@ -8,7 +8,7 @@ section: "Reference"
 ## Usage
 
 ```text
-brickyard [--root DIR] [--db FILE] [--no-refresh] <command>
+brickyard [--root DIR] [--db FILE] [--no-refresh] [--ledger FILE] <command>
 ```
 
 `brickyard --version` prints the version, for example `brickyard 0.1.0`.
@@ -22,12 +22,14 @@ These work with every command.
 | `--root DIR` | `.` | The repository to index. |
 | `--db FILE` | `$XDG_STATE_HOME/brickyard/<id>.db` | The store file. `<id>` is the first 16 hex characters of the BLAKE3 hash of the root path. |
 | `--no-refresh` | off | Answer from the index as it is, without re-indexing first. |
+| `--ledger FILE` | `workspace/taste/taste.toml` found from the current directory or above | Taste ledger file for `taste` commands. |
 
 ## Environment variables
 
 | Variable | Meaning |
 |---|---|
 | `XDG_STATE_HOME` | Base directory of the default store. If unset, `$HOME/.local/state` is used. |
+| `BRICKYARD_TASTE_LEDGER` | Path to the taste ledger when `--ledger` is not given. |
 
 ## Commands
 
@@ -114,3 +116,28 @@ brickyard mcp --root /path/to/repo
 ```
 
 Runs an MCP server on standard input and output. See [MCP server](mcp.md).
+
+### taste
+
+```bash
+brickyard taste find [WORDS...] [--kind KIND] [--precedence P] [--scope S] [--project P] [--limit N] [--json]
+brickyard taste show ID [--json]
+brickyard taste render
+```
+
+Queries and renders the structured taste ledger v1 (`brickyard.taste.v1`) from the authored seed in
+`workspace/taste/taste.toml`; it does not need the code index or SQLite. The schema and field meanings are in
+[workspace/taste/SCHEMA.md](../../workspace/taste/SCHEMA.md).
+
+| Option | Meaning |
+|---|---|
+| `WORDS...` | Words that must all appear in the entry (case-insensitive). Omit to list entries. |
+| `--kind KIND` | `like`, `dislike` or `rule`. |
+| `--precedence P` | `owner-verdict` or `standing-rule`. |
+| `--scope S` | `global` or `project`. |
+| `--project P` | Only entries for this project. |
+| `--limit N` | Keep at most N matches. Without it all matches are kept, in source order. |
+| `--json` | Print JSON for `find` (an array) or `show` (one object). |
+
+`taste render` prints the markdown view with `Likes`, `Dislikes` and `Standing rules derived from the above`
+sections, preserving each verdict exactly.
