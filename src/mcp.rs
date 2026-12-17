@@ -87,6 +87,32 @@ pub struct DesignSameArgs {
     kind: Option<String>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+pub struct DesignGuardArgs {
+    /// Files to check; omit to check git staged files.
+    files: Option<Vec<String>>,
+    /// Record a miss receipt instead of refusing: why the candidate is different, not a copy.
+    receipt: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct DesignTakeArgs {
+    /// Part name (token, component, pattern) to take.
+    part: String,
+    /// Target product root name or directory.
+    into: String,
+    /// Print a porting brief instead of writing files.
+    brief: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct DesignVerdictArgs {
+    /// Product/repo to inspect; omit for all.
+    target: Option<String>,
+    /// List every evidence line.
+    all: Option<bool>,
+}
+
 impl Server {
     fn with<F: FnOnce(&mut Store) -> anyhow::Result<String>>(&self, f: F) -> String {
         let mut store = match self.store.lock() {
@@ -182,6 +208,36 @@ impl Server {
     )]
     async fn design_same(&self, Parameters(a): Parameters<DesignSameArgs>) -> String {
         self.with(|s| crate::design::same(s, &a.query, a.kind.as_deref()))
+    }
+
+    #[tool(
+        description = "Check changed or staged files for a new design part that copies an existing token, component or pattern. A miss receipt records why a candidate is different and lets it pass."
+    )]
+    async fn design_guard(&self, Parameters(a): Parameters<DesignGuardArgs>) -> String {
+        let files: Vec<std::path::PathBuf> = a
+            .files
+            .unwrap_or_default()
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+        self.with(|s| {
+            let (text, _ok) = crate::design::guard(s, &files, false, a.receipt.as_deref())?;
+            Ok(text)
+        })
+    }
+
+    #[tool(
+        description = "Take an existing design part into a product: places the component/token with closure, or prints a porting brief with taste rules and verdicts for another language."
+    )]
+    async fn design_take(&self, Parameters(a): Parameters<DesignTakeArgs>) -> String {
+        self.with(|s| crate::design::take(s, &a.part, &a.into, a.brief.unwrap_or(false)))
+    }
+
+    #[tool(
+        description = "Show ui-gate records, verdicts and shots as evidence edges, with fresh/stale status against changed files."
+    )]
+    async fn design_verdict(&self, Parameters(a): Parameters<DesignVerdictArgs>) -> String {
+        self.with(|s| crate::design::verdict(s, a.target.as_deref(), a.all.unwrap_or(false)))
     }
 }
 

@@ -47,7 +47,7 @@ impl std::fmt::Display for Refresh {
 }
 
 /// Bumped when the tables change; an older store is only a cache, so it is dropped and rebuilt.
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA: &str = "
 PRAGMA journal_mode=WAL;
@@ -81,6 +81,19 @@ CREATE INDEX IF NOT EXISTS design_parts_shape ON design_parts(shape);
 CREATE TABLE IF NOT EXISTS design_token_uses(repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL, name TEXT NOT NULL,
   count INTEGER NOT NULL, PRIMARY KEY(repo, path, name));
 CREATE TABLE IF NOT EXISTS design_notes(repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL, note TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS design_evidence(key TEXT PRIMARY KEY, id TEXT NOT NULL, kind TEXT NOT NULL,
+  dir TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '',
+  feature TEXT NOT NULL DEFAULT '', pass INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL DEFAULT 0,
+  at_text TEXT NOT NULL DEFAULT '', file TEXT NOT NULL DEFAULT '', words TEXT NOT NULL DEFAULT '',
+  label TEXT NOT NULL DEFAULT '', app TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
+  mechanical_pass INTEGER, judge_pass INTEGER);
+CREATE INDEX IF NOT EXISTS design_evidence_repo ON design_evidence(repo);
+CREATE TABLE IF NOT EXISTS design_taken(repo TEXT NOT NULL, path TEXT NOT NULL, source_repo TEXT NOT NULL DEFAULT '',
+  source_path TEXT NOT NULL DEFAULT '', source_chash TEXT NOT NULL DEFAULT '', part TEXT NOT NULL DEFAULT '',
+  rules TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(repo, path));
+CREATE TABLE IF NOT EXISTS design_misses(candidate_chash TEXT NOT NULL, shape TEXT NOT NULL, reason TEXT NOT NULL,
+  path TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(candidate_chash, shape));
 ";
 
 /// Default store location: `$XDG_STATE_HOME/brickyard/<hash of root>.db`.
@@ -366,6 +379,7 @@ impl Store {
             conn.execute_batch(
                 "DROP TABLE IF EXISTS parts_fts; DROP TABLE IF EXISTS parts; DROP TABLE IF EXISTS files;
                  DROP TABLE IF EXISTS refs; DROP TABLE IF EXISTS imports; DROP TABLE IF EXISTS manifests; DROP TABLE IF EXISTS modules;
+                 DROP TABLE IF EXISTS design_misses; DROP TABLE IF EXISTS design_taken; DROP TABLE IF EXISTS design_evidence;
                  DROP TABLE IF EXISTS design_token_uses; DROP TABLE IF EXISTS design_notes; DROP TABLE IF EXISTS design_parts; DROP TABLE IF EXISTS design_files;",
             )?;
         }

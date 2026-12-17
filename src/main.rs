@@ -105,6 +105,38 @@ enum DesignCmd {
         #[arg(long)]
         kind: Option<String>,
     },
+    /// Refuse a new design part whose shape copies an existing one; a miss receipt lets it pass.
+    Guard {
+        /// Files to check (repeatable). Without this, checks staged files from git.
+        #[arg(long = "file")]
+        files: Vec<PathBuf>,
+        /// Check staged files (default when no --file is given).
+        #[arg(long)]
+        staged: bool,
+        /// Record a miss receipt for these candidates: why they are different, not copies.
+        #[arg(long)]
+        receipt: Option<String>,
+    },
+    /// Take a design part into a product: places code/tokens with closure, or prints a porting brief.
+    Take {
+        /// Part name (token, component, pattern) or pattern to port.
+        #[arg(allow_hyphen_values = true)]
+        part: String,
+        /// Target product root name or directory.
+        #[arg(long)]
+        into: String,
+        /// Print a porting brief instead of writing files.
+        #[arg(long)]
+        brief: bool,
+    },
+    /// Show ui-gate records/verdicts/shots as evidence edges, with shot freshness.
+    Verdict {
+        /// Product/repo to inspect; omit for all.
+        target: Option<String>,
+        /// List every evidence line, not just the latest few.
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 fn main() -> Result<()> {
@@ -174,6 +206,25 @@ fn main() -> Result<()> {
             DesignCmd::Dups { kind } => brickyard::design::dups(&store, kind.as_deref())?,
             DesignCmd::Same { words, kind } => {
                 brickyard::design::same(&store, &words.join(" "), kind.as_deref())?
+            }
+            DesignCmd::Guard {
+                files,
+                staged,
+                receipt,
+            } => {
+                let (text, ok) =
+                    brickyard::design::guard(&store, &files, staged, receipt.as_deref())?;
+                print!("{text}");
+                if !ok {
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
+            DesignCmd::Take { part, into, brief } => {
+                brickyard::design::take(&store, &part, &into, brief)?
+            }
+            DesignCmd::Verdict { target, all } => {
+                brickyard::design::verdict(&store, target.as_deref(), all)?
             }
         },
         Cmd::Eval {

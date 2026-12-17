@@ -54,10 +54,13 @@ fn a3_initialize_list_and_call_find() {
         [
             "design_dups",
             "design_find",
+            "design_guard",
             "design_map",
             "design_same",
             "design_show",
             "design_stats",
+            "design_take",
+            "design_verdict",
             "dups",
             "find",
             "map",
