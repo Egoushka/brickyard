@@ -57,6 +57,9 @@ fn design_parts_parse_find_show_map_and_dups() {
     let md_token = run(dir.path(), &["design", "show", "--canvas"]);
     assert!(md_token.contains("oklch"), "{md_token}");
 
+    let typed = run(dir.path(), &["design", "find", "Props", "--kind", "component"]);
+    assert!(typed.contains("no match"), "type alias counted as component: {typed}");
+
     let map = run(dir.path(), &["design", "map"]);
     assert!(map.contains("design map:"), "{map}");
     assert!(map.contains("tokens ("), "{map}");

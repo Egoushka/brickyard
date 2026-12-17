@@ -571,7 +571,7 @@ fn is_component_name(name: &str) -> bool {
 fn rebuild_code_components(tx: &Transaction) -> Result<()> {
     tx.execute("DELETE FROM design_parts WHERE origin='code'", [])?;
     let mut st = tx.prepare(
-        "SELECT f.repo, f.path, p.name, p.qname, p.sig, p.doc, p.start_line, p.chash, p.shash
+        "SELECT f.repo, f.path, p.kind, p.name, p.qname, p.sig, p.doc, p.start_line, p.chash, p.shash
          FROM parts p JOIN files f ON f.id = p.file_id",
     )?;
     let rows = st.query_map([], |r| {
@@ -582,20 +582,22 @@ fn rebuild_code_components(tx: &Transaction) -> Result<()> {
             r.get::<_, String>(3)?,
             r.get::<_, String>(4)?,
             r.get::<_, String>(5)?,
-            r.get::<_, i64>(6)?,
-            r.get::<_, String>(7)?,
+            r.get::<_, String>(6)?,
+            r.get::<_, i64>(7)?,
             r.get::<_, String>(8)?,
+            r.get::<_, String>(9)?,
         ))
     })?;
     for row in rows {
-        let (repo, path, name, qname, sig, doc, line, chash, shash) = row?;
+        let (repo, path, kind, name, qname, sig, doc, line, chash, shash) = row?;
         let leaf = path.rsplit('/').next().unwrap_or(&path);
         let code = (leaf.ends_with(".tsx")
             || leaf.ends_with(".jsx")
             || leaf.ends_with(".ts")
             || leaf.ends_with(".js"))
             && !leaf.ends_with(".d.ts");
-        if !code || !is_component_name(&name) {
+        let callable = matches!(kind.as_str(), "fn" | "class");
+        if !code || !callable || !is_component_name(&name) {
             continue;
         }
         let part = Part {
