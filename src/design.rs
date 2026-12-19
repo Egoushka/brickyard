@@ -1002,14 +1002,15 @@ pub fn refresh(
     };
     let mut seen: HashSet<Key> = HashSet::new();
     // (key, file, content hash, kind, parsed parts, token uses)
-    let mut parsed: Vec<(
+    type ParsedRow<'a> = (
         Key,
-        &DesignFile,
+        &'a DesignFile,
         String,
         &'static str,
         Vec<Part>,
         Vec<(String, i64)>,
-    )> = Vec::new();
+    );
+    let mut parsed: Vec<ParsedRow<'_>> = Vec::new();
     for f in files {
         let key = (f.repo.clone(), f.rel.clone());
         seen.insert(key.clone());
@@ -2406,7 +2407,10 @@ fn rules_for(store: &Store, part: &TakePart, limit: usize) -> Result<Vec<RuleRow
     Ok(scored.into_iter().take(limit).map(|(_, r)| r).collect())
 }
 
-fn evidence_for(store: &Store, repo: &str) -> Result<(i64, Vec<(String, String, String)>)> {
+type EvidenceRow = (String, String, String);
+type TestMatch = (String, String, String, i64);
+
+fn evidence_for(store: &Store, repo: &str) -> Result<(i64, Vec<EvidenceRow>)> {
     let count: i64 = store.conn.query_row(
         "SELECT count(*) FROM design_evidence WHERE repo=?1 AND pass=1",
         params![repo],
@@ -2427,7 +2431,7 @@ fn evidence_for(store: &Store, repo: &str) -> Result<(i64, Vec<(String, String, 
     Ok((count, list))
 }
 
-fn tests_for(store: &Store, part: &TakePart) -> Result<Vec<(String, String, String, i64)>> {
+fn tests_for(store: &Store, part: &TakePart) -> Result<Vec<TestMatch>> {
     let mut st = store.conn.prepare(
         "SELECT DISTINCT f.repo, f.path, p.name, p.start_line
          FROM refs r JOIN parts p ON p.id=r.part_id JOIN files f ON f.id=p.file_id
@@ -2552,17 +2556,30 @@ fn place_tokens(store: &Store, target: &Target, tokens: &[TokenDef]) -> Result<V
     Ok(placed)
 }
 
-fn render_brief(
-    part: &TakePart,
-    target: &Target,
-    source_lang: &str,
-    target_lang: &str,
-    tokens: &[TokenDef],
-    rules: &[RuleRow],
+struct BriefInput<'a> {
+    part: &'a TakePart,
+    target: &'a Target,
+    source_lang: &'a str,
+    target_lang: &'a str,
+    tokens: &'a [TokenDef],
+    rules: &'a [RuleRow],
     approved: i64,
-    evidence: &[(String, String, String)],
-    tests: &[(String, String, String, i64)],
-) -> Result<String> {
+    evidence: &'a [EvidenceRow],
+    tests: &'a [TestMatch],
+}
+
+fn render_brief(input: BriefInput<'_>) -> Result<String> {
+    let BriefInput {
+        part,
+        target,
+        source_lang,
+        target_lang,
+        tokens,
+        rules,
+        approved,
+        evidence,
+        tests,
+    } = input;
     let mut out = String::new();
     writeln!(
         out,
@@ -2655,9 +2672,17 @@ pub fn take(store: &Store, at: &str, into: &str, brief: bool) -> Result<String> 
     let write_token = part.kind == "token" && !brief;
 
     if !write_component && !write_token {
-        return render_brief(
-            &part, &target, slang, &tlang, &tokens, &rules, approved, &evidence, &tests,
-        );
+        return render_brief(BriefInput {
+            part: &part,
+            target: &target,
+            source_lang: slang,
+            target_lang: &tlang,
+            tokens: &tokens,
+            rules: &rules,
+            approved,
+            evidence: &evidence,
+            tests: &tests,
+        });
     }
 
     let rules_text = rules
@@ -2867,7 +2892,7 @@ pub fn verdict(store: &Store, target: Option<&str>, all: bool) -> Result<String>
             None => writeln!(out, "  shot: none (unknown)")?,
         }
         let limit = if all || target.is_some() { 1000 } else { 3 };
-        let rows: Vec<(
+        type EvidenceListRow = (
             String,
             String,
             String,
@@ -2880,7 +2905,8 @@ pub fn verdict(store: &Store, target: Option<&str>, all: bool) -> Result<String>
             String,
             String,
             String,
-        )> = {
+        );
+        let rows: Vec<EvidenceListRow> = {
             let mut st = store.conn.prepare(
                 "SELECT id, kind, at_text, pass, feature, file, words, label, app, project, model, dir
                  FROM design_evidence WHERE repo=?1 ORDER BY at DESC, at_text DESC LIMIT ?2",
