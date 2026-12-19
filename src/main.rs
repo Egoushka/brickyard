@@ -62,6 +62,85 @@ enum Cmd {
         #[arg(long, requires = "baseline")]
         write_baseline: bool,
     },
+    /// Send a JSON change request (edit, add or replace) and print the immediate result.
+    /// Reads the request from FILE, or from stdin when omitted or `-`; exit 1 when refused.
+    Change {
+        file: Option<PathBuf>,
+        /// Validate and report without writing (overrides the request's dry_run).
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Run executable codex checks over a target (repo, path prefix or whole store). Exits 1 while open findings remain.
+    Audit {
+        target: Option<String>,
+        /// Only findings of this severity: invariant, policy, preference or fact.
+        #[arg(long)]
+        severity: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compact task or path context: rules, matching parts and relevant open findings.
+    Context { target: Vec<String> },
+    /// List executable codex rules with severity, check and next step.
+    Rules,
+    /// Record a waiver for one finding ID with a reason.
+    Waive {
+        finding: String,
+        #[arg(long)]
+        reason: String,
+        /// Optional expiry date (YYYY-MM-DD) or epoch seconds/ms.
+        #[arg(long)]
+        until: Option<String>,
+    },
+    /// Claim a capability, finding or canonical part before implementing it; claims expire.
+    Claim {
+        scope: String,
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        reason: String,
+        /// Lease seconds (default 3600).
+        #[arg(long)]
+        ttl: Option<i64>,
+    },
+    /// Release one of your claims.
+    Release {
+        scope: String,
+        #[arg(long)]
+        agent: String,
+    },
+    /// List active claims and their expiry times.
+    Claims,
+    /// List the shared ledger of changes, refusals, waivers, claims and campaign events.
+    Ledger {
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// File one board item per new high-impact (invariant/policy) finding; already-filed findings are skipped.
+    Notify {
+        target: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Run a repository proof command (tests/checks), cached by content hash + command; exits 1 on failure.
+    Proof {
+        /// Repo name; omit in a single-root store.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Shell command run in the repo root.
+        #[arg(long)]
+        command: String,
+        /// Ignore a cached result and run again.
+        #[arg(long)]
+        no_cache: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Plan, apply, pause, resume or inspect proof-backed rewrite campaigns.
+    Campaign {
+        #[command(subcommand)]
+        cmd: CampaignCmd,
+    },
     /// Design domain: tokens, components, patterns and rules from DESIGN.md, CSS and code.
     Design {
         #[command(subcommand)]
@@ -71,6 +150,38 @@ enum Cmd {
     Mcp,
     /// Print a redacted, paste-able report for bug reports; exits 1 when a check fails. Sends nothing anywhere.
     Doctor,
+}
+
+#[derive(Subcommand)]
+enum CampaignCmd {
+    /// Plan a mechanical campaign: --rename OLD=NEW or --rule reuse.duplicate-shape, optional scope target and proof command.
+    Plan {
+        name: String,
+        /// Repo name or path prefix; omit for all trees.
+        target: Option<String>,
+        #[arg(long)]
+        rename: Option<String>,
+        #[arg(long)]
+        rule: Option<String>,
+        #[arg(long)]
+        proof: Option<String>,
+    },
+    /// Apply a campaign tree by tree; refusals roll back that tree only.
+    Apply {
+        name: String,
+        /// Apply behavior-changing items without tests/proof, labelled unproven.
+        #[arg(long)]
+        allow_unproven: bool,
+        /// Report planned outcomes without writing or changing status.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Show one campaign in full, or list all campaigns.
+    Status { name: Option<String> },
+    /// Pause a campaign so apply refuses until resumed.
+    Pause { name: String },
+    /// Resume a paused campaign.
+    Resume { name: String },
 }
 
 #[derive(Subcommand)]
@@ -183,7 +294,147 @@ fn main() -> Result<()> {
         Cmd::Show { at } => query::show(&store, &at)?,
         Cmd::Dups { all } => query::dup_lines(&query::dups(&store, all)?),
         Cmd::Stats => query::stats(&store)?,
+        Cmd::Change { file, dry_run } => {
+            use std::io::Read;
+            let raw = match file.as_deref() {
+                Some(p) if p.as_os_str() != "-" => std::fs::read_to_string(p)?,
+                _ => {
+                    let mut s = String::new();
+                    std::io::stdin().read_to_string(&mut s)?;
+                    s
+                }
+            };
+            let mut req: brickyard::change::Request = serde_json::from_str(&raw)?;
+            if dry_run {
+                req.dry_run = true;
+            }
+            let out = brickyard::change::run(&mut store, &req)?;
+            print!("{}", out.text);
+            use std::io::Write;
+            std::io::stdout().flush()?;
+            if !out.ok {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
         Cmd::Map { target } => brickyard::graph::map(&store, target.as_deref())?,
+        Cmd::Rules => brickyard::codex::rules_text(),
+        Cmd::Context { target } => brickyard::codex::context(&store, &target.join(" "))?,
+        Cmd::Waive {
+            finding,
+            reason,
+            until,
+        } => brickyard::codex::waive_until(&store, &finding, &reason, until.as_deref())?,
+        Cmd::Claim {
+            scope,
+            agent,
+            reason,
+            ttl,
+        } => brickyard::coord::claim(&store, &scope, &agent, &reason, ttl)?,
+        Cmd::Release { scope, agent } => brickyard::coord::release(&store, &scope, &agent)?,
+        Cmd::Claims => brickyard::coord::claims(&store)?,
+        Cmd::Ledger { limit } => brickyard::coord::ledger(&store, limit)?,
+        Cmd::Notify { target, dry_run } => {
+            brickyard::codex::notify(&store, target.as_deref(), dry_run)?
+        }
+        Cmd::Proof {
+            repo,
+            command,
+            no_cache,
+            json,
+        } => {
+            let repo = match repo {
+                Some(r) => r,
+                None if store.roots.len() == 1 => store.roots[0].name.clone(),
+                None => bail!(
+                    "proof needs --repo in a workspace store; one of: {}",
+                    store
+                        .roots
+                        .iter()
+                        .map(|r| if r.name.is_empty() { "(root)" } else { &r.name })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
+            let r = brickyard::proof::run(&store, &repo, &command, no_cache)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&r)?);
+            } else {
+                print!("{}", brickyard::proof::render(&r));
+            }
+            if !r.ok {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        Cmd::Campaign { cmd } => match cmd {
+            CampaignCmd::Plan {
+                name,
+                target,
+                rename,
+                rule,
+                proof,
+            } => {
+                let mode = match (rename, rule) {
+                    (Some(rn), None) => {
+                        let (old, new) = rn
+                            .split_once('=')
+                            .ok_or_else(|| anyhow::anyhow!("--rename needs OLD=NEW, got {rn:?}"))?;
+                        brickyard::campaign::PlanMode::Rename {
+                            old: old.to_string(),
+                            new: new.to_string(),
+                        }
+                    }
+                    (None, Some(rule)) => brickyard::campaign::PlanMode::Rule { rule },
+                    (Some(_), Some(_)) => {
+                        bail!("use either --rename or --rule, not both")
+                    }
+                    (None, None) => bail!("campaign plan needs --rename OLD=NEW or --rule RULE"),
+                };
+                brickyard::campaign::plan(&store, &name, target.as_deref(), mode, proof.as_deref())?
+            }
+            CampaignCmd::Apply {
+                name,
+                allow_unproven,
+                dry_run,
+            } => {
+                let (text, ok) =
+                    brickyard::campaign::apply(&mut store, &name, allow_unproven, dry_run)?;
+                print!("{text}");
+                if !ok {
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
+            CampaignCmd::Status { name } => brickyard::campaign::status(&store, name.as_deref())?,
+            CampaignCmd::Pause { name } => brickyard::campaign::pause(&store, &name)?,
+            CampaignCmd::Resume { name } => brickyard::campaign::resume(&store, &name)?,
+        },
+        Cmd::Audit {
+            target,
+            severity,
+            json,
+        } => {
+            let sev = match severity.as_deref() {
+                Some(raw) => Some(brickyard::codex::Severity::parse(raw).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "unknown severity {raw:?}; use invariant, policy, preference or fact"
+                    )
+                })?),
+                None => None,
+            };
+            let findings = brickyard::codex::audit(&store, target.as_deref(), sev)?;
+            let open = findings.iter().filter(|f| f.waived.is_none()).count();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&findings)?);
+            } else {
+                print!("{}", brickyard::codex::render_audit(&findings));
+            }
+            if open > 0 {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
         Cmd::Design { cmd } => match cmd {
             DesignCmd::Stats => brickyard::design::stats(&store)?,
             DesignCmd::Find {

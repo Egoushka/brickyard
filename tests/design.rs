@@ -449,3 +449,38 @@ fn d5_changed_component_reports_stale_shot_and_a_new_passing_verdict_clears_it()
     assert!(v2.contains("pass verdict newpass"), "{v2}");
     assert!(v2.contains("shot: fresh"), "{v2}");
 }
+
+#[test]
+fn design_take_rejects_targets_outside_indexed_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    let outside = dir.path().join("outside");
+    write_file(
+        &app.join("src/components/Button.tsx"),
+        "export function ActionButton(): string {\n  return \"go\";\n}\n",
+    );
+    write_file(&outside.join("README.md"), "# outside\n");
+    let roots = [app.as_path()];
+    let out = run_in(
+        dir.path(),
+        &roots,
+        &[
+            "design",
+            "take",
+            "ActionButton",
+            "--into",
+            outside.to_str().unwrap(),
+        ],
+    );
+    assert!(!out.status.success(), "outside target must be refused");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("indexed"), "{text}");
+    assert!(
+        !outside.join("src/components/ActionButton.tsx").exists(),
+        "design_take wrote outside the indexed root"
+    );
+}

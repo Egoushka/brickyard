@@ -4,4 +4,11 @@ Each [GitHub release](https://github.com/Egoushka/brickyard/releases) lists what
 
 Versions follow [semantic versioning](https://semver.org): a patch (`x.y.Z`) is a fix, a minor (`x.Y.0`) adds something and keeps working, a major (`X.0.0`) may need changes on your side.
 
+## 0.5.x to 1.0.0
+
+- Every MCP tool input schema now sets `additionalProperties: false`, and tools with no arguments take a strict empty object schema. Clients that sent unknown or misspelled fields to brickyard tools now get a validation error instead of the field being silently ignored. Update MCP calls to send only documented arguments.
+- `claims` no longer deletes expired rows as a side effect and is annotated read-only.
+- `proof`, `notify` and the campaign/rename/delete/move tools declare truthful destructive/idempotent hints; clients that gate on `destructiveHint` will prompt for `proof` and `notify` too.
+- Workspace wiring classifies all 35 brickyard MCP tools: 18 read and 17 write, with every write tool denied in the deep child preset.
+
 To check what you have: `brickyard --version`. If something stops working after an upgrade, run the diagnostics and [open a bug](https://github.com/Egoushka/brickyard/issues/new?template=bug.yml).

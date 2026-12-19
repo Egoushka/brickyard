@@ -12,12 +12,30 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use std::sync::Mutex;
 
+fn strict_empty_schema() -> std::sync::Arc<serde_json::Map<String, serde_json::Value>> {
+    let mut object = serde_json::Map::new();
+    object.insert(
+        "type".to_string(),
+        serde_json::Value::String("object".to_string()),
+    );
+    object.insert(
+        "properties".to_string(),
+        serde_json::Value::Object(serde_json::Map::new()),
+    );
+    object.insert(
+        "additionalProperties".to_string(),
+        serde_json::Value::Bool(false),
+    );
+    std::sync::Arc::new(object)
+}
+
 pub struct Server {
     store: Mutex<Store>,
     tool_router: ToolRouter<Self>,
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct FindArgs {
     /// What the code does, in plain words or identifiers ("retry with backoff", "parseConfig").
     query: String,
@@ -32,24 +50,28 @@ pub struct FindArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ShowArgs {
     /// `[repo:]path:line` from a find result, or a part's (qualified) name.
     at: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct MapArgs {
     /// A repo name, `repo:path/prefix` or a path prefix; omit to list the repos.
     target: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DupsArgs {
     /// List every same-shape group instead of cutting at the largest drop.
     all: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DesignFindArgs {
     /// Design words or identifiers ("ask line", "button", "colors.live").
     query: String,
@@ -62,24 +84,28 @@ pub struct DesignFindArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DesignShowArgs {
     /// A token or component name (for example `AskLine` or `colors.live`).
     at: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DesignMapArgs {
     /// A repo name, path prefix or `repo:path` prefix; omit for all indexed design parts.
     target: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DesignDupsArgs {
     /// Only this kind: token, component, class, pattern, rule. Default: tokens, components and patterns.
     kind: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DesignSameArgs {
     /// Words naming the capability or part ("button", "ask line").
     query: String,
@@ -88,6 +114,7 @@ pub struct DesignSameArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DesignGuardArgs {
     /// Files to check; omit to check git staged files.
     files: Option<Vec<String>>,
@@ -96,6 +123,7 @@ pub struct DesignGuardArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DesignTakeArgs {
     /// Part name (token, component, pattern) to take.
     part: String,
@@ -106,11 +134,224 @@ pub struct DesignTakeArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DesignVerdictArgs {
     /// Product/repo to inspect; omit for all.
     target: Option<String>,
     /// List every evidence line.
     all: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AuditArgs {
+    /// Repo name, `repo:path` prefix or path prefix; omit for the whole store.
+    target: Option<String>,
+    /// Only this severity: invariant, policy, preference or fact.
+    severity: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContextArgs {
+    /// A task description or a repo/path target.
+    target: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WaiveArgs {
+    /// Finding ID from audit/context.
+    finding: String,
+    /// Why the finding is accepted; recorded with the waiver.
+    reason: String,
+    /// Optional expiry date (YYYY-MM-DD) or epoch seconds/ms.
+    until: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimArgs {
+    /// Capability, finding ID or canonical part being implemented.
+    scope: String,
+    /// Agent/session identifier holding the claim.
+    agent: String,
+    /// Why this work is claimed.
+    reason: String,
+    /// Lease seconds (default 3600).
+    ttl: Option<i64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseArgs {
+    /// Claimed scope.
+    scope: String,
+    /// Agent/session that holds the claim.
+    agent: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LedgerArgs {
+    /// Newest entries to show; omit for the default depth.
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NotifyArgs {
+    /// Repo name or path prefix; omit for all open high-impact findings.
+    target: Option<String>,
+    /// Report what would be filed without calling the board command.
+    dry_run: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProofArgs {
+    /// Repo name; omit in a single-root store.
+    repo: Option<String>,
+    /// Shell command run in the repo root (tests/checks).
+    command: String,
+    /// Ignore a cached result and run again.
+    no_cache: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CampaignPlanArgs {
+    /// Campaign name/ID.
+    name: String,
+    /// Repo name or path prefix; omit for all trees.
+    target: Option<String>,
+    /// Rename target as OLD=NEW (one mechanical rewrite across matching trees).
+    rename: Option<String>,
+    /// Rule to plan from (currently reuse.duplicate-shape).
+    rule: Option<String>,
+    /// Proof/test command to run on each tree after applying behavior-changing items.
+    proof: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CampaignApplyArgs {
+    /// Campaign name/ID.
+    name: String,
+    /// Apply behavior-changing items without tests or proof, labelled unproven.
+    allow_unproven: Option<bool>,
+    /// Report what would happen without writing or changing status.
+    dry_run: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CampaignStatusArgs {
+    /// Campaign name/ID; omit to list all campaigns.
+    name: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CampaignNameArgs {
+    /// Campaign name/ID.
+    name: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditArgs {
+    /// Repo name in a workspace store; omit in a single-root store.
+    repo: Option<String>,
+    /// Repo-relative path of the file to change.
+    path: String,
+    /// Exact text to replace; must occur once unless replace_all.
+    old: String,
+    /// Replacement text.
+    new: String,
+    /// Replace every occurrence of old instead of requiring exactly one.
+    replace_all: Option<bool>,
+    /// Why a newly written part shaped like an existing one is different; recorded as a miss receipt.
+    receipt: Option<String>,
+    /// Validate and report without writing.
+    dry_run: Option<bool>,
+    /// Optional agent/session id recorded in the shared ledger.
+    agent: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddArgs {
+    /// Repo name in a workspace store; omit in a single-root store.
+    repo: Option<String>,
+    /// Repo-relative path of a new file, or an existing file to add source to.
+    path: String,
+    /// Source text to add (new file content, or part source).
+    source: String,
+    /// Part address to insert after ([repo:]path:line or name); default for an existing file is the end.
+    after: Option<String>,
+    /// Why a newly written part shaped like an existing one is different; recorded as a miss receipt.
+    receipt: Option<String>,
+    /// Validate and report without writing.
+    dry_run: Option<bool>,
+    /// Optional agent/session id recorded in the shared ledger.
+    agent: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceArgs {
+    /// Part address: [repo:]path:line or (qualified) name.
+    at: String,
+    /// New source of the whole part.
+    source: String,
+    /// Why a newly written part shaped like an existing one is different; recorded as a miss receipt.
+    receipt: Option<String>,
+    /// Validate and report without writing.
+    dry_run: Option<bool>,
+    /// Optional agent/session id recorded in the shared ledger.
+    agent: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenameArgs {
+    /// Part address: [repo:]path:line or (qualified) name.
+    at: String,
+    /// New identifier name.
+    new: String,
+    /// Validate and report without writing.
+    dry_run: Option<bool>,
+    /// Optional agent/session id recorded in the shared ledger.
+    agent: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteArgs {
+    /// Part address: [repo:]path:line or (qualified) name.
+    at: String,
+    /// Why remaining callers are safe or will be updated; recorded as a receipt.
+    receipt: Option<String>,
+    /// Validate and report without writing.
+    dry_run: Option<bool>,
+    /// Optional agent/session id recorded in the shared ledger.
+    agent: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveArgs {
+    /// Part address: [repo:]path:line or (qualified) name.
+    at: String,
+    /// Destination file path, in the same tree.
+    path: String,
+    /// Why callers/imports are safe or will be updated; recorded as a receipt.
+    receipt: Option<String>,
+    /// Validate and report without writing.
+    dry_run: Option<bool>,
+    /// Optional agent/session id recorded in the shared ledger.
+    agent: Option<String>,
 }
 
 impl Server {
@@ -134,7 +375,13 @@ impl Server {
     }
 
     #[tool(
-        description = "Find existing code parts (functions, methods, types) by what they do. Call this before writing a new function. One line per part: [repo:]path:lines kind name signature; the repo prefix appears when several repos are indexed. Search every repo of the owner before writing, reuse over rewrite."
+        description = "Find existing code parts (functions, methods, types) by what they do. Call this before writing a new function. One line per part: [repo:]path:lines kind name signature; the repo prefix appears when several repos are indexed. Search every repo of the owner before writing, reuse over rewrite.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn find(&self, Parameters(a): Parameters<FindArgs>) -> String {
         let opts = FindOpts {
@@ -146,41 +393,449 @@ impl Server {
         self.with(|s| Ok(query::lines(&query::find(s, &a.query, &opts)?)))
     }
 
-    #[tool(description = "Show the current source of one part, by path:line or name.")]
+    #[tool(
+        description = "Change code by replacing exact text in a file (prefer this over editing files by hand). Refuses syntax errors and new parts shaped like an existing part (receipt passes and records why); answers with changed parts, callers, tests and the refreshed index.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn edit(&self, Parameters(a): Parameters<EditArgs>) -> String {
+        let req = crate::change::Request {
+            op: "edit".into(),
+            repo: a.repo,
+            path: Some(a.path),
+            old: Some(a.old),
+            new: Some(a.new),
+            replace_all: a.replace_all.unwrap_or(false),
+            receipt: a.receipt,
+            agent: a.agent,
+            dry_run: a.dry_run.unwrap_or(false),
+            ..Default::default()
+        };
+        self.with(|s| Ok(crate::change::run(s, &req)?.text))
+    }
+
+    #[tool(
+        description = "Add code: create a file, or insert source after a part (default end of an existing file). Same immediate checks and feedback as edit: syntax diagnostics, duplicate-shape refusal, changed parts, callers and tests.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn add(&self, Parameters(a): Parameters<AddArgs>) -> String {
+        let req = crate::change::Request {
+            op: "add".into(),
+            repo: a.repo,
+            path: Some(a.path),
+            source: Some(a.source),
+            after: a.after,
+            receipt: a.receipt,
+            agent: a.agent,
+            dry_run: a.dry_run.unwrap_or(false),
+            ..Default::default()
+        };
+        self.with(|s| Ok(crate::change::run(s, &req)?.text))
+    }
+
+    #[tool(
+        description = "Replace one whole part by address ([repo:]path:line or qualified name) with new source. Same immediate checks and feedback as edit: syntax diagnostics, duplicate-shape refusal, changed parts, callers and tests.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn replace(&self, Parameters(a): Parameters<ReplaceArgs>) -> String {
+        let req = crate::change::Request {
+            op: "replace".into(),
+            at: Some(a.at),
+            source: Some(a.source),
+            receipt: a.receipt,
+            agent: a.agent,
+            dry_run: a.dry_run.unwrap_or(false),
+            ..Default::default()
+        };
+        self.with(|s| Ok(crate::change::run(s, &req)?.text))
+    }
+
+    #[tool(
+        description = "Rename one part by address and update its exact callers and imports in the same tree. Refuses collisions and syntax errors; answers with changed files, callers, tests and open findings.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn rename(&self, Parameters(a): Parameters<RenameArgs>) -> String {
+        let req = crate::change::Request {
+            op: "rename".into(),
+            at: Some(a.at),
+            new: Some(a.new),
+            agent: a.agent,
+            dry_run: a.dry_run.unwrap_or(false),
+            ..Default::default()
+        };
+        self.with(|s| Ok(crate::change::run(s, &req)?.text))
+    }
+
+    #[tool(
+        description = "Delete one part by address. Callers refuse unless a receipt says why they are safe; refuses syntax errors and nested parts; answers with changed file, callers, tests and open findings.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn delete(&self, Parameters(a): Parameters<DeleteArgs>) -> String {
+        let req = crate::change::Request {
+            op: "delete".into(),
+            at: Some(a.at),
+            receipt: a.receipt,
+            agent: a.agent,
+            dry_run: a.dry_run.unwrap_or(false),
+            ..Default::default()
+        };
+        self.with(|s| Ok(crate::change::run(s, &req)?.text))
+    }
+
+    #[tool(
+        name = "move",
+        description = "Move one part to another file in the same tree. Callers refuse unless a receipt says why they are safe; validates both files, refreshes the index and reports open findings.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn move_part(&self, Parameters(a): Parameters<MoveArgs>) -> String {
+        let req = crate::change::Request {
+            op: "move".into(),
+            at: Some(a.at),
+            path: Some(a.path),
+            receipt: a.receipt,
+            agent: a.agent,
+            dry_run: a.dry_run.unwrap_or(false),
+            ..Default::default()
+        };
+        self.with(|s| Ok(crate::change::run(s, &req)?.text))
+    }
+
+    #[tool(
+        description = "List executable codex rules: ID, severity (invariant/policy/preference/fact), check and next step.",
+        input_schema = strict_empty_schema(), annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false))]
+    async fn rules(&self) -> String {
+        crate::codex::rules_text()
+    }
+
+    #[tool(
+        description = "Run executable codex checks over a repo, path prefix or whole store. Returns stable-ID findings with facts and one next step; waive a finding only with a recorded reason.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn audit(&self, Parameters(a): Parameters<AuditArgs>) -> String {
+        let sev = match a.severity.as_deref() {
+            Some(raw) => match crate::codex::Severity::parse(raw) {
+                Some(s) => Some(s),
+                None => {
+                    return format!(
+                        "error: unknown severity {raw:?}; use invariant, policy, preference or fact"
+                    );
+                }
+            },
+            None => None,
+        };
+        self.with(|s| {
+            Ok(crate::codex::render_audit(&crate::codex::audit(
+                s,
+                a.target.as_deref(),
+                sev,
+            )?))
+        })
+    }
+
+    #[tool(
+        description = "Small context pack for a task or path: codex rules, matching parts and relevant/top open findings. Call before planning a change.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn context(&self, Parameters(a): Parameters<ContextArgs>) -> String {
+        self.with(|s| crate::codex::context(s, &a.target))
+    }
+
+    #[tool(
+        description = "Record a waiver for one finding ID with a reason. Waivers are visible in audit/context; invariants must be fixed, not waived.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn waive(&self, Parameters(a): Parameters<WaiveArgs>) -> String {
+        self.with(|s| crate::codex::waive_until(s, &a.finding, &a.reason, a.until.as_deref()))
+    }
+
+    #[tool(
+        description = "Claim a capability, finding or canonical part with a lease and reason before implementing it. Another agent's active claim refuses; leases expire.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn claim(&self, Parameters(a): Parameters<ClaimArgs>) -> String {
+        self.with(|s| crate::coord::claim(s, &a.scope, &a.agent, &a.reason, a.ttl))
+    }
+
+    #[tool(
+        description = "Release your claim on a scope.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn release(&self, Parameters(a): Parameters<ReleaseArgs>) -> String {
+        self.with(|s| crate::coord::release(s, &a.scope, &a.agent))
+    }
+
+    #[tool(description = "List active claims/leases with holder, reason and expiry.",
+        input_schema = strict_empty_schema(), annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false))]
+    async fn claims(&self) -> String {
+        self.with(|s| crate::coord::claims(s))
+    }
+
+    #[tool(
+        description = "List the shared ledger of applied changes, refusals, waivers, claims and campaign events so agents learn what others did without transcripts.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn ledger(&self, Parameters(a): Parameters<LedgerArgs>) -> String {
+        self.with(|s| crate::coord::ledger(s, a.limit))
+    }
+
+    #[tool(
+        description = "File one board item per new invariant/policy finding; already-filed findings are deduplicated atomically in the store. Runs the configured board shell command; optional scheduled automation calls this only after the rollout measurement.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn notify(&self, Parameters(a): Parameters<NotifyArgs>) -> String {
+        self.with(|s| crate::codex::notify(s, a.target.as_deref(), a.dry_run.unwrap_or(false)))
+    }
+
+    #[tool(
+        description = "Run a shell proof command in the repo root (tests/checks), caching only pass/fail, exit code and timing by tree content hash + command. Callers supply the command, so treat it as arbitrary shell execution; fresh output is returned to the caller, never cached.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn proof(&self, Parameters(a): Parameters<ProofArgs>) -> String {
+        self.with(|s| {
+            let repo = match a.repo {
+                Some(r) => r,
+                None if s.roots.len() == 1 => s.roots[0].name.clone(),
+                None => {
+                    return Err(anyhow::anyhow!(
+                        "proof needs repo in a workspace store; one of: {}",
+                        s.roots
+                            .iter()
+                            .map(|r| if r.name.is_empty() { "(root)" } else { &r.name })
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+            };
+            Ok(crate::proof::render(&crate::proof::run(
+                s,
+                &repo,
+                &a.command,
+                a.no_cache.unwrap_or(false),
+            )?))
+        })
+    }
+
+    #[tool(
+        description = "Plan a deterministic rewrite campaign across trees: --rename OLD=NEW or rule reuse.duplicate-shape, optional target and proof command. Returns ordered per-tree items, conflicts and proof requirements.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn campaign_plan(&self, Parameters(a): Parameters<CampaignPlanArgs>) -> String {
+        let mode = match (a.rename, a.rule) {
+            (Some(rn), None) => match rn.split_once('=') {
+                Some((old, new)) => crate::campaign::PlanMode::Rename {
+                    old: old.to_string(),
+                    new: new.to_string(),
+                },
+                None => return format!("error: rename must be OLD=NEW, got {rn:?}\n"),
+            },
+            (None, Some(rule)) => crate::campaign::PlanMode::Rule { rule },
+            (Some(_), Some(_)) => {
+                return "error: use either rename or rule, not both\n".to_string();
+            }
+            (None, None) => {
+                return "error: campaign plan needs rename OLD=NEW or rule\n".to_string();
+            }
+        };
+        self.with(|s| {
+            crate::campaign::plan(s, &a.name, a.target.as_deref(), mode, a.proof.as_deref())
+        })
+    }
+
+    #[tool(
+        description = "Apply a campaign tree by tree with rollback on refusal or proof failure. Behavior-changing items without tests/proof are blocked as unproven by default.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn campaign_apply(&self, Parameters(a): Parameters<CampaignApplyArgs>) -> String {
+        self.with(|s| {
+            let (text, _ok) = crate::campaign::apply(
+                s,
+                &a.name,
+                a.allow_unproven.unwrap_or(false),
+                a.dry_run.unwrap_or(false),
+            )?;
+            Ok(text)
+        })
+    }
+
+    #[tool(
+        description = "Show campaign items, proof requirement and per-item status (planned/applied/proven/unproven/conflict), or list campaigns.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn campaign_status(&self, Parameters(a): Parameters<CampaignStatusArgs>) -> String {
+        self.with(|s| crate::campaign::status(s, a.name.as_deref()))
+    }
+
+    #[tool(
+        description = "Pause a campaign so apply refuses until resumed.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn campaign_pause(&self, Parameters(a): Parameters<CampaignNameArgs>) -> String {
+        self.with(|s| crate::campaign::pause(s, &a.name))
+    }
+
+    #[tool(
+        description = "Resume a paused campaign.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn campaign_resume(&self, Parameters(a): Parameters<CampaignNameArgs>) -> String {
+        self.with(|s| crate::campaign::resume(s, &a.name))
+    }
+
+    #[tool(
+        description = "Show the current source of one part, by path:line or name.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
     async fn show(&self, Parameters(a): Parameters<ShowArgs>) -> String {
         self.with(|s| query::show(s, &a.at))
     }
 
     #[tool(
-        description = "Groups of same-shape parts (clones that differ only in names and literals), most duplicated lines first."
+        description = "Groups of same-shape parts (clones that differ only in names and literals), most duplicated lines first.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn dups(&self, Parameters(a): Parameters<DupsArgs>) -> String {
         self.with(|s| Ok(query::dup_lines(&query::dups(s, a.all.unwrap_or(false))?)))
     }
 
     #[tool(
-        description = "What a repo is made of: its modules (from manifests), units (files and classes) and the imports, calls and tests edges between them, each marked exact or by-name (by-name edges are guesses from names, not types). Use before changing or reusing a part to see who calls it and which tests reach it."
+        description = "What a repo is made of: its modules (from manifests), units (files and classes) and the imports, calls and tests edges between them, each marked exact or by-name (by-name edges are guesses from names, not types). Use before changing or reusing a part to see who calls it and which tests reach it.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn map(&self, Parameters(a): Parameters<MapArgs>) -> String {
         self.with(|s| crate::graph::map(s, a.target.as_deref()))
     }
 
     #[tool(
-        description = "Re-index changed files now and report counts. Other tools already refresh first."
-    )]
+        description = "Re-index changed files now and report counts. Other tools already refresh first.",
+        input_schema = strict_empty_schema(), annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false))]
     async fn refresh(&self) -> String {
         self.with(|s| Ok(format!("{}\n{}", s.refresh()?, query::stats(s)?)))
     }
 
     #[tool(
-        description = "Design index counts by kind, level and source file, plus ui-gate approvals."
-    )]
+        description = "Design index counts by kind, level and source file, plus ui-gate approvals.",
+        input_schema = strict_empty_schema(), annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false))]
     async fn design_stats(&self) -> String {
         self.with(|s| crate::design::stats(s))
     }
 
     #[tool(
-        description = "Find existing design tokens, components and rules by words before making a new one. Ranked by text match then facts (used_by, approved_by)."
+        description = "Find existing design tokens, components and rules by words before making a new one. Ranked by text match then facts (used_by, approved_by).",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn design_find(&self, Parameters(a): Parameters<DesignFindArgs>) -> String {
         self.with(|s| {
@@ -188,34 +843,66 @@ impl Server {
         })
     }
 
-    #[tool(description = "Show one design part by name with its facts and copy count.")]
+    #[tool(
+        description = "Show one design part by name with its facts and copy count.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
     async fn design_show(&self, Parameters(a): Parameters<DesignShowArgs>) -> String {
         self.with(|s| crate::design::show(s, &a.at))
     }
 
     #[tool(
-        description = "Map design levels (tokens, components, patterns) for one product or path."
+        description = "Map design levels (tokens, components, patterns) for one product or path.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn design_map(&self, Parameters(a): Parameters<DesignMapArgs>) -> String {
         self.with(|s| crate::design::map(s, a.target.as_deref()))
     }
 
     #[tool(
-        description = "Duplicate design tokens/components/patterns across products by shape, with facts. Use before starting a UI consolidation."
+        description = "Duplicate design tokens/components/patterns across products by shape, with facts. Use before starting a UI consolidation.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn design_dups(&self, Parameters(a): Parameters<DesignDupsArgs>) -> String {
         self.with(|s| crate::design::dups(s, a.kind.as_deref()))
     }
 
     #[tool(
-        description = "Every design implementation of one capability grouped by shape, with facts and source paths."
+        description = "Every design implementation of one capability grouped by shape, with facts and source paths.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn design_same(&self, Parameters(a): Parameters<DesignSameArgs>) -> String {
         self.with(|s| crate::design::same(s, &a.query, a.kind.as_deref()))
     }
 
     #[tool(
-        description = "Check changed or staged files for a new design part that copies an existing token, component or pattern. A miss receipt records why a candidate is different and lets it pass."
+        description = "Check changed or staged files for a new design part that copies an existing token, component or pattern. A miss receipt records why a candidate is different and lets it pass.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn design_guard(&self, Parameters(a): Parameters<DesignGuardArgs>) -> String {
         let files: Vec<std::path::PathBuf> = a
@@ -231,14 +918,26 @@ impl Server {
     }
 
     #[tool(
-        description = "Take an existing design part into a product: places the component/token with closure, or prints a porting brief with taste rules and verdicts for another language."
+        description = "Take an existing design part into a product: places the component/token with closure, or prints a porting brief with taste rules and verdicts for another language.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn design_take(&self, Parameters(a): Parameters<DesignTakeArgs>) -> String {
         self.with(|s| crate::design::take(s, &a.part, &a.into, a.brief.unwrap_or(false)))
     }
 
     #[tool(
-        description = "Show ui-gate records, verdicts and shots as evidence edges, with fresh/stale status against changed files."
+        description = "Show ui-gate records, verdicts and shots as evidence edges, with fresh/stale status against changed files.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn design_verdict(&self, Parameters(a): Parameters<DesignVerdictArgs>) -> String {
         self.with(|s| crate::design::verdict(s, a.target.as_deref(), a.all.unwrap_or(false)))
@@ -249,7 +948,7 @@ impl Server {
 impl ServerHandler for Server {
     fn get_info(&self) -> InitializeResult {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "brickyard: a database of code parts across the owner's repos. Before writing a function, call find with what it should do; reuse a hit via show.",
+            "brickyard: a database of code parts across the owner's repos. Before writing a function, call find with what it should do; reuse a hit via show. Call rules and audit or context before changing code. Change code through edit, add, replace, rename, delete and move, not hand edits: they refuse syntax errors, duplicate-shaped parts and unsafe renames/deletes, and answer with changed parts, callers, tests, refreshed index and remaining codex findings. Use claim/claims/release before parallel work and ledger to see what others changed. Plan and apply mechanical campaigns with campaign_plan/campaign_apply (per-tree rollback, proven/unproven labels); prove with proof and file only new high-impact findings with notify. Waive a finding only with a recorded reason; invariants must be fixed.",
         )
     }
 }

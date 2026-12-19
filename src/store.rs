@@ -47,11 +47,10 @@ impl std::fmt::Display for Refresh {
 }
 
 /// Bumped when the tables change; an older store is only a cache, so it is dropped and rebuilt.
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 11;
 
+const CONN_PRAGMAS: &str = "PRAGMA synchronous=NORMAL;";
 const SCHEMA: &str = "
-PRAGMA journal_mode=WAL;
-PRAGMA synchronous=NORMAL;
 CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY, repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL,
   mtime INTEGER NOT NULL, size INTEGER NOT NULL, hash TEXT NOT NULL, UNIQUE(repo, path));
 CREATE TABLE IF NOT EXISTS parts(id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL, lang TEXT NOT NULL,
@@ -94,6 +93,32 @@ CREATE TABLE IF NOT EXISTS design_taken(repo TEXT NOT NULL, path TEXT NOT NULL, 
   PRIMARY KEY(repo, path));
 CREATE TABLE IF NOT EXISTS design_misses(candidate_chash TEXT NOT NULL, shape TEXT NOT NULL, reason TEXT NOT NULL,
   path TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(candidate_chash, shape));
+CREATE TABLE IF NOT EXISTS change_misses(candidate_chash TEXT NOT NULL, shash TEXT NOT NULL, reason TEXT NOT NULL,
+  path TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(candidate_chash, shash));
+CREATE TABLE IF NOT EXISTS syntax_errors(file_id INTEGER NOT NULL, line INTEGER NOT NULL, col INTEGER NOT NULL,
+  end_line INTEGER NOT NULL, end_col INTEGER NOT NULL, kind TEXT NOT NULL, missing INTEGER NOT NULL,
+  text TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS syntax_errors_file ON syntax_errors(file_id);
+CREATE TABLE IF NOT EXISTS codex_waivers(finding_id TEXT PRIMARY KEY, rule_id TEXT NOT NULL, reason TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0, expires_at INTEGER);
+CREATE TABLE IF NOT EXISTS codex_claims(scope TEXT PRIMARY KEY, agent TEXT NOT NULL, reason TEXT NOT NULL,
+  at INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
+  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL DEFAULT '', finding_id TEXT NOT NULL DEFAULT '',
+  agent TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS ledger_at ON ledger(at);
+CREATE TABLE IF NOT EXISTS proofs(proof_key TEXT PRIMARY KEY, repo TEXT NOT NULL DEFAULT '',
+  command TEXT NOT NULL, ok INTEGER NOT NULL, exit_code INTEGER,
+  output TEXT NOT NULL DEFAULT '', ms INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS campaigns(id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL, plan_json TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
+  proof_cmd TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS campaign_items(campaign_id TEXT NOT NULL, idx INTEGER NOT NULL,
+  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL DEFAULT '', at TEXT NOT NULL DEFAULT '',
+  op TEXT NOT NULL, new_name TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '',
+  proof_required INTEGER NOT NULL DEFAULT 0, tests INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL, PRIMARY KEY(campaign_id, idx));
+CREATE TABLE IF NOT EXISTS notified_findings(finding_id TEXT PRIMARY KEY, at INTEGER NOT NULL DEFAULT 0);
 ";
 
 /// Default store location: `$XDG_STATE_HOME/brickyard/<hash of root>.db`.
@@ -175,7 +200,7 @@ pub fn manifest_roots(manifest: &Path) -> Result<Vec<Root>> {
         .filter(|r| r.path.is_dir())
         .collect();
     roots.extend(own);
-    Ok(roots)
+    Ok(with_worktrees(roots))
 }
 
 /// Pick what to index: explicit `--root`s win, then `--manifest`, then a `repos.toml` in the current
@@ -228,7 +253,115 @@ pub fn plain_roots(paths: &[PathBuf]) -> Result<Vec<Root>> {
             skip: Vec::new(),
         });
     }
-    Ok(roots)
+    Ok(with_worktrees(roots))
+}
+
+/// Branch or short revision of a git checkout (works for `.git` dirs and worktree `.git` files).
+fn git_branch(dir: &Path) -> Option<String> {
+    let dot = dir.join(".git");
+    let gitdir = if dot.is_dir() {
+        dot
+    } else {
+        let text = std::fs::read_to_string(&dot).ok()?;
+        let rel = text
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("gitdir:"))?
+            .trim();
+        let p = PathBuf::from(rel);
+        if p.is_absolute() { p } else { dir.join(p) }
+    };
+    let head = std::fs::read_to_string(gitdir.join("HEAD")).ok()?;
+    let head = head.trim();
+    if let Some(r) = head.strip_prefix("ref:") {
+        let r = r.trim();
+        let name = r.strip_prefix("refs/heads/").unwrap_or(r);
+        return (!name.is_empty()).then(|| name.replace('/', "-"));
+    }
+    (head.len() >= 7).then(|| head[..7].to_string())
+}
+
+/// Active git worktrees live under `<repo>/.claude/worktrees/<name>`. Each becomes its own tree root
+/// named `<repo>@<branch-or-dir>`; the main tree skips those directories so files are indexed once.
+fn with_worktrees(mut roots: Vec<Root>) -> Vec<Root> {
+    let originals = roots.clone();
+    for root in originals {
+        let base_dir = root.path.join(".claude/worktrees");
+        let Ok(base_meta) = std::fs::symlink_metadata(&base_dir) else {
+            continue;
+        };
+        if !base_meta.file_type().is_dir() {
+            continue;
+        }
+        let (Ok(base_canon), Ok(root_canon)) = (base_dir.canonicalize(), root.path.canonicalize())
+        else {
+            continue;
+        };
+        if !base_canon.starts_with(&root_canon) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&base_dir) else {
+            continue;
+        };
+        let mut dirs: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for e in entries.flatten() {
+            let path = e.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            // Reject symlinks, sockets, nested links and anything not a real child directory.
+            if !meta.file_type().is_dir() {
+                continue;
+            }
+            let Ok(canon) = path.canonicalize() else {
+                continue;
+            };
+            if !canon.starts_with(&base_canon) {
+                continue;
+            }
+            dirs.push((path, canon));
+        }
+        dirs.sort_by(|a, b| a.0.cmp(&b.0));
+        let base_name = if root.name.is_empty() {
+            root.path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "root".to_string())
+        } else {
+            root.name.clone()
+        };
+        for (dir, canon) in dirs {
+            if roots
+                .iter()
+                .any(|r| r.path.canonicalize().is_ok_and(|p| p == canon))
+            {
+                continue;
+            }
+            let label = git_branch(&canon).unwrap_or_else(|| {
+                dir.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "worktree".to_string())
+            });
+            let mut name = format!("{base_name}@{label}");
+            if roots.iter().any(|r| r.name == name) {
+                let leaf = dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                name = format!("{base_name}@{label}-{leaf}");
+            }
+            if let Some(parent) = roots.iter_mut().find(|r| r.path == root.path)
+                && let Ok(rel) = dir.strip_prefix(&parent.path)
+            {
+                parent.skip.push(rel.to_path_buf());
+            }
+            roots.push(Root {
+                name,
+                path: canon,
+                skip: Vec::new(),
+            });
+        }
+    }
+    roots
 }
 
 struct Parsed {
@@ -240,6 +373,7 @@ struct Parsed {
     hash: String,
     parts: Vec<Part>,
     imports: Vec<String>,
+    errors: Vec<parse::SyntaxError>,
 }
 
 /// A manifest file seen in the walk: it makes a module of its directory.
@@ -349,6 +483,45 @@ fn rebuild_modules(tx: &rusqlite::Transaction, seen: &[Manifest]) -> Result<()> 
     Ok(())
 }
 
+/// How long a connection waits for another process' write lock before failing.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn is_busy(e: &rusqlite::Error) -> bool {
+    matches!(
+        e,
+        rusqlite::Error::SqliteFailure(err, _)
+            if matches!(
+                err.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
+}
+
+/// Ensure the store is in WAL mode. `PRAGMA journal_mode=WAL` needs an exclusive lock and fails
+/// immediately with SQLITE_BUSY instead of waiting, so retry it while another process switches.
+fn ensure_wal(conn: &Connection) -> Result<()> {
+    let deadline = Instant::now() + LOCK_WAIT;
+    loop {
+        let step = (|| -> Result<()> {
+            let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+            if !mode.eq_ignore_ascii_case("wal") {
+                conn.execute_batch("PRAGMA journal_mode=WAL;")?;
+            }
+            Ok(())
+        })();
+        match step {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if e.downcast_ref::<rusqlite::Error>().is_some_and(is_busy)
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 impl Store {
     pub fn open(root: &Path, db: Option<&Path>) -> Result<Store> {
         let root = root
@@ -374,17 +547,47 @@ impl Store {
             std::fs::create_dir_all(dir)?;
         }
         let conn = Connection::open(&db).with_context(|| format!("open {}", db.display()))?;
-        let have: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        // Parallel agents/processes contend on one store; wait for the write lock instead of failing.
+        conn.busy_timeout(LOCK_WAIT)?;
+        conn.execute_batch(CONN_PRAGMAS)
+            .context("pragma synchronous")?;
+        let have: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .context("read user_version")?;
         if have != SCHEMA_VERSION {
-            conn.execute_batch(
-                "DROP TABLE IF EXISTS parts_fts; DROP TABLE IF EXISTS parts; DROP TABLE IF EXISTS files;
-                 DROP TABLE IF EXISTS refs; DROP TABLE IF EXISTS imports; DROP TABLE IF EXISTS manifests; DROP TABLE IF EXISTS modules;
-                 DROP TABLE IF EXISTS design_misses; DROP TABLE IF EXISTS design_taken; DROP TABLE IF EXISTS design_evidence;
-                 DROP TABLE IF EXISTS design_token_uses; DROP TABLE IF EXISTS design_notes; DROP TABLE IF EXISTS design_parts; DROP TABLE IF EXISTS design_files;",
-            )?;
+            // A fresh DB's WAL switch takes an exclusive lock that ignores the busy handler, so
+            // retry it here; parallel first-run processes then serialize on BEGIN IMMEDIATE below.
+            ensure_wal(&conn).context("set journal_mode WAL")?;
+            // Serialize first-run schema creation: a deferred check can race and drop another
+            // process's tables between DROP and CREATE.
+            conn.execute_batch("BEGIN IMMEDIATE;")
+                .context("begin immediate schema init")?;
+            let init = (|| -> Result<()> {
+                let have: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+                if have == SCHEMA_VERSION {
+                    return Ok(());
+                }
+                conn.execute_batch(
+                    "DROP TABLE IF EXISTS parts_fts; DROP TABLE IF EXISTS parts; DROP TABLE IF EXISTS files;
+                     DROP TABLE IF EXISTS refs; DROP TABLE IF EXISTS imports; DROP TABLE IF EXISTS manifests; DROP TABLE IF EXISTS modules;
+                     DROP TABLE IF EXISTS change_misses;
+                     DROP TABLE IF EXISTS syntax_errors; DROP TABLE IF EXISTS codex_waivers; DROP TABLE IF EXISTS codex_claims;
+                     DROP TABLE IF EXISTS ledger; DROP TABLE IF EXISTS proofs; DROP TABLE IF EXISTS campaigns;
+                     DROP TABLE IF EXISTS campaign_items; DROP TABLE IF EXISTS notified_findings;
+                     DROP TABLE IF EXISTS design_misses; DROP TABLE IF EXISTS design_taken; DROP TABLE IF EXISTS design_evidence;
+                     DROP TABLE IF EXISTS design_token_uses; DROP TABLE IF EXISTS design_notes; DROP TABLE IF EXISTS design_parts; DROP TABLE IF EXISTS design_files;",
+                )?;
+                conn.execute_batch(SCHEMA)?;
+                conn.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION};"))?;
+                Ok(())
+            })();
+            if let Err(e) = init {
+                let _ = conn.execute_batch("ROLLBACK;");
+                return Err(e);
+            }
+            conn.execute_batch("COMMIT;")
+                .context("commit schema init")?;
         }
-        conn.execute_batch(SCHEMA)?;
-        conn.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION};"))?;
         Ok(Store {
             root: first,
             roots,
@@ -430,7 +633,13 @@ impl Store {
                 .iter()
                 .filter(|o| o.path != root.path && o.path.starts_with(&root.path))
                 .map(|o| o.path.clone())
-                .chain(root.skip.iter().cloned())
+                .chain(root.skip.iter().map(|s| {
+                    if s.is_absolute() {
+                        s.clone()
+                    } else {
+                        root.path.join(s)
+                    }
+                }))
                 .collect();
             let walker = ignore::WalkBuilder::new(&root.path)
                 .filter_entry(move |e| !nested.iter().any(|n| e.path() == n))
@@ -505,7 +714,9 @@ impl Store {
                     _ => Some(parse::parse_file(lang, &src)),
                 };
                 let ms = t.elapsed().as_secs_f64() * 1e3;
-                let (parts, imports) = parsed.map(|p| (p.parts, p.imports)).unwrap_or_default();
+                let (parts, imports, errors) = parsed
+                    .map(|p| (p.parts, p.imports, p.errors))
+                    .unwrap_or_default();
                 Some((
                     Parsed {
                         repo,
@@ -516,6 +727,7 @@ impl Store {
                         hash,
                         parts,
                         imports,
+                        errors,
                     },
                     ms,
                 ))
@@ -526,10 +738,24 @@ impl Store {
             ..Default::default()
         };
         let seen: std::collections::HashSet<&Key> = seen.iter().collect();
-        let tx = self.conn.transaction()?;
+        // BEGIN IMMEDIATE + a re-read of known rows inside the lock: parallel refreshes wait for each
+        // other instead of upgrading a deferred read txn and hitting SQLITE_BUSY/unique races.
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let known_now: HashMap<Key, (i64, i64, i64, String)> = {
+            let mut st = tx.prepare("SELECT repo, path, id, mtime, size, hash FROM files")?;
+            let rows = st.query_map([], |r| {
+                Ok((
+                    (r.get(0)?, r.get(1)?),
+                    (r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?),
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
         for (p, ms) in &parsed {
             let key = (p.repo.clone(), p.rel.clone());
-            let unchanged = known.get(&key).is_some_and(|(_, _, _, h)| *h == p.hash);
+            let unchanged = known_now.get(&key).is_some_and(|(_, _, _, h)| *h == p.hash);
             if unchanged {
                 tx.execute(
                     "UPDATE files SET mtime=?1, size=?2 WHERE repo=?3 AND path=?4",
@@ -539,7 +765,7 @@ impl Store {
             }
             out.reparsed += 1;
             out.max_file_ms = out.max_file_ms.max(*ms);
-            if let Some((id, ..)) = known.get(&key) {
+            if let Some((id, ..)) = known_now.get(&key) {
                 drop_file_parts(&tx, *id)?;
             }
             tx.execute(
@@ -552,6 +778,22 @@ impl Store {
                 params![p.repo, p.rel],
                 |r| r.get(0),
             )?;
+            for e in &p.errors {
+                tx.execute(
+                    "INSERT INTO syntax_errors(file_id, line, col, end_line, end_col, kind, missing, text)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                    params![
+                        file_id,
+                        e.line as i64,
+                        e.col as i64,
+                        e.end_line as i64,
+                        e.end_col as i64,
+                        e.kind,
+                        e.missing as i64,
+                        e.text
+                    ],
+                )?;
+            }
             // The repo name is searchable text: "which repo has this" is a question too.
             for spec in &p.imports {
                 tx.execute(
@@ -605,7 +847,7 @@ impl Store {
                 )?;
             }
         }
-        for (key, (id, ..)) in &known {
+        for (key, (id, ..)) in &known_now {
             if !seen.contains(key) {
                 drop_file_parts(&tx, *id)?;
                 tx.execute("DELETE FROM files WHERE id=?1", [id])?;
@@ -639,6 +881,7 @@ fn drop_file_parts(tx: &rusqlite::Transaction, file_id: i64) -> Result<()> {
         [file_id],
     )?;
     tx.execute("DELETE FROM imports WHERE file_id=?1", [file_id])?;
+    tx.execute("DELETE FROM syntax_errors WHERE file_id=?1", [file_id])?;
     tx.execute("DELETE FROM parts WHERE file_id=?1", [file_id])?;
     Ok(())
 }

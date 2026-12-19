@@ -33,7 +33,7 @@ Brickyard keeps a repository's code as a database of parts. A part is one defini
 - [Quickstart](quickstart.md): build it, index a repo, run the first query.
 - [How it works](how-it-works.md): parts, hashes, the store and the refresh.
 - [Reference](reference.md): every command and option.
-- [MCP server](mcp.md): the four tools and a client config.
+- [MCP server](mcp.md): the tools and a client config.
 - [Troubleshooting](troubleshooting.md): error messages and what to do.
 
 The project is MIT licensed ([LICENSE](../../LICENSE)). Its design notes are in [the design spec](../superpowers/specs/2026-12-08-brickyard-design.md) and its decisions in [decisions.md](../../decisions.md).

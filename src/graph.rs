@@ -455,6 +455,27 @@ fn resolve_import(cx: &Ctx, from: &str, spec: &str) -> Found {
     }
 }
 
+/// Import specs among `specs` for `from` that resolve to `to`.
+pub fn resolved_import_specs(
+    store: &Store,
+    repo: &str,
+    from: &str,
+    specs: &[String],
+    to: &str,
+) -> Result<HashSet<String>> {
+    let r = Repo::load(store, repo)?;
+    let cx = Ctx::new(&r);
+    Ok(specs
+        .iter()
+        .filter(|spec| {
+            resolve_import(&cx, from, spec)
+                .iter()
+                .any(|(path, _)| path == to)
+        })
+        .cloned()
+        .collect())
+}
+
 /// Calls do not cross languages: a Rust `run()` never reaches a Python `run`.
 fn family(path: &str) -> &'static str {
     match path.rsplit('.').next().unwrap_or("") {

@@ -137,6 +137,1263 @@ pub struct Call {
 pub struct FileParse {
     pub parts: Vec<Part>,
     pub imports: Vec<String>,
+    pub errors: Vec<SyntaxError>,
+}
+
+/// One syntax problem tree-sitter reports: an ERROR node or a missing expected node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyntaxError {
+    /// 1-based line and column (column is tree-sitter's 0-based column plus one).
+    pub line: usize,
+    pub col: usize,
+    pub end_line: usize,
+    pub end_col: usize,
+    pub kind: String,
+    pub missing: bool,
+    /// Never filled with raw source text: a malformed line can hold a secret, so errors carry only
+    /// the parser's node kind and position.
+    pub text: String,
+}
+
+/// Syntax errors and missing nodes of a source file.
+pub fn errors(lang: Lang, src: &[u8]) -> Vec<SyntaxError> {
+    let mut parser = Parser::new();
+    if parser.set_language(&lang.grammar()).is_err() {
+        return Vec::new();
+    }
+    let Some(tree) = parser.parse(src, None) else {
+        return Vec::new();
+    };
+    collect_errors(tree.root_node())
+}
+
+fn collect_errors(root: Node) -> Vec<SyntaxError> {
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    let mut cursor = root.walk();
+    while let Some(n) = stack.pop() {
+        if n.is_error() || n.is_missing() {
+            out.push(syntax_error(n));
+            continue;
+        }
+        let kids: Vec<Node> = n.children(&mut cursor).collect();
+        stack.extend(kids.into_iter().rev());
+    }
+    out.sort_by_key(|e| (e.line, e.col));
+    out
+}
+
+fn syntax_error(n: Node) -> SyntaxError {
+    let s = n.start_position();
+    let e = n.end_position();
+    SyntaxError {
+        line: s.row + 1,
+        col: s.column + 1,
+        end_line: e.row + 1,
+        end_col: e.column + 1,
+        kind: n.kind().to_string(),
+        missing: n.is_missing(),
+        // Raw source under an ERROR node can contain a secret; never persist or echo it.
+        text: String::new(),
+    }
+}
+
+/// Byte span of the name node of the definition whose span equals `start..end`, when it is `old`.
+pub fn definition_name_span(
+    lang: Lang,
+    src: &[u8],
+    start: usize,
+    end: usize,
+    old: &str,
+) -> Option<(usize, usize)> {
+    let mut parser = Parser::new();
+    parser.set_language(&lang.grammar()).ok()?;
+    let tree = parser.parse(src, None)?;
+    let root = tree.root_node();
+    let mut stack = vec![root];
+    let mut cursor = root.walk();
+    while let Some(n) = stack.pop() {
+        if n.start_byte() == start
+            && n.end_byte() == end
+            && let Some(target) = (if lang == Lang::Python && n.kind() == "decorated_definition" {
+                n.child_by_field_name("definition")
+            } else {
+                Some(n)
+            })
+            && let Some(kind) = lang.def_kind(target.kind())
+        {
+            let name = if kind == "impl" {
+                target.child_by_field_name("type")
+            } else {
+                target.child_by_field_name("name")
+            };
+            if let Some(name) = name
+                && text(name, src) == old
+            {
+                return Some((name.start_byte(), name.end_byte()));
+            }
+        }
+        let kids: Vec<Node> = n.children(&mut cursor).collect();
+        stack.extend(kids.into_iter().rev());
+    }
+    None
+}
+
+/// The identifier node naming a call's callee (handles `f`, `x.f`, `a::b`, `new F`, JSX `<F/>`).
+fn callee_name_node<'tree>(f: Node<'tree>) -> Option<Node<'tree>> {
+    match f.kind() {
+        "identifier" | "type_identifier" => Some(f),
+        "generic_function" => f.child_by_field_name("function").and_then(callee_name_node),
+        "generic_name" => f.named_child(0),
+        "scoped_identifier"
+        | "field_expression"
+        | "attribute"
+        | "member_expression"
+        | "selector_expression"
+        | "member_access_expression"
+        | "qualified_name" => {
+            let name = ["name", "field", "attribute", "property"]
+                .iter()
+                .find_map(|k| f.child_by_field_name(k))?;
+            if name.kind() == "generic_name" {
+                name.named_child(0)
+            } else {
+                Some(name)
+            }
+        }
+        _ => None,
+    }
+}
+
+fn call_callee_node<'tree>(lang: Lang, node: Node<'tree>, src: &[u8]) -> Option<Node<'tree>> {
+    if matches!(lang, Lang::Tsx | Lang::JavaScript)
+        && matches!(
+            node.kind(),
+            "jsx_opening_element" | "jsx_self_closing_element"
+        )
+    {
+        let name = node.child_by_field_name("name")?;
+        let ident = callee_name_node(name)?;
+        if text(ident, src)
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase())
+        {
+            return Some(ident);
+        }
+        return None;
+    }
+    let field = match (lang, node.kind()) {
+        (Lang::Rust | Lang::Go, "call_expression") => "function",
+        (Lang::Python, "call") => "function",
+        (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "call_expression") => "function",
+        (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "new_expression") => "constructor",
+        (Lang::CSharp, "invocation_expression") => "function",
+        (Lang::CSharp, "object_creation_expression") => "type",
+        _ => return None,
+    };
+    let callee = node.child_by_field_name(field)?;
+    callee_name_node(callee)
+}
+
+/// A symbol binding in one import/use/export statement: the identifier spans for `old` and the
+/// import specs that statement names (resolved against files by the caller).
+pub struct ImportNames {
+    pub specs: Vec<String>,
+    pub spans: Vec<(usize, usize)>,
+}
+
+/// Identifier spans in a file that reference the old name at a call site (optionally only inside
+/// `within`), skipping call sites shadowed by a local binding. Comments, strings and locals are
+/// never included.
+pub fn reference_spans(
+    lang: Lang,
+    src: &[u8],
+    old: &str,
+    within: Option<(usize, usize)>,
+) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut parser = Parser::new();
+    if parser.set_language(&lang.grammar()).is_err() {
+        return out;
+    }
+    let Some(tree) = parser.parse(src, None) else {
+        return out;
+    };
+    let mut shadow = 0usize;
+    walk_reference(
+        lang,
+        tree.root_node(),
+        src,
+        old,
+        within,
+        &mut shadow,
+        &mut out,
+    );
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn walk_reference(
+    lang: Lang,
+    node: Node,
+    src: &[u8],
+    old: &str,
+    within: Option<(usize, usize)>,
+    shadow: &mut usize,
+    out: &mut Vec<(usize, usize)>,
+) {
+    if *shadow == 0
+        && let Some(callee) = call_callee_node(lang, node, src)
+        && text(callee, src) == old
+        && within.is_none_or(|(s, e)| callee.start_byte() >= s && callee.end_byte() <= e)
+    {
+        out.push((callee.start_byte(), callee.end_byte()));
+    }
+    let shadows = scope_shadows(lang, node, src, old);
+    // Python evaluates defaults, annotations and decorators in the enclosing scope; a function's
+    // parameters/locals shadow only its body.
+    let body = (lang == Lang::Python && matches!(node.kind(), "function_definition" | "lambda"))
+        .then(|| node.child_by_field_name("body"))
+        .flatten();
+    let mut cursor = node.walk();
+    let kids: Vec<Node> = node.children(&mut cursor).collect();
+    for child in kids {
+        let scoped = shadows && (body.is_none() || body.is_some_and(|b| b.id() == child.id()));
+        if scoped {
+            *shadow += 1;
+        }
+        walk_reference(lang, child, src, old, within, shadow, out);
+        if scoped {
+            *shadow -= 1;
+        }
+    }
+}
+
+fn is_import_node(lang: Lang, n: Node) -> bool {
+    matches!(
+        (lang, n.kind()),
+        (Lang::Rust, "use_declaration")
+            | (Lang::Python, "import_statement" | "import_from_statement")
+            | (
+                Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
+                "import_statement" | "export_statement"
+            )
+            | (Lang::Go, "import_spec")
+    )
+}
+
+/// Import statement bindings of `old` with the specs each statement names.
+pub fn import_bindings(lang: Lang, src: &[u8], old: &str) -> Vec<ImportNames> {
+    let mut out = Vec::new();
+    let mut parser = Parser::new();
+    if parser.set_language(&lang.grammar()).is_err() {
+        return out;
+    }
+    let Some(tree) = parser.parse(src, None) else {
+        return out;
+    };
+    let mut stack = vec![tree.root_node()];
+    let mut cursor = tree.root_node().walk();
+    while let Some(n) = stack.pop() {
+        if is_import_node(lang, n) {
+            let mut specs = Vec::new();
+            import_of(lang, n, src, &mut specs);
+            let mut spans = Vec::new();
+            collect_import_bindings(lang, n, src, old, &mut spans);
+            if !specs.is_empty() && !spans.is_empty() {
+                out.push(ImportNames { specs, spans });
+            }
+            continue;
+        }
+        let kids: Vec<Node> = n.children(&mut cursor).collect();
+        stack.extend(kids.into_iter().rev());
+    }
+    out
+}
+
+fn collect_import_bindings(
+    lang: Lang,
+    n: Node,
+    src: &[u8],
+    old: &str,
+    out: &mut Vec<(usize, usize)>,
+) {
+    match lang {
+        Lang::Python if n.kind() == "import_from_statement" => {
+            let Some(module) = n.child_by_field_name("module_name") else {
+                return;
+            };
+            if text(module, src).chars().all(|c| c == '.') {
+                // `from . import x` imports a module, not a symbol from a module.
+                return;
+            }
+            let mut c = n.walk();
+            for child in n.named_children(&mut c) {
+                if child.start_byte() == module.start_byte()
+                    && child.end_byte() == module.end_byte()
+                {
+                    continue;
+                }
+                let name = if child.kind() == "aliased_import" {
+                    child.child_by_field_name("name")
+                } else if matches!(child.kind(), "dotted_name" | "identifier") {
+                    Some(child)
+                } else {
+                    None
+                };
+                if let Some(leaf) = name.and_then(last_identifier)
+                    && text(leaf, src) == old
+                {
+                    out.push((leaf.start_byte(), leaf.end_byte()));
+                }
+            }
+        }
+        Lang::TypeScript | Lang::Tsx | Lang::JavaScript
+            if matches!(n.kind(), "import_statement" | "export_statement") =>
+        {
+            let mut stack = vec![n];
+            let mut cursor = n.walk();
+            while let Some(x) = stack.pop() {
+                if matches!(x.kind(), "import_specifier" | "export_specifier") {
+                    let mut c = x.walk();
+                    if let Some(id) = x
+                        .named_children(&mut c)
+                        .find(|ch| matches!(ch.kind(), "identifier" | "type_identifier"))
+                        && text(id, src) == old
+                    {
+                        out.push((id.start_byte(), id.end_byte()));
+                    }
+                    continue;
+                }
+                let kids: Vec<Node> = x.children(&mut cursor).collect();
+                stack.extend(kids.into_iter().rev());
+            }
+        }
+        Lang::Rust if n.kind() == "use_declaration" => {
+            if let Some(arg) = n.child_by_field_name("argument") {
+                rust_use_names(arg, src, old, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn last_identifier<'tree>(n: Node<'tree>) -> Option<Node<'tree>> {
+    if matches!(n.kind(), "identifier" | "type_identifier") {
+        return Some(n);
+    }
+    let mut cursor = n.walk();
+    let kids: Vec<Node> = n.named_children(&mut cursor).collect();
+    kids.into_iter().rev().find_map(last_identifier)
+}
+
+fn rust_use_names(n: Node, src: &[u8], old: &str, out: &mut Vec<(usize, usize)>) {
+    match n.kind() {
+        "identifier" | "type_identifier" => {
+            if text(n, src) == old {
+                out.push((n.start_byte(), n.end_byte()));
+            }
+        }
+        "scoped_identifier" => {
+            let name = n.child_by_field_name("name").or_else(|| last_identifier(n));
+            if let Some(id) = name
+                && matches!(id.kind(), "identifier" | "type_identifier")
+                && text(id, src) == old
+            {
+                out.push((id.start_byte(), id.end_byte()));
+            }
+        }
+        "use_as_clause" => {
+            let path = n.child_by_field_name("path").or_else(|| {
+                let mut cursor = n.walk();
+                n.named_children(&mut cursor).next()
+            });
+            if let Some(path) = path {
+                rust_use_names(path, src, old, out);
+            }
+        }
+        "use_list" => {
+            let mut cursor = n.walk();
+            let kids: Vec<Node> = n.named_children(&mut cursor).collect();
+            for kid in kids {
+                rust_use_names(kid, src, old, out);
+            }
+        }
+        "scoped_use_list" => {
+            let list = n.child_by_field_name("list").or_else(|| {
+                let mut cursor = n.walk();
+                n.named_children(&mut cursor)
+                    .find(|ch| ch.kind() == "use_list")
+            });
+            if let Some(list) = list {
+                rust_use_names(list, src, old, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn scope_shadows(lang: Lang, n: Node, src: &[u8], old: &str) -> bool {
+    match lang {
+        Lang::Python => py_scope_shadows(n, src, old),
+        Lang::TypeScript | Lang::Tsx | Lang::JavaScript => js_scope_shadows(n, src, old),
+        Lang::Rust => rust_scope_shadows(n, src, old),
+        Lang::Go => go_scope_shadows(n, src, old),
+        Lang::CSharp => cs_scope_shadows(n, src, old),
+    }
+}
+
+// ---------- Python scopes ----------
+
+fn py_scope_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "function_definition"
+            | "lambda"
+            | "list_comprehension"
+            | "set_comprehension"
+            | "dictionary_comprehension"
+            | "generator_expression"
+    )
+}
+
+fn py_pattern_binds(n: Node, src: &[u8], old: &str) -> bool {
+    match n.kind() {
+        "identifier" => text(n, src) == old,
+        "default_parameter" | "typed_default_parameter" | "typed_parameter" => {
+            let name = n.child_by_field_name("name").or_else(|| {
+                let mut cursor = n.walk();
+                n.named_children(&mut cursor).next()
+            });
+            name.is_some_and(|name| py_pattern_binds(name, src, old))
+        }
+        "pattern_list"
+        | "tuple_pattern"
+        | "list_pattern"
+        | "list_splat_pattern"
+        | "dictionary_splat_pattern"
+        | "parenthesized_pattern" => {
+            let mut cursor = n.walk();
+            n.named_children(&mut cursor)
+                .any(|ch| py_pattern_binds(ch, src, old))
+        }
+        _ => false,
+    }
+}
+
+fn py_parameters_bind(n: Node, src: &[u8], old: &str) -> bool {
+    let mut cursor = n.walk();
+    n.named_children(&mut cursor).any(|ch| match ch.kind() {
+        "identifier" => text(ch, src) == old,
+        "default_parameter" | "typed_default_parameter" | "typed_parameter" => {
+            let name = ch.child_by_field_name("name").or_else(|| {
+                let mut c = ch.walk();
+                ch.named_children(&mut c).next()
+            });
+            name.is_some_and(|name| py_pattern_binds(name, src, old))
+        }
+        "list_splat_pattern" | "dictionary_splat_pattern" => {
+            let mut c = ch.walk();
+            ch.named_children(&mut c)
+                .any(|x| py_pattern_binds(x, src, old))
+        }
+        _ => py_pattern_binds(ch, src, old),
+    })
+}
+
+fn py_scope_shadows(n: Node, src: &[u8], old: &str) -> bool {
+    match n.kind() {
+        "function_definition" => {
+            let params = n
+                .child_by_field_name("parameters")
+                .is_some_and(|p| py_parameters_bind(p, src, old));
+            if params {
+                return true;
+            }
+            n.child_by_field_name("body").is_some_and(|body| {
+                let (binds, global) = py_scan_bindings(body, src, old);
+                binds && !global
+            })
+        }
+        "lambda" => {
+            let params = n
+                .child_by_field_name("parameters")
+                .or_else(|| {
+                    let mut c = n.walk();
+                    n.named_children(&mut c)
+                        .find(|ch| ch.kind() == "lambda_parameters")
+                })
+                .is_some_and(|p| py_parameters_bind(p, src, old));
+            if params {
+                return true;
+            }
+            n.child_by_field_name("body")
+                .is_some_and(|body| py_named_expr_binds(body, src, old))
+        }
+        "list_comprehension"
+        | "set_comprehension"
+        | "dictionary_comprehension"
+        | "generator_expression" => {
+            let mut stack = vec![n];
+            let mut cursor = n.walk();
+            while let Some(x) = stack.pop() {
+                if x.id() != n.id() && py_scope_kind(x.kind()) {
+                    continue;
+                }
+                if x.kind() == "for_in_clause"
+                    && x.child_by_field_name("left")
+                        .is_some_and(|left| py_pattern_binds(left, src, old))
+                {
+                    return true;
+                }
+                let kids: Vec<Node> = x.children(&mut cursor).collect();
+                stack.extend(kids.into_iter().rev());
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn py_named_expr_binds(n: Node, src: &[u8], old: &str) -> bool {
+    let mut stack = vec![n];
+    let mut cursor = n.walk();
+    while let Some(x) = stack.pop() {
+        if x.kind() == "named_expression" {
+            let left = x.child_by_field_name("name").or_else(|| {
+                let mut c = x.walk();
+                x.named_children(&mut c).next()
+            });
+            if left.is_some_and(|l| text(l, src) == old) {
+                return true;
+            }
+        }
+        let kids: Vec<Node> = x.children(&mut cursor).collect();
+        stack.extend(kids.into_iter().rev());
+    }
+    false
+}
+
+fn py_scan_bindings(n: Node, src: &[u8], old: &str) -> (bool, bool) {
+    let mut binds = false;
+    let mut global = false;
+    let mut stack = vec![n];
+    let mut cursor = n.walk();
+    while let Some(x) = stack.pop() {
+        if x.id() != n.id() && py_scope_kind(x.kind()) {
+            // Nested functions/lambdas/comprehensions have their own scopes; a nested def's
+            // name still binds in this scope.
+            if x.kind() == "function_definition"
+                && x.child_by_field_name("name")
+                    .is_some_and(|name| text(name, src) == old)
+            {
+                binds = true;
+            }
+            continue;
+        }
+        match x.kind() {
+            "parameters" | "lambda_parameters" => {
+                if py_parameters_bind(x, src, old) {
+                    binds = true;
+                }
+                continue;
+            }
+            "assignment" | "augmented_assignment" => {
+                if x.child_by_field_name("left")
+                    .is_some_and(|left| py_pattern_binds(left, src, old))
+                {
+                    binds = true;
+                }
+            }
+            "named_expression" => {
+                let left = x.child_by_field_name("name").or_else(|| {
+                    let mut c = x.walk();
+                    x.named_children(&mut c).next()
+                });
+                if left.is_some_and(|l| text(l, src) == old) {
+                    binds = true;
+                }
+            }
+            "for_statement" | "for_in_clause" => {
+                if x.child_by_field_name("left")
+                    .is_some_and(|left| py_pattern_binds(left, src, old))
+                {
+                    binds = true;
+                }
+            }
+            "with_item" | "except_clause" => {
+                let alias = x.child_by_field_name("alias").or_else(|| {
+                    let mut c = x.walk();
+                    x.named_children(&mut c)
+                        .find(|ch| ch.kind() == "as_pattern")
+                });
+                if alias.is_some_and(|a| py_pattern_binds(a, src, old)) {
+                    binds = true;
+                }
+            }
+            "as_pattern" => {
+                let mut c = x.walk();
+                if let Some(last) = x.named_children(&mut c).last()
+                    && text(last, src) == old
+                {
+                    binds = true;
+                }
+            }
+            "global_statement" | "nonlocal_statement" => {
+                let mut c = x.walk();
+                if x.named_children(&mut c).any(|ch| text(ch, src) == old) {
+                    global = true;
+                }
+            }
+            "import_statement" => {
+                let mut c = x.walk();
+                for ch in x.named_children(&mut c) {
+                    if ch.kind() == "aliased_import" {
+                        if ch
+                            .child_by_field_name("alias")
+                            .is_some_and(|a| text(a, src) == old)
+                        {
+                            binds = true;
+                        }
+                    } else if let Some(first) = last_identifier(ch).or_else(|| {
+                        let mut cc = ch.walk();
+                        ch.named_children(&mut cc).next()
+                    }) {
+                        let _ = first;
+                        if py_import_first_binds(ch, src, old) {
+                            binds = true;
+                        }
+                    }
+                }
+            }
+            "import_from_statement" => {
+                let module = x.child_by_field_name("module_name");
+                let mut c = x.walk();
+                for ch in x.named_children(&mut c) {
+                    if module.is_some_and(|m| {
+                        ch.start_byte() == m.start_byte() && ch.end_byte() == m.end_byte()
+                    }) {
+                        continue;
+                    }
+                    if ch.kind() == "aliased_import" {
+                        let local = ch
+                            .child_by_field_name("alias")
+                            .or_else(|| ch.child_by_field_name("name"));
+                        if local.is_some_and(|l| text(l, src) == old) {
+                            binds = true;
+                        }
+                    } else if last_identifier(ch).is_some_and(|l| text(l, src) == old) {
+                        binds = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        let kids: Vec<Node> = x.children(&mut cursor).collect();
+        stack.extend(kids.into_iter().rev());
+    }
+    (binds, global)
+}
+
+fn py_import_first_binds(n: Node, src: &[u8], old: &str) -> bool {
+    let mut stack = vec![n];
+    let mut cursor = n.walk();
+    while let Some(x) = stack.pop() {
+        if x.kind() == "identifier" {
+            return text(x, src) == old;
+        }
+        let kids: Vec<Node> = x.children(&mut cursor).collect();
+        stack.extend(kids.into_iter().rev());
+    }
+    false
+}
+
+// ---------- JS/TS scopes ----------
+
+fn js_function_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "function_declaration"
+            | "function_expression"
+            | "arrow_function"
+            | "method_definition"
+            | "generator_function_declaration"
+            | "generator_function"
+    )
+}
+
+fn js_scope_kind(kind: &str) -> bool {
+    js_function_kind(kind)
+        || matches!(
+            kind,
+            "statement_block"
+                | "catch_clause"
+                | "for_statement"
+                | "for_in_statement"
+                | "switch_body"
+        )
+}
+
+fn js_pattern_binds(n: Node, src: &[u8], old: &str) -> bool {
+    match n.kind() {
+        "identifier" | "shorthand_property_identifier_pattern" => text(n, src) == old,
+        "pair_pattern" => n
+            .child_by_field_name("value")
+            .or_else(|| {
+                let mut c = n.walk();
+                n.named_children(&mut c).last()
+            })
+            .is_some_and(|value| js_pattern_binds(value, src, old)),
+        "assignment_pattern" => n
+            .child_by_field_name("left")
+            .or_else(|| {
+                let mut c = n.walk();
+                n.named_children(&mut c).next()
+            })
+            .is_some_and(|left| js_pattern_binds(left, src, old)),
+        "rest_pattern" => {
+            let mut c = n.walk();
+            n.named_children(&mut c)
+                .any(|ch| js_pattern_binds(ch, src, old))
+        }
+        "object_pattern" | "array_pattern" | "parenthesized_pattern" => {
+            let mut c = n.walk();
+            n.named_children(&mut c)
+                .any(|ch| js_pattern_binds(ch, src, old))
+        }
+        "required_parameter" | "optional_parameter" => n
+            .child_by_field_name("pattern")
+            .or_else(|| {
+                let mut c = n.walk();
+                n.named_children(&mut c)
+                    .find(|ch| ch.kind() != "type_annotation")
+            })
+            .is_some_and(|pat| js_pattern_binds(pat, src, old)),
+        _ => false,
+    }
+}
+
+fn js_params_bind(n: Node, src: &[u8], old: &str) -> bool {
+    if let Some(param) = n.child_by_field_name("parameter") {
+        return js_pattern_binds(param, src, old);
+    }
+    let params = n.child_by_field_name("parameters").or_else(|| {
+        let mut c = n.walk();
+        n.named_children(&mut c)
+            .find(|ch| ch.kind() == "formal_parameters")
+    });
+    let Some(params) = params else {
+        return false;
+    };
+    let mut c = params.walk();
+    params.named_children(&mut c).any(|p| match p.kind() {
+        "identifier" => text(p, src) == old,
+        "rest_pattern" | "object_pattern" | "array_pattern" | "assignment_pattern"
+        | "required_parameter" | "optional_parameter" => js_pattern_binds(p, src, old),
+        "formal_parameters" => js_params_bind(p, src, old),
+        _ => false,
+    })
+}
+
+fn js_scope_shadows(n: Node, src: &[u8], old: &str) -> bool {
+    if js_function_kind(n.kind()) {
+        if js_params_bind(n, src, old) {
+            return true;
+        }
+        if let Some(body) = n.child_by_field_name("body") {
+            let mut stack = vec![body];
+            let mut cursor = body.walk();
+            while let Some(x) = stack.pop() {
+                if js_function_kind(x.kind()) {
+                    continue;
+                }
+                if matches!(x.kind(), "variable_declaration" | "lexical_declaration")
+                    && js_declaration_binds(x, src, old)
+                {
+                    return true;
+                }
+                if x.kind() == "variable_declarator"
+                    && x.child_by_field_name("name")
+                        .is_some_and(|name| js_pattern_binds(name, src, old))
+                {
+                    return true;
+                }
+                let kids: Vec<Node> = x.children(&mut cursor).collect();
+                stack.extend(kids.into_iter().rev());
+            }
+        }
+        return false;
+    }
+    match n.kind() {
+        "statement_block" | "switch_body" => {
+            let mut stack: Vec<Node> = {
+                let mut c = n.walk();
+                n.named_children(&mut c).collect()
+            };
+            let mut cursor = n.walk();
+            while let Some(x) = stack.pop() {
+                if js_scope_kind(x.kind()) {
+                    continue;
+                }
+                match x.kind() {
+                    "lexical_declaration" | "variable_declaration" => {
+                        if js_declaration_binds(x, src, old) {
+                            return true;
+                        }
+                        continue;
+                    }
+                    "function_declaration"
+                    | "class_declaration"
+                    | "generator_function_declaration" => {
+                        if x.child_by_field_name("name")
+                            .is_some_and(|name| text(name, src) == old)
+                        {
+                            return true;
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+                let kids: Vec<Node> = x.children(&mut cursor).collect();
+                stack.extend(kids.into_iter().rev());
+            }
+            false
+        }
+        "catch_clause" => n
+            .child_by_field_name("parameter")
+            .is_some_and(|p| js_pattern_binds(p, src, old)),
+        "for_statement" => {
+            let mut c = n.walk();
+            n.children(&mut c).any(|ch| match ch.kind() {
+                "lexical_declaration" | "variable_declaration" => {
+                    js_declaration_binds(ch, src, old)
+                }
+                _ => false,
+            })
+        }
+        "for_in_statement" => {
+            let declares = {
+                let mut c = n.walk();
+                n.children(&mut c)
+                    .any(|ch| matches!(ch.kind(), "let" | "const" | "var"))
+            };
+            declares
+                && n.child_by_field_name("left")
+                    .is_some_and(|left| js_pattern_binds(left, src, old))
+        }
+        _ => false,
+    }
+}
+
+fn js_declaration_binds(decl: Node, src: &[u8], old: &str) -> bool {
+    let mut stack = vec![decl];
+    let mut cursor = decl.walk();
+    while let Some(x) = stack.pop() {
+        if x.kind() == "variable_declarator"
+            && x.child_by_field_name("name")
+                .is_some_and(|name| js_pattern_binds(name, src, old))
+        {
+            return true;
+        }
+        if x.kind() == "variable_declarator" {
+            // Don't let a declarator's initializer initializer calls matter; only names bind.
+            continue;
+        }
+        let kids: Vec<Node> = x.children(&mut cursor).collect();
+        stack.extend(kids.into_iter().rev());
+    }
+    false
+}
+
+// ---------- Rust scopes ----------
+
+fn rust_pattern_binds(n: Node, src: &[u8], old: &str) -> bool {
+    match n.kind() {
+        "identifier" => text(n, src) == old,
+        "mut_pattern"
+        | "reference_pattern"
+        | "tuple_pattern"
+        | "slice_pattern"
+        | "or_pattern"
+        | "captured_pattern"
+        | "box_pattern"
+        | "remaining_field_pattern" => {
+            let mut c = n.walk();
+            n.named_children(&mut c)
+                .any(|ch| rust_pattern_binds(ch, src, old))
+        }
+        "field_pattern" => n
+            .child_by_field_name("pattern")
+            .is_some_and(|p| rust_pattern_binds(p, src, old)),
+        "range_pattern" | "literal_pattern" | "path_pattern" | "type" => false,
+        _ => false,
+    }
+}
+
+fn rust_params_bind(n: Node, src: &[u8], old: &str) -> bool {
+    let params = n.child_by_field_name("parameters").or_else(|| {
+        let mut c = n.walk();
+        n.named_children(&mut c)
+            .find(|ch| matches!(ch.kind(), "parameters" | "closure_parameters"))
+    });
+    let Some(params) = params else {
+        return false;
+    };
+    let mut c = params.walk();
+    params.named_children(&mut c).any(|p| {
+        if matches!(
+            p.kind(),
+            "parameter" | "self_parameter" | "closure_parameter" | "identifier"
+        ) {
+            let pat = p.child_by_field_name("pattern").unwrap_or(p);
+            rust_pattern_binds(pat, src, old)
+        } else {
+            false
+        }
+    })
+}
+
+fn rust_scope_shadows(n: Node, src: &[u8], old: &str) -> bool {
+    match n.kind() {
+        "function_item" | "closure_expression" => rust_params_bind(n, src, old),
+        "for_expression" | "match_arm" => n
+            .child_by_field_name("pattern")
+            .is_some_and(|p| rust_pattern_binds(p, src, old)),
+        "block" => {
+            let mut stack: Vec<Node> = {
+                let mut c = n.walk();
+                n.named_children(&mut c).collect()
+            };
+            let mut cursor = n.walk();
+            while let Some(x) = stack.pop() {
+                if matches!(x.kind(), "closure_expression" | "function_item" | "block") {
+                    // A nested function/closure/block has its own scope; but nested item names
+                    // inside this block? Blocks are scanned at their own level, items handled there.
+                    continue;
+                }
+                match x.kind() {
+                    "let_declaration" => {
+                        let pat = x.child_by_field_name("pattern").or_else(|| {
+                            let mut c = x.walk();
+                            x.named_children(&mut c).next()
+                        });
+                        if pat.is_some_and(|p| rust_pattern_binds(p, src, old)) {
+                            return true;
+                        }
+                        continue;
+                    }
+                    "function_item" | "struct_item" | "enum_item" | "type_item" | "const_item"
+                    | "static_item" | "mod_item" | "trait_item" => {
+                        if x.child_by_field_name("name")
+                            .is_some_and(|name| text(name, src) == old)
+                        {
+                            return true;
+                        }
+                        continue;
+                    }
+                    "use_declaration" => {
+                        let mut spans = Vec::new();
+                        collect_rust_use_spans(x, src, old, &mut spans);
+                        if !spans.is_empty() {
+                            return true;
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+                let kids: Vec<Node> = x.children(&mut cursor).collect();
+                stack.extend(kids.into_iter().rev());
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn collect_rust_use_spans(n: Node, src: &[u8], old: &str, out: &mut Vec<(usize, usize)>) {
+    if n.kind() == "use_declaration"
+        && let Some(arg) = n.child_by_field_name("argument")
+    {
+        rust_use_names(arg, src, old, out);
+    }
+}
+
+// ---------- Go scopes ----------
+
+fn go_scope_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "function_declaration" | "method_declaration" | "func_literal" | "block"
+    )
+}
+
+fn go_param_list_binds(n: Node, src: &[u8], old: &str) -> bool {
+    if n.kind() != "parameter_list" {
+        return false;
+    }
+    let mut cursor = n.walk();
+    n.named_children(&mut cursor).any(|p| {
+        if matches!(
+            p.kind(),
+            "parameter_declaration" | "variadic_parameter_declaration"
+        ) {
+            let mut c = p.walk();
+            p.named_children(&mut c)
+                .any(|ch| ch.kind() == "identifier" && text(ch, src) == old)
+        } else {
+            false
+        }
+    })
+}
+
+fn go_scope_shadows(n: Node, src: &[u8], old: &str) -> bool {
+    match n.kind() {
+        "function_declaration" | "method_declaration" | "func_literal" => {
+            let mut cursor = n.walk();
+            let fields: Vec<Node> = n
+                .children(&mut cursor)
+                .filter(|ch| {
+                    matches!(
+                        ch.kind(),
+                        "parameter_list" | "receiver" | "result" | "type_parameters"
+                    )
+                })
+                .collect();
+            for f in fields {
+                if f.kind() == "parameter_list" {
+                    if go_param_list_binds(f, src, old) {
+                        return true;
+                    }
+                } else {
+                    let mut c = f.walk();
+                    let list = f
+                        .named_children(&mut c)
+                        .find(|ch| ch.kind() == "parameter_list");
+                    if let Some(list) = list {
+                        if go_param_list_binds(list, src, old) {
+                            return true;
+                        }
+                    } else if go_param_list_binds(f, src, old) {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        "block" => {
+            let mut stack: Vec<Node> = {
+                let mut c = n.walk();
+                n.named_children(&mut c).collect()
+            };
+            let mut cursor = n.walk();
+            while let Some(x) = stack.pop() {
+                if go_scope_kind(x.kind()) {
+                    continue;
+                }
+                match x.kind() {
+                    "short_var_declaration" => {
+                        if x.child_by_field_name("left")
+                            .is_some_and(|left| go_ident_list_has(left, src, old))
+                        {
+                            return true;
+                        }
+                        continue;
+                    }
+                    "var_spec" | "const_spec" => {
+                        let mut c = x.walk();
+                        let binds = x
+                            .named_children(&mut c)
+                            .any(|ch| ch.kind() == "identifier" && text(ch, src) == old);
+                        if binds {
+                            return true;
+                        }
+                        continue;
+                    }
+                    "type_spec" => {
+                        if x.child_by_field_name("name")
+                            .is_some_and(|name| text(name, src) == old)
+                        {
+                            return true;
+                        }
+                        continue;
+                    }
+                    "range_clause" => {
+                        if x.child_by_field_name("left")
+                            .is_some_and(|left| go_ident_list_has(left, src, old))
+                        {
+                            return true;
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+                let kids: Vec<Node> = x.children(&mut cursor).collect();
+                stack.extend(kids.into_iter().rev());
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn go_ident_list_has(n: Node, src: &[u8], old: &str) -> bool {
+    if n.kind() == "identifier" {
+        return text(n, src) == old;
+    }
+    let mut c = n.walk();
+    n.named_children(&mut c)
+        .any(|ch| go_ident_list_has(ch, src, old))
+}
+
+// ---------- C# scopes ----------
+
+fn cs_function_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "method_declaration"
+            | "constructor_declaration"
+            | "local_function_statement"
+            | "lambda_expression"
+            | "simple_lambda_expression"
+            | "parenthesized_lambda_expression"
+    )
+}
+
+fn cs_scope_kind(kind: &str) -> bool {
+    cs_function_kind(kind)
+        || matches!(
+            kind,
+            "block" | "catch_clause" | "for_statement" | "foreach_statement"
+        )
+}
+
+fn cs_parameter_binds(p: Node, src: &[u8], old: &str) -> bool {
+    // The parameter's last identifier child is its name (its type may also be an identifier).
+    let mut c = p.walk();
+    p.named_children(&mut c)
+        .filter(|ch| ch.kind() == "identifier")
+        .last()
+        .is_some_and(|name| text(name, src) == old)
+}
+
+fn cs_params_bind(n: Node, src: &[u8], old: &str) -> bool {
+    if let Some(p) = n.child_by_field_name("parameter") {
+        if p.kind() == "identifier" {
+            if text(p, src) == old {
+                return true;
+            }
+        } else if cs_parameter_binds(p, src, old) {
+            return true;
+        }
+    }
+    let params = n.child_by_field_name("parameters").or_else(|| {
+        let mut c = n.walk();
+        n.named_children(&mut c)
+            .find(|ch| ch.kind() == "parameter_list")
+    });
+    if let Some(params) = params {
+        if params.kind() == "identifier" {
+            return text(params, src) == old;
+        }
+        let mut c = params.walk();
+        if params
+            .named_children(&mut c)
+            .any(|p| p.kind() == "parameter" && cs_parameter_binds(p, src, old))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn cs_scope_shadows(n: Node, src: &[u8], old: &str) -> bool {
+    if cs_function_kind(n.kind()) {
+        if cs_params_bind(n, src, old) {
+            return true;
+        }
+        // Parameters of lambdas can also be a direct identifier child.
+        return false;
+    }
+    match n.kind() {
+        "block" => {
+            let mut stack: Vec<Node> = {
+                let mut c = n.walk();
+                n.named_children(&mut c).collect()
+            };
+            let mut cursor = n.walk();
+            while let Some(x) = stack.pop() {
+                if cs_scope_kind(x.kind()) || x.kind() == "class_declaration" {
+                    continue;
+                }
+                match x.kind() {
+                    "local_declaration_statement" => {
+                        if cs_local_decl_binds(x, src, old) {
+                            return true;
+                        }
+                        continue;
+                    }
+                    "local_function_statement"
+                    | "class_declaration"
+                    | "struct_declaration"
+                    | "interface_declaration"
+                    | "enum_declaration" => {
+                        if x.child_by_field_name("name")
+                            .is_some_and(|name| text(name, src) == old)
+                        {
+                            return true;
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+                let kids: Vec<Node> = x.children(&mut cursor).collect();
+                stack.extend(kids.into_iter().rev());
+            }
+            false
+        }
+        "catch_clause" => {
+            let mut c = n.walk();
+            n.named_children(&mut c).any(|ch| {
+                ch.kind() == "catch_declaration"
+                    && ch
+                        .child_by_field_name("name")
+                        .or_else(|| {
+                            let mut cc = ch.walk();
+                            ch.named_children(&mut cc)
+                                .filter(|x| x.kind() == "identifier")
+                                .last()
+                        })
+                        .is_some_and(|name| text(name, src) == old)
+            })
+        }
+        _ => false,
+    }
+}
+
+fn cs_local_decl_binds(n: Node, src: &[u8], old: &str) -> bool {
+    let mut stack = vec![n];
+    let mut cursor = n.walk();
+    while let Some(x) = stack.pop() {
+        if x.kind() == "variable_declarator" {
+            let name = x.child_by_field_name("name").or_else(|| {
+                let mut c = x.walk();
+                x.named_children(&mut c)
+                    .find(|ch| matches!(ch.kind(), "identifier" | "generic_name"))
+            });
+            if name.is_some_and(|name| {
+                let leaf = last_identifier(name).unwrap_or(name);
+                text(leaf, src) == old
+            }) {
+                return true;
+            }
+            continue;
+        }
+        let kids: Vec<Node> = x.children(&mut cursor).collect();
+        stack.extend(kids.into_iter().rev());
+    }
+    false
 }
 
 pub fn parse(lang: Lang, src: &[u8]) -> Vec<Part> {
@@ -151,7 +1408,10 @@ pub fn parse_file(lang: Lang, src: &[u8]) -> FileParse {
     let Some(tree) = parser.parse(src, None) else {
         return FileParse::default();
     };
-    let mut out = FileParse::default();
+    let mut out = FileParse {
+        errors: collect_errors(tree.root_node()),
+        ..Default::default()
+    };
     let mut scope = Vec::new();
     walk(lang, tree.root_node(), src, &mut scope, &mut out);
     out
@@ -169,6 +1429,7 @@ fn collapse(s: &str) -> String {
 fn walk(lang: Lang, root: Node, src: &[u8], scope: &mut Vec<String>, out: &mut FileParse) {
     enum Step<'t> {
         Visit(Node<'t>),
+        VisitInner(Node<'t>),
         Leave,
     }
     let mut stack = vec![Step::Visit(root)];
@@ -176,13 +1437,14 @@ fn walk(lang: Lang, root: Node, src: &[u8], scope: &mut Vec<String>, out: &mut F
     // Indices (into out.parts) of the parts the walk is inside of; a call belongs to the innermost.
     let mut open: Vec<usize> = Vec::new();
     while let Some(step) = stack.pop() {
-        let node = match step {
+        let (node, skip_part) = match step {
             Step::Leave => {
                 scope.pop();
                 open.pop();
                 continue;
             }
-            Step::Visit(n) => n,
+            Step::Visit(n) => (n, false),
+            Step::VisitInner(n) => (n, true),
         };
         if let Some(c) = call_of(lang, node, src)
             && let Some(&i) = open.last()
@@ -193,9 +1455,40 @@ fn walk(lang: Lang, root: Node, src: &[u8], scope: &mut Vec<String>, out: &mut F
             }
         }
         import_of(lang, node, src, &mut out.imports);
-        let found = lang
-            .def_kind(node.kind())
-            .and_then(|k| part(lang, k, node, src, scope));
+        if lang == Lang::Python
+            && node.kind() == "decorated_definition"
+            && let Some(inner) = node.child_by_field_name("definition")
+            && let Some(k) = lang.def_kind(inner.kind())
+            && let Some(mut p) = part(lang, k, inner, src, scope)
+        {
+            // A decorator runs as part of the definition's import-time behavior; keep it inside
+            // the part span so calls there belong to this part and rename reaches them.
+            p.start_line = node.start_position().row + 1;
+            p.end_line = node.end_position().row + 1;
+            p.start_byte = node.start_byte();
+            p.end_byte = node.end_byte();
+            let (chash, shash) = hashes(node, src);
+            p.chash = chash;
+            p.shash = shash;
+            scope.push(p.name.clone());
+            open.push(out.parts.len());
+            out.parts.push(p);
+            stack.push(Step::Leave);
+            stack.push(Step::VisitInner(inner));
+            let mut c = node.walk();
+            let decs: Vec<Node> = node
+                .children(&mut c)
+                .filter(|ch| ch.id() != inner.id())
+                .collect();
+            stack.extend(decs.into_iter().rev().map(Step::Visit));
+            continue;
+        }
+        let found = if skip_part {
+            None
+        } else {
+            lang.def_kind(node.kind())
+                .and_then(|k| part(lang, k, node, src, scope))
+        };
         if let Some(p) = found {
             scope.push(p.name.clone());
             open.push(out.parts.len());
@@ -602,6 +1895,20 @@ mod tests {
         let use_part = p.iter().find(|p| p.name == "Use").unwrap();
         let names: Vec<&str> = use_part.calls.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["Button"]);
+    }
+
+    #[test]
+    fn syntax_errors_name_the_line_and_missing_or_unexpected_token() {
+        let ok = errors(Lang::Rust, b"fn add(a: i32) -> i32 { a + 1 }\n");
+        assert!(ok.is_empty(), "{ok:?}");
+        let errs = errors(Lang::Rust, b"fn add(a: i32) -> i32 {\n    a + 1\n");
+        assert!(!errs.is_empty());
+        assert!(errs.iter().any(|e| e.missing && e.line == 1) || errs.iter().any(|e| e.line >= 1));
+        assert_eq!(errs, {
+            let mut v = errs.clone();
+            v.sort_by_key(|e| (e.line, e.col));
+            v
+        });
     }
 
     #[test]

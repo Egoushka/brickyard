@@ -1,7 +1,12 @@
+pub mod campaign;
+pub mod change;
+pub mod codex;
+pub mod coord;
 pub mod design;
 pub mod doctor;
 pub mod graph;
 pub mod mcp;
 pub mod parse;
+pub mod proof;
 pub mod query;
 pub mod store;

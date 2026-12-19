@@ -278,13 +278,11 @@ pub fn show(store: &Store, at: &str) -> Result<String> {
                 ));
             };
             let body = String::from_utf8_lossy(span);
-            Ok(format!(
-                "{}:{}-{}\n{}\n",
-                h.place(),
-                h.start_line,
-                h.end_line,
-                body
-            ))
+            let mut out = format!("{}:{}-{}\n{}\n", h.place(), h.start_line, h.end_line, body);
+            if let Ok(findings) = crate::codex::open_for_path(store, &h.repo, &h.path) {
+                crate::codex::append_findings(&mut out, &findings, "codex open findings");
+            }
+            Ok(out)
         }
         many => Ok(format!(
             "{} parts named {at}; show one by path:line\n{}",

@@ -1046,7 +1046,7 @@ pub fn refresh(
             collect_token_uses(&f.rel, &text),
         ));
     }
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     for (key, f, h, kind, parts, uses) in &parsed {
         let parts = &parts[..];
         if parts.is_empty() && known.contains_key(key) {
@@ -2200,31 +2200,32 @@ fn resolve_target(store: &Store, into: &str) -> Result<Target> {
         anyhow::anyhow!("unknown product `{into}` (no indexed root or directory by that name)")
     })?;
     if !canon.is_dir() {
-        bail!("take --into needs a product directory: {}", canon.display());
+        bail!("take --into needs a directory: {}", canon.display());
     }
-    let repo = store
-        .roots
-        .iter()
-        .find(|r| r.path.canonicalize().map(|p| p == canon).unwrap_or(false))
-        .map(|r| r.name.clone())
-        .or_else(|| {
-            // A per-root store has one empty root name.
-            if let [only] = &store.roots[..]
-                && only.name.is_empty()
-                && only
-                    .path
-                    .canonicalize()
-                    .map(|p| p == canon)
-                    .unwrap_or(false)
-            {
-                Some(String::new())
-            } else {
-                None
-            }
-        })
-        .or_else(|| canon.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| into.to_string());
-    Ok(Target { repo, path: canon })
+    for root in &store.roots {
+        let Ok(rcanon) = root.path.canonicalize() else {
+            continue;
+        };
+        if !canon.starts_with(&rcanon) {
+            continue;
+        }
+        if canon != rcanon {
+            let rel = canon
+                .strip_prefix(&rcanon)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            crate::change::check_root(root, &rel)?;
+            crate::change::ensure_inside(&rcanon, &canon)?;
+        }
+        return Ok(Target {
+            repo: root.name.clone(),
+            path: canon,
+        });
+    }
+    bail!(
+        "take --into needs a directory inside an indexed product root: {}",
+        canon.display()
+    )
 }
 
 fn target_lang(store: &Store, target: &Target) -> Result<String> {
@@ -2299,7 +2300,10 @@ fn root_for<'a>(store: &'a Store, repo: &str) -> &'a Path {
 }
 
 fn component_snippet(store: &Store, part: &TakePart) -> Result<String> {
-    let text = std::fs::read_to_string(root_for(store, &part.repo).join(&part.path))?;
+    let root = root_for(store, &part.repo);
+    let abs = root.join(&part.path);
+    crate::change::ensure_inside(root, &abs)?;
+    let text = std::fs::read_to_string(&abs)?;
     let lines: Vec<&str> = text.lines().collect();
     let bounds: Option<(i64, i64)> = store
         .conn
@@ -2449,8 +2453,14 @@ fn tests_for(store: &Store, part: &TakePart) -> Result<Vec<TestMatch>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn ensure_design_token(target_root: &Path, name: &str, value: &str) -> Result<Option<String>> {
+fn ensure_design_token(
+    root: &Path,
+    target_root: &Path,
+    name: &str,
+    value: &str,
+) -> Result<Option<String>> {
     let path = target_root.join("DESIGN.md");
+    crate::change::ensure_inside(root, &path)?;
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     if text.contains(name) {
         return Ok(None);
@@ -2504,6 +2514,7 @@ fn ensure_design_token(target_root: &Path, name: &str, value: &str) -> Result<Op
 }
 
 fn ensure_css_token(
+    root: &Path,
     target_root: &Path,
     existing_rel: Option<&str>,
     name: &str,
@@ -2511,6 +2522,7 @@ fn ensure_css_token(
 ) -> Result<Option<String>> {
     let rel = existing_rel.unwrap_or("styles/tokens.css").to_string();
     let path = target_root.join(&rel);
+    crate::change::ensure_inside(root, &path)?;
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     if text.contains(name) {
         return Ok(None);
@@ -2537,11 +2549,18 @@ fn place_tokens(store: &Store, target: &Target, tokens: &[TokenDef]) -> Result<V
         )
         .optional()?;
     let mut placed = Vec::new();
+    let root = root_for(store, &target.repo);
     for t in tokens {
         let wrote = if t.name.starts_with("--") {
-            ensure_css_token(&target.path, existing_css.as_deref(), &t.name, &t.value)?
+            ensure_css_token(
+                root,
+                &target.path,
+                existing_css.as_deref(),
+                &t.name,
+                &t.value,
+            )?
         } else {
-            ensure_design_token(&target.path, &t.name, &t.value)?
+            ensure_design_token(root, &target.path, &t.name, &t.value)?
         };
         if let Some(rel) = wrote {
             placed.push(format!(
@@ -2721,6 +2740,8 @@ pub fn take(store: &Store, at: &str, into: &str, brief: bool) -> Result<String> 
             .unwrap_or("tsx");
         let rel = format!("src/components/{safe}.{ext}");
         let dest = target.path.join(&rel);
+        let root = root_for(store, &target.repo);
+        crate::change::ensure_inside(root, &dest)?;
         let content = format!(
             "// taken_from {} @ {}\n{}\n",
             place(&part.repo, &part.path),
@@ -2758,14 +2779,17 @@ pub fn take(store: &Store, at: &str, into: &str, brief: bool) -> Result<String> 
                     |r| r.get(0),
                 )
                 .optional()?;
+            let root = root_for(store, &target.repo);
             ensure_css_token(
+                root,
                 &target.path,
                 existing_css.as_deref(),
                 &part.name,
                 &part.value,
             )?
         } else {
-            ensure_design_token(&target.path, &part.name, &part.value)?
+            let root = root_for(store, &target.repo);
+            ensure_design_token(root, &target.path, &part.name, &part.value)?
         };
         let Some(rel) = wrote else {
             return Ok(format!(

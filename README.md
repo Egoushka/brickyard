@@ -47,8 +47,10 @@ brickyard dups
 
 ### Use it from your coding agent
 
-`brickyard mcp` is an MCP server on stdio with five tools: `find`, `show`, `dups`, `map` and `refresh`. This part needs an MCP
-client (Claude Code, Cursor and others). Point it at the repository you want answers about:
+`brickyard mcp` is an MCP server on stdio with 35 tools: code and design queries, checked change requests (`edit`,
+`add`, `replace`, `rename`, `delete`, `move`), executable codex rules/audit/context/waivers, shared claims and ledger,
+proof-backed campaigns and board notifications. Every tool has truthful MCP annotations and rejects unknown input fields.
+This part needs an MCP client (Claude Code, Cursor and others). Point it at the repository you want answers about:
 
 ```text
 {"command": "brickyard", "args": ["mcp", "--root", "/path/to/repo"]}
