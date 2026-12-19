@@ -82,7 +82,9 @@ fn a3_initialize_list_and_call_find() {
         "name":"design_stats","arguments":{}}}),
     );
     let design = recv(4);
-    let dtext = design["result"]["content"][0]["text"].as_str().unwrap_or("");
+    let dtext = design["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("");
     assert!(dtext.contains("design parts:"), "{design}");
 
     drop(stdin);

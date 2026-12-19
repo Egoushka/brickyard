@@ -269,12 +269,20 @@ fn part(lang: Lang, kind: &'static str, node: Node, src: &[u8], scope: &[String]
 /// The callee of a call node: `f(x)`, `x.f(y)`, `new F()`, and a JSX component usage `<F />`.
 fn call_of(lang: Lang, node: Node, src: &[u8]) -> Option<Call> {
     if matches!(lang, Lang::Tsx | Lang::JavaScript)
-        && matches!(node.kind(), "jsx_opening_element" | "jsx_self_closing_element")
+        && matches!(
+            node.kind(),
+            "jsx_opening_element" | "jsx_self_closing_element"
+        )
     {
         let name = node.child_by_field_name("name")?;
         let call = callee(name, src)?;
         // `<div />` is an intrinsic element, not a component part; only uppercase names are uses.
-        if call.name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+        if call
+            .name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase())
+        {
             return Some(call);
         }
         return None;

@@ -183,7 +183,9 @@ impl Server {
         description = "Find existing design tokens, components and rules by words before making a new one. Ranked by text match then facts (used_by, approved_by)."
     )]
     async fn design_find(&self, Parameters(a): Parameters<DesignFindArgs>) -> String {
-        self.with(|s| Ok(crate::design::find(s, &a.query, a.kind.as_deref(), a.repo.as_deref(), a.limit)?.1))
+        self.with(|s| {
+            Ok(crate::design::find(s, &a.query, a.kind.as_deref(), a.repo.as_deref(), a.limit)?.1)
+        })
     }
 
     #[tool(description = "Show one design part by name with its facts and copy count.")]
@@ -191,7 +193,9 @@ impl Server {
         self.with(|s| crate::design::show(s, &a.at))
     }
 
-    #[tool(description = "Map design levels (tokens, components, patterns) for one product or path.")]
+    #[tool(
+        description = "Map design levels (tokens, components, patterns) for one product or path."
+    )]
     async fn design_map(&self, Parameters(a): Parameters<DesignMapArgs>) -> String {
         self.with(|s| crate::design::map(s, a.target.as_deref()))
     }

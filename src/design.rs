@@ -86,7 +86,10 @@ pub fn is_unsupported_design_file(rel: &str) -> bool {
     let leaf = rel.rsplit('/').next().unwrap_or(rel);
     let ext = leaf.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
     matches!(ext, "scss" | "sass" | "less")
-        || matches!(leaf, "theme.json" | "tokens.json" | "tailwind.config.js" | "tailwind.config.ts")
+        || matches!(
+            leaf,
+            "theme.json" | "tokens.json" | "tailwind.config.js" | "tailwind.config.ts"
+        )
 }
 
 fn hash(s: &str) -> String {
@@ -432,9 +435,25 @@ fn emit_scalar(out: &mut Vec<Part>, line: usize, top: &str, path: &str, value: S
         "colors" | "rounded" | "spacing" | "typography" => {
             if top == "typography" {
                 // `typography.label.size: 12px` style nested scalars are still tokens.
-                push_part(out, line, 1, "token", path.to_string(), value, String::new());
+                push_part(
+                    out,
+                    line,
+                    1,
+                    "token",
+                    path.to_string(),
+                    value,
+                    String::new(),
+                );
             } else {
-                push_part(out, line, 1, "token", path.to_string(), value, String::new());
+                push_part(
+                    out,
+                    line,
+                    1,
+                    "token",
+                    path.to_string(),
+                    value,
+                    String::new(),
+                );
             }
         }
         "components" => push_part(
@@ -767,7 +786,12 @@ fn ui_gate_dirs(roots: &[(String, PathBuf)]) -> Vec<PathBuf> {
 }
 
 fn evidence_repo(roots: &[(String, PathBuf)], named: &str, project: &str, file: &str) -> String {
-    let matches_name = |v: &str| roots.iter().find(|(name, _)| name == v).map(|(n, _)| n.clone());
+    let matches_name = |v: &str| {
+        roots
+            .iter()
+            .find(|(name, _)| name == v)
+            .map(|(n, _)| n.clone())
+    };
     if let Some(repo) = matches_name(named) {
         return repo;
     }
@@ -839,7 +863,9 @@ fn ingest_evidence(tx: &Transaction, roots: &[(String, PathBuf)]) -> Result<()> 
                     .get("judge")
                     .and_then(|m| m.get("pass"))
                     .and_then(|v| v.as_bool());
-                let key = hash(&format!("record|{dir_text}|{idx}|{id}|{at_text}|{feature}|{repo}|{file}"));
+                let key = hash(&format!(
+                    "record|{dir_text}|{idx}|{id}|{at_text}|{feature}|{repo}|{file}"
+                ));
                 tx.execute(
                     "INSERT OR REPLACE INTO design_evidence(key,id,kind,dir,repo,project,feature,pass,at,at_text,file,words,label,app,model,mechanical_pass,judge_pass)
                      VALUES(?1,?2,'record',?3,?4,?5,?6,?7,?8,?9,?10,'','','',?11,?12,?13)",
@@ -889,7 +915,9 @@ fn ingest_evidence(tx: &Transaction, roots: &[(String, PathBuf)]) -> Result<()> 
                     .get("pass")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(matches!(label, "liked" | "ref"));
-                let key = hash(&format!("verdict|{dir_text}|{idx}|{id}|{at_text}|{label}|{project}|{words}"));
+                let key = hash(&format!(
+                    "verdict|{dir_text}|{idx}|{id}|{at_text}|{label}|{project}|{words}"
+                ));
                 tx.execute(
                     "INSERT OR REPLACE INTO design_evidence(key,id,kind,dir,repo,project,feature,pass,at,at_text,file,words,label,app,model,mechanical_pass,judge_pass)
                      VALUES(?1,?2,'verdict',?3,?4,?5,'',?6,?7,?8,?9,?10,?11,?12,'',NULL,NULL)",
@@ -941,7 +969,8 @@ fn compute_facts(tx: &Transaction, roots: &[(String, PathBuf)]) -> Result<()> {
     }
     ingest_evidence(tx, roots)?;
     let approvals: Vec<(String, i64)> = {
-        let mut st = tx.prepare("SELECT repo, count(*) FROM design_evidence WHERE pass=1 GROUP BY repo")?;
+        let mut st =
+            tx.prepare("SELECT repo, count(*) FROM design_evidence WHERE pass=1 GROUP BY repo")?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
@@ -973,8 +1002,14 @@ pub fn refresh(
     };
     let mut seen: HashSet<Key> = HashSet::new();
     // (key, file, content hash, kind, parsed parts, token uses)
-    let mut parsed: Vec<(Key, &DesignFile, String, &'static str, Vec<Part>, Vec<(String, i64)>)> =
-        Vec::new();
+    let mut parsed: Vec<(
+        Key,
+        &DesignFile,
+        String,
+        &'static str,
+        Vec<Part>,
+        Vec<(String, i64)>,
+    )> = Vec::new();
     for f in files {
         let key = (f.repo.clone(), f.rel.clone());
         seen.insert(key.clone());
@@ -989,7 +1024,11 @@ pub fn refresh(
         };
         let h = blake3::hash(&bytes).to_hex()[..32].to_string();
         let leaf = f.rel.rsplit('/').next().unwrap_or(&f.rel);
-        let kind = if leaf.ends_with(".css") { "css" } else { "markdown" };
+        let kind = if leaf.ends_with(".css") {
+            "css"
+        } else {
+            "markdown"
+        };
         if let Some((_, _, _, old_hash)) = known.get(&key)
             && *old_hash == h
         {
@@ -1137,7 +1176,11 @@ fn file_mtime_hash(store: &Store, repo: &str, path: &str) -> Result<Option<(i64,
 }
 
 /// Newest indexed file of a repo that changed after `since_ms`, if any.
-fn repo_changed_since(store: &Store, repo: &str, since_ms: i64) -> Result<Option<(String, i64, String)>> {
+fn repo_changed_since(
+    store: &Store,
+    repo: &str,
+    since_ms: i64,
+) -> Result<Option<(String, i64, String)>> {
     let mut best: Option<(String, i64, String)> = None;
     for sql in [
         "SELECT path, mtime, hash FROM files WHERE repo=?1",
@@ -1145,7 +1188,11 @@ fn repo_changed_since(store: &Store, repo: &str, since_ms: i64) -> Result<Option
     ] {
         let mut st = store.conn.prepare(sql)?;
         let rows = st.query_map(params![repo], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? / 1_000_000, r.get::<_, String>(2)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)? / 1_000_000,
+                r.get::<_, String>(2)?,
+            ))
         })?;
         for row in rows {
             let (path, ms, hash) = row?;
@@ -1183,7 +1230,9 @@ fn surface_state(store: &Store, repo: &str) -> Result<(&'static str, Option<Pass
 
 fn surface_lines(store: &Store, out: &mut String) -> Result<()> {
     let mut repos: Vec<String> = {
-        let mut st = store.conn.prepare("SELECT DISTINCT repo FROM design_parts ORDER BY repo")?;
+        let mut st = store
+            .conn
+            .prepare("SELECT DISTINCT repo FROM design_parts ORDER BY repo")?;
         let rows = st.query_map([], |r| r.get::<_, String>(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
@@ -1207,20 +1256,31 @@ fn surface_lines(store: &Store, out: &mut String) -> Result<()> {
                 let changed = repo_changed_since(store, &repo, p.at)?;
                 let detail = changed
                     .map(|(path, ms, hash)| {
-                        format!(" shot stale since {} ({} changed; hash {hash})", format_iso_millis(ms), place(&repo, &path))
+                        format!(
+                            " shot stale since {} ({} changed; hash {hash})",
+                            format_iso_millis(ms),
+                            place(&repo, &path)
+                        )
                     })
                     .unwrap_or_default();
                 writeln!(lines, "  surface {name}: stale —{detail}")?;
             }
             Some(p) => {
-                writeln!(lines, "  surface {name}: verified — pass {} at {}", p.id, p.at_text)?;
+                writeln!(
+                    lines,
+                    "  surface {name}: verified — pass {} at {}",
+                    p.id, p.at_text
+                )?;
             }
             None => {
                 writeln!(lines, "  surface {name}: unknown — no passing ui-gate shot")?;
             }
         }
     }
-    writeln!(out, "surfaces: verified={verified} stale={stale} unknown={unknown}")?;
+    writeln!(
+        out,
+        "surfaces: verified={verified} stale={stale} unknown={unknown}"
+    )?;
     out.push_str(&lines);
     Ok(())
 }
@@ -1274,8 +1334,12 @@ pub fn stats(store: &Store) -> Result<String> {
         "evidence: records={records} verdicts={verdicts} shots={shots} pass={passed} fail={failed}"
     )?;
     surface_lines(store, &mut out)?;
-    let taken: i64 = store.conn.query_row("SELECT count(*) FROM design_taken", [], |r| r.get(0))?;
-    let misses: i64 = store.conn.query_row("SELECT count(*) FROM design_misses", [], |r| r.get(0))?;
+    let taken: i64 = store
+        .conn
+        .query_row("SELECT count(*) FROM design_taken", [], |r| r.get(0))?;
+    let misses: i64 = store
+        .conn
+        .query_row("SELECT count(*) FROM design_misses", [], |r| r.get(0))?;
     writeln!(out, "taken: {taken} (miss receipts: {misses})")?;
     if taken > 0 {
         let mut tst = store.conn.prepare(
@@ -1752,7 +1816,13 @@ fn duplicate_groups(
         }
         // A token or class repeated in one file is one definition, not several copies.
         let dedupe_key = if matches!(h.kind.as_str(), "class" | "token") {
-            (h.kind.clone(), h.repo.clone(), h.path.clone(), h.name.clone(), 0)
+            (
+                h.kind.clone(),
+                h.repo.clone(),
+                h.path.clone(),
+                h.name.clone(),
+                0,
+            )
         } else {
             (
                 h.kind.clone(),
@@ -1772,7 +1842,9 @@ fn duplicate_groups(
     }
     let mut out: Vec<(String, Vec<Hit>)> = groups
         .into_iter()
-        .filter(|(_, members)| members.len() > 1 && (words.is_empty() || members.iter().any(matches)))
+        .filter(|(_, members)| {
+            members.len() > 1 && (words.is_empty() || members.iter().any(matches))
+        })
         .collect();
     out.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
     Ok(out)
@@ -1799,7 +1871,11 @@ fn render_groups(groups: Vec<(String, Vec<Hit>)>) -> Result<String> {
     for (key, members) in groups {
         writeln!(out, "{} ({}):", key, members.len())?;
         for h in &members {
-            let text = collapse(if !h.value.is_empty() { &h.value } else { &h.sig });
+            let text = collapse(if !h.value.is_empty() {
+                &h.value
+            } else {
+                &h.sig
+            });
             writeln!(
                 out,
                 "  {} {}  {}:{}  {}{}",
@@ -1827,10 +1903,16 @@ fn resolve_candidate_file(store: &Store, raw: &Path) -> Result<Option<(String, S
         return Ok(None);
     };
     for root in &store.roots {
-        let rp = root.path.canonicalize().unwrap_or_else(|_| root.path.clone());
+        let rp = root
+            .path
+            .canonicalize()
+            .unwrap_or_else(|_| root.path.clone());
         if let Ok(rel) = abs.strip_prefix(&rp) {
             let rel = rel.to_string_lossy().replace('\\', "/");
-            if crate::design::is_design_file(&rel) || crate::design::is_unsupported_design_file(&rel) || is_code_file(&rel) {
+            if crate::design::is_design_file(&rel)
+                || crate::design::is_unsupported_design_file(&rel)
+                || is_code_file(&rel)
+            {
                 return Ok(Some((root.name.clone(), rel, abs)));
             }
         }
@@ -1840,7 +1922,10 @@ fn resolve_candidate_file(store: &Store, raw: &Path) -> Result<Option<(String, S
 
 fn is_code_file(rel: &str) -> bool {
     let leaf = rel.rsplit('/').next().unwrap_or(rel);
-    leaf.ends_with(".tsx") || leaf.ends_with(".jsx") || leaf.ends_with(".ts") || leaf.ends_with(".js")
+    leaf.ends_with(".tsx")
+        || leaf.ends_with(".jsx")
+        || leaf.ends_with(".ts")
+        || leaf.ends_with(".js")
 }
 
 fn staged_design_files() -> Result<Vec<PathBuf>> {
@@ -1889,7 +1974,10 @@ pub fn guard(
         }
     }
     if locations.is_empty() {
-        return Ok(("guard: ok (no indexed design files to check)\n".into(), true));
+        return Ok((
+            "guard: ok (no indexed design files to check)\n".into(),
+            true,
+        ));
     }
     let all: Vec<Hit> = {
         let mut st = store.conn.prepare(
@@ -2003,7 +2091,11 @@ pub fn guard(
                 orig.used_by,
                 orig.approved_by
             )?;
-            writeln!(refused_out, "  take: brickyard design take {} --into {into}", c.name)?;
+            writeln!(
+                refused_out,
+                "  take: brickyard design take {} --into {into}",
+                c.name
+            )?;
             writeln!(
                 refused_out,
                 "  or record a miss: brickyard design guard --file {} --receipt \"why this is different\"",
@@ -2087,7 +2179,11 @@ fn lookup_part(store: &Store, at: &str) -> Result<Option<TakePart>> {
 }
 
 fn resolve_target(store: &Store, into: &str) -> Result<Target> {
-    if let Some(root) = store.roots.iter().find(|r| !r.name.is_empty() && r.name == into) {
+    if let Some(root) = store
+        .roots
+        .iter()
+        .find(|r| !r.name.is_empty() && r.name == into)
+    {
         return Ok(Target {
             repo: root.name.clone(),
             path: root.path.clone(),
@@ -2099,9 +2195,9 @@ fn resolve_target(store: &Store, into: &str) -> Result<Target> {
     } else {
         std::env::current_dir()?.join(p)
     };
-    let canon = p
-        .canonicalize()
-        .map_err(|_| anyhow::anyhow!("unknown product `{into}` (no indexed root or directory by that name)"))?;
+    let canon = p.canonicalize().map_err(|_| {
+        anyhow::anyhow!("unknown product `{into}` (no indexed root or directory by that name)")
+    })?;
     if !canon.is_dir() {
         bail!("take --into needs a product directory: {}", canon.display());
     }
@@ -2114,7 +2210,11 @@ fn resolve_target(store: &Store, into: &str) -> Result<Target> {
             // A per-root store has one empty root name.
             if let [only] = &store.roots[..]
                 && only.name.is_empty()
-                && only.path.canonicalize().map(|p| p == canon).unwrap_or(false)
+                && only
+                    .path
+                    .canonicalize()
+                    .map(|p| p == canon)
+                    .unwrap_or(false)
             {
                 Some(String::new())
             } else {
@@ -2178,7 +2278,11 @@ fn target_lang(store: &Store, target: &Target) -> Result<String> {
 
 fn source_lang(part: &TakePart) -> &'static str {
     let leaf = part.path.rsplit('/').next().unwrap_or(&part.path);
-    if leaf.ends_with(".tsx") || leaf.ends_with(".jsx") || leaf.ends_with(".ts") || leaf.ends_with(".js") {
+    if leaf.ends_with(".tsx")
+        || leaf.ends_with(".jsx")
+        || leaf.ends_with(".ts")
+        || leaf.ends_with(".js")
+    {
         "js"
     } else {
         "unknown"
@@ -2210,7 +2314,11 @@ fn component_snippet(store: &Store, part: &TakePart) -> Result<String> {
     let start = (start.max(1) as usize).min(lines.len().max(1));
     let end = (end.max(start as i64) as usize).min(lines.len());
     if lines.is_empty() {
-        return Ok(if part.sig.is_empty() { part.value.clone() } else { part.sig.clone() });
+        return Ok(if part.sig.is_empty() {
+            part.value.clone()
+        } else {
+            part.sig.clone()
+        });
     }
     Ok(lines[start - 1..end].join("\n"))
 }
@@ -2283,10 +2391,18 @@ fn rules_for(store: &Store, part: &TakePart, limit: usize) -> Result<Vec<RuleRow
     for row in rows {
         let rule = row?;
         let hay = format!("{} {}", rule.name, rule.doc).to_ascii_lowercase();
-        let score = words.iter().filter(|w| w.len() >= 3 && hay.contains(w.as_str())).count();
+        let score = words
+            .iter()
+            .filter(|w| w.len() >= 3 && hay.contains(w.as_str()))
+            .count();
         scored.push((score, rule));
     }
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.repo.cmp(&b.1.repo)).then_with(|| a.1.path.cmp(&b.1.path)).then_with(|| a.1.line.cmp(&b.1.line)));
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.repo.cmp(&b.1.repo))
+            .then_with(|| a.1.path.cmp(&b.1.path))
+            .then_with(|| a.1.line.cmp(&b.1.line))
+    });
     Ok(scored.into_iter().take(limit).map(|(_, r)| r).collect())
 }
 
@@ -2301,7 +2417,11 @@ fn evidence_for(store: &Store, repo: &str) -> Result<(i64, Vec<(String, String, 
          ORDER BY at DESC, at_text DESC LIMIT 3",
     )?;
     let rows = st.query_map(params![repo], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
     })?;
     let list = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok((count, list))
@@ -2315,7 +2435,12 @@ fn tests_for(store: &Store, part: &TakePart) -> Result<Vec<(String, String, Stri
          ORDER BY f.repo, f.path LIMIT 5",
     )?;
     let rows = st.query_map(params![part.name], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?))
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, i64>(3)?,
+        ))
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -2374,7 +2499,12 @@ fn ensure_design_token(target_root: &Path, name: &str, value: &str) -> Result<Op
     Ok(Some("DESIGN.md".into()))
 }
 
-fn ensure_css_token(target_root: &Path, existing_rel: Option<&str>, name: &str, value: &str) -> Result<Option<String>> {
+fn ensure_css_token(
+    target_root: &Path,
+    existing_rel: Option<&str>,
+    name: &str,
+    value: &str,
+) -> Result<Option<String>> {
     let rel = existing_rel.unwrap_or("styles/tokens.css").to_string();
     let path = target_root.join(&rel);
     let text = std::fs::read_to_string(&path).unwrap_or_default();
@@ -2393,11 +2523,7 @@ fn ensure_css_token(target_root: &Path, existing_rel: Option<&str>, name: &str, 
     Ok(Some(rel))
 }
 
-fn place_tokens(
-    store: &Store,
-    target: &Target,
-    tokens: &[TokenDef],
-) -> Result<Vec<String>> {
+fn place_tokens(store: &Store, target: &Target, tokens: &[TokenDef]) -> Result<Vec<String>> {
     let existing_css: Option<String> = store
         .conn
         .query_row(
@@ -2414,7 +2540,13 @@ fn place_tokens(
             ensure_design_token(&target.path, &t.name, &t.value)?
         };
         if let Some(rel) = wrote {
-            placed.push(format!("{} -> {} (from {}:{})", t.name, rel, place(&t.repo, &t.path), t.line));
+            placed.push(format!(
+                "{} -> {} (from {}:{})",
+                t.name,
+                rel,
+                place(&t.repo, &t.path),
+                t.line
+            ));
         }
     }
     Ok(placed)
@@ -2437,7 +2569,12 @@ fn render_brief(
         "porting brief: {} ({}) -> {} ({target_lang}; source {source_lang})",
         part.name, part.kind, target.repo
     )?;
-    writeln!(out, "source: {}:{}", place(&part.repo, &part.path), part.line)?;
+    writeln!(
+        out,
+        "source: {}:{}",
+        place(&part.repo, &part.path),
+        part.line
+    )?;
     if !part.sig.is_empty() {
         writeln!(out, "sig: {}", collapse(&part.sig))?;
     } else if !part.value.is_empty() {
@@ -2480,7 +2617,11 @@ fn render_brief(
     }
     writeln!(out, "verdicts: approved_by={approved}")?;
     for (id, at, file) in evidence {
-        writeln!(out, "  pass {id} at {at} {}", if file.is_empty() { "" } else { file })?;
+        writeln!(
+            out,
+            "  pass {id} at {at} {}",
+            if file.is_empty() { "" } else { file }
+        )?;
     }
     if tests.is_empty() {
         writeln!(out, "tests: none indexed")?;
@@ -2494,8 +2635,8 @@ fn render_brief(
 }
 
 pub fn take(store: &Store, at: &str, into: &str, brief: bool) -> Result<String> {
-    let part = lookup_part(store, at)?
-        .ok_or_else(|| anyhow::anyhow!("no design part matches {at}"))?;
+    let part =
+        lookup_part(store, at)?.ok_or_else(|| anyhow::anyhow!("no design part matches {at}"))?;
     let target = resolve_target(store, into)?;
     let tlang = target_lang(store, &target)?;
     let slang = source_lang(&part);
@@ -2539,7 +2680,13 @@ pub fn take(store: &Store, at: &str, into: &str, brief: bool) -> Result<String> 
         let leaf = part.name.rsplit('.').next().unwrap_or(&part.name);
         let safe: String = leaf
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
         let ext = part
             .path
@@ -2558,7 +2705,10 @@ pub fn take(store: &Store, at: &str, into: &str, brief: bool) -> Result<String> 
         if dest.exists() {
             let old = std::fs::read_to_string(&dest).unwrap_or_default();
             if old.trim() != content.trim() {
-                bail!("take: target file already exists and differs: {}", dest.display());
+                bail!(
+                    "take: target file already exists and differs: {}",
+                    dest.display()
+                );
             }
         } else {
             if let Some(parent) = dest.parent() {
@@ -2583,7 +2733,12 @@ pub fn take(store: &Store, at: &str, into: &str, brief: bool) -> Result<String> 
                     |r| r.get(0),
                 )
                 .optional()?;
-            ensure_css_token(&target.path, existing_css.as_deref(), &part.name, &part.value)?
+            ensure_css_token(
+                &target.path,
+                existing_css.as_deref(),
+                &part.name,
+                &part.value,
+            )?
         } else {
             ensure_design_token(&target.path, &part.name, &part.value)?
         };
@@ -2606,7 +2761,11 @@ pub fn take(store: &Store, at: &str, into: &str, brief: bool) -> Result<String> 
     writeln!(
         out,
         "  rules: {}",
-        if rules_text.is_empty() { "none indexed" } else { &rules_text }
+        if rules_text.is_empty() {
+            "none indexed"
+        } else {
+            &rules_text
+        }
     )?;
     writeln!(out, "  verdicts: {evidence_text}")?;
     store.conn.execute(
@@ -2653,7 +2812,11 @@ pub fn verdict(store: &Store, target: Option<&str>, all: bool) -> Result<String>
         "evidence: records={records} verdicts={verdicts} shots={shots} pass={passed} fail={failed}"
     )?;
     let targets: Vec<String> = if let Some(t) = target {
-        let repo = if store.roots.iter().any(|r| !r.name.is_empty() && r.name == t) {
+        let repo = if store
+            .roots
+            .iter()
+            .any(|r| !r.name.is_empty() && r.name == t)
+        {
             t.to_string()
         } else if let [only] = &store.roots[..]
             && only.name.is_empty()
@@ -2685,7 +2848,11 @@ pub fn verdict(store: &Store, target: Option<&str>, all: bool) -> Result<String>
         writeln!(out, "repo {name}: pass={npass} fail={nfail}")?;
         match latest_pass(store, &repo)? {
             Some(pass) => {
-                writeln!(out, "  latest pass: {} at {} ({})", pass.id, pass.at_text, pass.kind)?;
+                writeln!(
+                    out,
+                    "  latest pass: {} at {} ({})",
+                    pass.id, pass.at_text, pass.kind
+                )?;
                 if let Some((path, ms, hash)) = repo_changed_since(store, &repo, pass.at)? {
                     writeln!(
                         out,
@@ -2700,15 +2867,38 @@ pub fn verdict(store: &Store, target: Option<&str>, all: bool) -> Result<String>
             None => writeln!(out, "  shot: none (unknown)")?,
         }
         let limit = if all || target.is_some() { 1000 } else { 3 };
-        let rows: Vec<(String, String, String, i64, String, String, String, String, String, String, String, String)> = {
+        let rows: Vec<(
+            String,
+            String,
+            String,
+            i64,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+        )> = {
             let mut st = store.conn.prepare(
                 "SELECT id, kind, at_text, pass, feature, file, words, label, app, project, model, dir
                  FROM design_evidence WHERE repo=?1 ORDER BY at DESC, at_text DESC LIMIT ?2",
             )?;
             let mapped = st.query_map(params![repo, limit], |r| {
                 Ok((
-                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?,
-                    r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?,
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                    r.get(11)?,
                 ))
             })?;
             mapped.collect::<rusqlite::Result<_>>()?
