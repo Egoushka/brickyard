@@ -1,0 +1,2949 @@
+//! Design parts: tokens, components, patterns and rules parsed from DESIGN.md, CSS and TSX.
+//!
+//! The design domain shares the code store but keeps its own facts in `design_*` tables, so code queries stay
+//! unchanged when CSS or DESIGN.md files are indexed. No model is consulted: a token is a declaration, a component
+//! is an uppercase TSX/JSX/TS/JS function or a CSS class, and two components are the same shape when the code
+//! parser's clone key (`shash`) matches or the CSS selector normalises to the same string.
+
+use crate::store::Store;
+use anyhow::{Result, bail};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// One design file the walker saw. `repo` is empty in a per-root store.
+pub struct DesignFile {
+    pub repo: String,
+    pub rel: String,
+    pub mtime: i64,
+    pub size: i64,
+    pub abs: PathBuf,
+}
+
+/// A parsed design part before it is written to the store.
+#[derive(Debug, Clone)]
+struct Part {
+    line: usize,
+    level: i64,
+    kind: &'static str,
+    name: String,
+    qname: String,
+    value: String,
+    sig: String,
+    doc: String,
+    chash: String,
+    shape: String,
+}
+
+/// A design hit returned by `design find`.
+pub struct Hit {
+    pub repo: String,
+    pub path: String,
+    pub line: i64,
+    pub kind: String,
+    pub name: String,
+    pub qname: String,
+    pub value: String,
+    pub sig: String,
+    pub doc: String,
+    pub shape: String,
+    pub used_by: i64,
+    pub approved_by: i64,
+}
+
+/// Directories never walked for design parts.
+fn skip_segment(rel: &str) -> bool {
+    rel.split('/').any(|s| {
+        matches!(
+            s,
+            "node_modules" | "target" | "dist" | "dist-bundle" | "dist-e2e" | "build" | ".git"
+        )
+    })
+}
+
+pub fn is_design_file(rel: &str) -> bool {
+    if skip_segment(rel) {
+        return false;
+    }
+    let leaf = rel.rsplit('/').next().unwrap_or(rel);
+    if leaf.eq_ignore_ascii_case("DESIGN.md") {
+        return true;
+    }
+    if (rel.starts_with("skills/ui-design/") || rel.contains("/skills/ui-design/"))
+        && leaf.ends_with(".md")
+    {
+        return true;
+    }
+    leaf.ends_with(".css") && !leaf.ends_with(".min.css")
+}
+
+pub fn is_unsupported_design_file(rel: &str) -> bool {
+    if skip_segment(rel) || is_design_file(rel) {
+        return false;
+    }
+    let leaf = rel.rsplit('/').next().unwrap_or(rel);
+    let ext = leaf.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    matches!(ext, "scss" | "sass" | "less")
+        || matches!(
+            leaf,
+            "theme.json" | "tokens.json" | "tailwind.config.js" | "tailwind.config.ts"
+        )
+}
+
+fn hash(s: &str) -> String {
+    blake3::hash(s.as_bytes()).to_hex()[..32].to_string()
+}
+
+fn collapse(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Trim a CSS or frontmatter comment outside quoted strings.
+fn strip_comment(s: &str) -> String {
+    let mut out = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for c in s.chars() {
+        if escaped {
+            out.push(c);
+            escaped = false;
+            continue;
+        }
+        if c == '\\' && quote.is_some() {
+            out.push(c);
+            escaped = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            out.push(c);
+            if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => {
+                quote = Some(c);
+                out.push(c);
+            }
+            '#' => break,
+            _ => out.push(c),
+        }
+    }
+    out.trim().to_string()
+}
+
+fn unquote(s: &str) -> String {
+    let t = s.trim();
+    let t = t
+        .strip_prefix('"')
+        .and_then(|x| x.strip_suffix('"'))
+        .or_else(|| t.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')))
+        .unwrap_or(t);
+    t.to_string()
+}
+
+fn push_part(
+    out: &mut Vec<Part>,
+    line: usize,
+    level: i64,
+    kind: &'static str,
+    name: String,
+    value: String,
+    doc: String,
+) {
+    let value = collapse(&value);
+    let doc = collapse(&doc);
+    let shape = if !value.is_empty() {
+        value.to_ascii_lowercase()
+    } else if !doc.is_empty() {
+        doc.to_ascii_lowercase()
+    } else {
+        name.to_ascii_lowercase()
+    };
+    let chash = hash(if value.is_empty() { &doc } else { &value });
+    out.push(Part {
+        line,
+        level,
+        kind,
+        qname: name.clone(),
+        name,
+        chash,
+        shape,
+        value,
+        sig: String::new(),
+        doc,
+    });
+}
+
+/// Strip block comments and return text with comments replaced by spaces.
+fn without_block_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        if let Some(start) = rest.find("/*") {
+            out.push_str(&rest[..start]);
+            let after = &rest[start + 2..];
+            if let Some(end) = after.find("*/") {
+                out.push(' ');
+                rest = &after[end + 2..];
+            } else {
+                break;
+            }
+        } else {
+            out.push_str(rest);
+            break;
+        }
+    }
+    out
+}
+
+fn parse_css(text: &str) -> Vec<Part> {
+    let mut out = Vec::new();
+    let body = without_block_comments(text);
+    for (idx, raw) in body.lines().enumerate() {
+        let line_no = idx + 1;
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        // Custom property declarations: one or several per line.
+        let mut rest = line;
+        while let Some(pos) = rest.find("--") {
+            let after = &rest[pos + 2..];
+            let name_len = after
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .map(char::len_utf8)
+                .sum::<usize>();
+            if name_len == 0 {
+                rest = after;
+                continue;
+            }
+            let tail = &after[name_len..];
+            let tail = tail.trim_start();
+            if !tail.starts_with(':') {
+                rest = tail;
+                continue;
+            }
+            let name = format!("--{}", &after[..name_len]);
+            let after_colon = &tail[1..];
+            let value_end = after_colon.find(';').unwrap_or(after_colon.len());
+            let value = after_colon[..value_end].trim();
+            if !value.is_empty() {
+                push_part(
+                    &mut out,
+                    line_no,
+                    1,
+                    "token",
+                    name,
+                    value.to_string(),
+                    String::new(),
+                );
+            }
+            if value_end < after_colon.len() {
+                rest = &after_colon[value_end + 1..];
+            } else {
+                break;
+            }
+        }
+        // Selector lines: `.a, .b {` gives one class part per class.
+        if let Some(pos) = line.find('{') {
+            let selector = line[..pos].trim();
+            if !selector.starts_with('@') && !selector.is_empty() {
+                for class in css_classes(selector) {
+                    let chash = hash(&class);
+                    out.push(Part {
+                        line: line_no,
+                        level: 2,
+                        kind: "class",
+                        qname: class.clone(),
+                        name: class.clone(),
+                        value: selector.to_string(),
+                        sig: selector.to_string(),
+                        doc: String::new(),
+                        chash,
+                        shape: class.to_ascii_lowercase(),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+fn css_classes(selector: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let bytes = selector.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'.'
+            && i + 1 < bytes.len()
+            && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_')
+        {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'-')
+            {
+                end += 1;
+            }
+            let class = format!(".{}", &selector[start..end]);
+            if seen.insert(class.clone()) {
+                out.push(class);
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Parse the `key: { a: "b", c: "d" }` maps DESIGN.md frontmatter uses.
+fn inline_map(body: &str) -> Vec<(String, String)> {
+    let inner = body
+        .trim()
+        .strip_prefix('{')
+        .and_then(|x| x.strip_suffix('}'))
+        .unwrap_or(body)
+        .trim();
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut pieces = Vec::new();
+    for c in inner.chars() {
+        if let Some(q) = quote {
+            current.push(c);
+            if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => {
+                quote = Some(c);
+                current.push(c);
+            }
+            '{' => {
+                depth += 1;
+                current.push(c);
+            }
+            '}' => {
+                depth -= 1;
+                current.push(c);
+            }
+            ',' if depth == 0 => pieces.push(std::mem::take(&mut current)),
+            _ => current.push(c),
+        }
+    }
+    if !current.trim().is_empty() {
+        pieces.push(current);
+    }
+    for piece in pieces {
+        if let Some((k, v)) = piece.split_once(':') {
+            let k = k.trim().trim_matches(['"', '\'']).to_string();
+            let v = v.trim().to_string();
+            if !k.is_empty() && !v.is_empty() {
+                out.push((k, v));
+            }
+        }
+    }
+    out
+}
+
+fn parse_frontmatter(lines: &[&str], out: &mut Vec<Part>) {
+    // Stack of (indent, key) for block sections. A line ending in `:` with no value opens a block.
+    let mut sections: Vec<(usize, String)> = Vec::new();
+    for (offset, raw) in lines.iter().enumerate() {
+        let line_no = offset + 2;
+        let indent = raw.chars().take_while(|c| *c == ' ').count();
+        let cleaned = strip_comment(raw);
+        let trimmed = cleaned.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        while sections.last().is_some_and(|(i, _)| *i >= indent) {
+            sections.pop();
+        }
+        let Some((key_raw, rest_raw)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let key = key_raw.trim().trim_matches(['"', '\'']).to_string();
+        let rest = rest_raw.trim();
+        if rest.is_empty() {
+            if !key.is_empty() {
+                sections.push((indent, key));
+            }
+            continue;
+        }
+        let path = if sections.is_empty() {
+            key.clone()
+        } else {
+            format!(
+                "{}.{}",
+                sections
+                    .iter()
+                    .map(|(_, k)| k.as_str())
+                    .collect::<Vec<_>>()
+                    .join("."),
+                key
+            )
+        };
+        let top = sections.first().map(|(_, k)| k.as_str()).unwrap_or("");
+        if rest.starts_with('{') {
+            let pairs = inline_map(rest);
+            if top == "components" {
+                for (k, v) in pairs {
+                    push_part(
+                        out,
+                        line_no,
+                        2,
+                        "component",
+                        format!("{path}.{k}"),
+                        unquote(&v),
+                        String::new(),
+                    );
+                }
+            } else if !pairs.is_empty() {
+                for (k, v) in pairs {
+                    push_part(
+                        out,
+                        line_no,
+                        1,
+                        "token",
+                        format!("{path}.{k}"),
+                        unquote(&v),
+                        String::new(),
+                    );
+                }
+            } else {
+                emit_scalar(out, line_no, top, &path, unquote(rest));
+            }
+        } else {
+            emit_scalar(out, line_no, top, &path, unquote(rest));
+        }
+    }
+}
+
+fn emit_scalar(out: &mut Vec<Part>, line: usize, top: &str, path: &str, value: String) {
+    match top {
+        "colors" | "rounded" | "spacing" | "typography" => {
+            if top == "typography" {
+                // `typography.label.size: 12px` style nested scalars are still tokens.
+                push_part(
+                    out,
+                    line,
+                    1,
+                    "token",
+                    path.to_string(),
+                    value,
+                    String::new(),
+                );
+            } else {
+                push_part(
+                    out,
+                    line,
+                    1,
+                    "token",
+                    path.to_string(),
+                    value,
+                    String::new(),
+                );
+            }
+        }
+        "components" => push_part(
+            out,
+            line,
+            2,
+            "component",
+            path.to_string(),
+            value,
+            String::new(),
+        ),
+        "" => {
+            // top-level scalars (name, description) are metadata, not design parts
+        }
+        _ => push_part(
+            out,
+            line,
+            3,
+            "pattern",
+            path.to_string(),
+            value,
+            String::new(),
+        ),
+    }
+}
+
+fn parse_markdown(rel: &str, text: &str) -> Vec<Part> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = Vec::new();
+    let mut body_start = 0usize;
+    if lines.first().is_some_and(|l| l.trim() == "---")
+        && let Some(close) = lines.iter().skip(1).position(|l| l.trim() == "---")
+    {
+        let end = close + 1;
+        parse_frontmatter(&lines[1..end], &mut out);
+        body_start = end + 1;
+    }
+    let rule_file = rel.contains("skills/ui-design/");
+    let mut heading: Option<(String, usize)> = None;
+    let mut paragraph: Vec<String> = Vec::new();
+    let flush = |out: &mut Vec<Part>,
+                 heading: &mut Option<(String, usize)>,
+                 paragraph: &mut Vec<String>| {
+        if let Some((name, line)) = heading.take() {
+            let kind = if rule_file { "rule" } else { "pattern" };
+            let doc: String = paragraph.join(" ");
+            push_part(out, line, 3, kind, name, String::new(), doc);
+        }
+        paragraph.clear();
+    };
+    for (idx, raw) in lines.iter().enumerate().skip(body_start) {
+        let line_no = idx + 1;
+        let trimmed = raw.trim();
+        if trimmed.starts_with('#') {
+            let hashes = trimmed.chars().take_while(|c| *c == '#').count();
+            if hashes > 0 && trimmed[hashes..].starts_with(' ') {
+                flush(&mut out, &mut heading, &mut paragraph);
+                let name = trimmed[hashes..].trim().to_string();
+                heading = Some((name, line_no));
+                continue;
+            }
+        }
+        if trimmed.starts_with('|') && trimmed.ends_with('|') {
+            let cells: Vec<&str> = trimmed
+                .trim_matches('|')
+                .split('|')
+                .map(|c| c.trim())
+                .collect();
+            if let Some(first) = cells.first() {
+                let token = first.trim_matches('`').trim();
+                if token.starts_with("--") && token.len() > 2 {
+                    let value = cells
+                        .iter()
+                        .skip(1)
+                        .map(|c| c.trim_matches('`').trim())
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    push_part(
+                        &mut out,
+                        line_no,
+                        1,
+                        "token",
+                        token.to_string(),
+                        value,
+                        String::new(),
+                    );
+                }
+            }
+            continue;
+        }
+        if heading.is_some() && !trimmed.is_empty() {
+            paragraph.push(trimmed.to_string());
+        }
+    }
+    flush(&mut out, &mut heading, &mut paragraph);
+    out
+}
+
+fn parse_design_file(rel: &str, text: &str) -> Vec<Part> {
+    let leaf = rel.rsplit('/').next().unwrap_or(rel);
+    if leaf.ends_with(".md") {
+        parse_markdown(rel, text)
+    } else if leaf.ends_with(".css") {
+        parse_css(text)
+    } else {
+        Vec::new()
+    }
+}
+
+fn insert_part(tx: &Transaction, repo: &str, path: &str, origin: &str, p: &Part) -> Result<()> {
+    tx.execute(
+        "INSERT INTO design_parts(repo, path, line, level, kind, name, qname, value, sig, doc, chash, shape, origin)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+        params![
+            repo,
+            path,
+            p.line as i64,
+            p.level,
+            p.kind,
+            p.name,
+            p.qname,
+            p.value,
+            p.sig,
+            p.doc,
+            p.chash,
+            p.shape,
+            origin
+        ],
+    )?;
+    Ok(())
+}
+
+fn is_component_name(name: &str) -> bool {
+    name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+}
+
+fn rebuild_code_components(tx: &Transaction) -> Result<()> {
+    tx.execute("DELETE FROM design_parts WHERE origin='code'", [])?;
+    let mut st = tx.prepare(
+        "SELECT f.repo, f.path, p.kind, p.name, p.qname, p.sig, p.doc, p.start_line, p.chash, p.shash
+         FROM parts p JOIN files f ON f.id = p.file_id",
+    )?;
+    let rows = st.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+            r.get::<_, String>(5)?,
+            r.get::<_, String>(6)?,
+            r.get::<_, i64>(7)?,
+            r.get::<_, String>(8)?,
+            r.get::<_, String>(9)?,
+        ))
+    })?;
+    for row in rows {
+        let (repo, path, kind, name, qname, sig, doc, line, chash, shash) = row?;
+        let leaf = path.rsplit('/').next().unwrap_or(&path);
+        let code = (leaf.ends_with(".tsx")
+            || leaf.ends_with(".jsx")
+            || leaf.ends_with(".ts")
+            || leaf.ends_with(".js"))
+            && !leaf.ends_with(".d.ts");
+        let callable = matches!(kind.as_str(), "fn" | "class");
+        if !code || !callable || !is_component_name(&name) {
+            continue;
+        }
+        let part = Part {
+            line: line as usize,
+            level: 2,
+            kind: "component",
+            qname: qname.clone(),
+            name,
+            value: sig.clone(),
+            sig,
+            doc,
+            chash,
+            shape: shash,
+        };
+        insert_part(tx, &repo, &path, "code", &part)?;
+    }
+    Ok(())
+}
+
+/// Update the design tables for the design files the walker saw. Incremental by file mtime, size and content hash;
+/// code components are re-derived from the code parts table on every refresh (uppercase TSX/JSX/TS/JS parts).
+/// `notes` are `(repo, path, note)` rows about design-looking files the parsers do not read.
+/// Token references a design file makes: `var(--name)` in CSS and `{token.name}` in markdown.
+fn collect_token_uses(rel: &str, text: &str) -> Vec<(String, i64)> {
+    let leaf = rel.rsplit('/').next().unwrap_or(rel);
+    let mut counts: HashMap<String, i64> = HashMap::new();
+    if leaf.ends_with(".css") {
+        let body = without_block_comments(text);
+        let mut rest = body.as_str();
+        while let Some(pos) = rest.find("var(") {
+            let after = &rest[pos + 4..];
+            let end = after.find(')').unwrap_or(after.len());
+            let inner = after[..end].trim();
+            let name = inner.split(',').next().unwrap_or("").trim();
+            if name.starts_with("--")
+                && name.len() > 2
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            {
+                *counts.entry(name.to_string()).or_default() += 1;
+            }
+            rest = &after[end.min(after.len())..];
+        }
+    } else if leaf.ends_with(".md") {
+        let mut rest = text;
+        while let Some(pos) = rest.find('{') {
+            let after = &rest[pos + 1..];
+            if let Some(end) = after.find('}') {
+                let inner = after[..end].trim();
+                if !inner.is_empty()
+                    && inner.len() < 80
+                    && inner
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                {
+                    *counts.entry(inner.to_string()).or_default() += 1;
+                }
+                rest = &after[end + 1..];
+            } else {
+                break;
+            }
+        }
+    }
+    counts.into_iter().collect()
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    (y + if m <= 2 { 1 } else { 0 }, m, d)
+}
+
+/// Parse `YYYY-MM-DD[THH:MM:SS[.fff][Z]]` to Unix milliseconds (UTC). The date-only form is midnight UTC.
+fn parse_iso_millis(s: &str) -> Option<i64> {
+    let s = s.trim();
+    if s.len() < 10 {
+        return None;
+    }
+    let year = s.get(0..4)?.parse::<i64>().ok()?;
+    let month = s.get(5..7)?.parse::<i64>().ok()?;
+    let day = s.get(8..10)?.parse::<i64>().ok()?;
+    let mut hour = 0i64;
+    let mut min = 0i64;
+    let mut sec = 0i64;
+    let mut milli = 0i64;
+    if s.len() >= 19 && matches!(s.as_bytes()[10], b'T' | b' ') {
+        hour = s.get(11..13)?.parse().ok()?;
+        min = s.get(14..16)?.parse().ok()?;
+        sec = s.get(17..19)?.parse().ok()?;
+        if let Some(frac) = s.get(19..).and_then(|r| r.strip_prefix('.')) {
+            let digits: String = frac.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if !digits.is_empty() {
+                let padded = format!("{:0<3}", &digits[..digits.len().min(3)]);
+                milli = padded.parse().ok()?;
+            }
+        }
+    }
+    let days = days_from_civil(year, month, day);
+    Some(((days * 24 + hour) * 60 + min) * 60_000 + sec * 1000 + milli)
+}
+
+fn format_iso_millis(ms: i64) -> String {
+    let days = ms.div_euclid(86_400_000);
+    let rem = ms.rem_euclid(86_400_000);
+    let secs = rem / 1000;
+    let milli = rem % 1000;
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{milli:03}Z",
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60
+    )
+}
+
+/// Every ui-gate state dir that applies to these roots: $UI_GATE_HOME, the workspace's own, ancestors' `.devbox/state/ui-gate`, and `~/.local/state/ui-gate`.
+fn ui_gate_dirs(roots: &[(String, PathBuf)]) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(h) = std::env::var_os("UI_GATE_HOME") {
+        let dir = PathBuf::from(h);
+        if dir.is_dir() {
+            dirs.push(dir);
+        }
+    }
+    for (_, root) in roots {
+        for ancestor in root.ancestors() {
+            let cand = ancestor.join(".devbox/state/ui-gate");
+            if cand.is_dir() && !dirs.contains(&cand) {
+                dirs.push(cand);
+            }
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let cand = PathBuf::from(home).join(".local/state/ui-gate");
+        if cand.is_dir() && !dirs.contains(&cand) {
+            dirs.push(cand);
+        }
+    }
+    dirs
+}
+
+fn evidence_repo(roots: &[(String, PathBuf)], named: &str, project: &str, file: &str) -> String {
+    let matches_name = |v: &str| {
+        roots
+            .iter()
+            .find(|(name, _)| name == v)
+            .map(|(n, _)| n.clone())
+    };
+    if let Some(repo) = matches_name(named) {
+        return repo;
+    }
+    if let Some(repo) = matches_name(project) {
+        return repo;
+    }
+    if !file.is_empty() {
+        let path = Path::new(file);
+        if let Some((name, _)) = roots.iter().find(|(_, root)| path.starts_with(root)) {
+            return name.clone();
+        }
+    }
+    // A per-root store has an empty repo name: still map a record that names the root directory.
+    if let [(name, root)] = roots
+        && name.is_empty()
+    {
+        let leaf = root.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if (!named.is_empty() && named == leaf) || (!project.is_empty() && project == leaf) {
+            return String::new();
+        }
+    }
+    if !named.is_empty() {
+        named.to_string()
+    } else {
+        project.to_string()
+    }
+}
+
+fn desc_str<'a>(v: &'a serde_json::Value, key: &str) -> &'a str {
+    v.get(key).and_then(|x| x.as_str()).unwrap_or("")
+}
+
+/// Ingest ui-gate records/verdicts/shot paths into design_evidence (read-only on the ui-gate store).
+fn ingest_evidence(tx: &Transaction, roots: &[(String, PathBuf)]) -> Result<()> {
+    tx.execute("DELETE FROM design_evidence", [])?;
+    for dir in ui_gate_dirs(roots) {
+        let dir_text = dir.to_string_lossy().to_string();
+        if let Ok(text) = std::fs::read_to_string(dir.join("records.jsonl")) {
+            for (idx, line) in text.lines().enumerate() {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let Ok(rec) = serde_json::from_str::<serde_json::Value>(line) else {
+                    continue;
+                };
+                let id = desc_str(&rec, "id");
+                let file = desc_str(&rec, "file");
+                let feature = desc_str(&rec, "feature");
+                let named = desc_str(&rec, "repo");
+                let project = desc_str(&rec, "project");
+                let repo = evidence_repo(roots, named, project, file);
+                let at_text = desc_str(&rec, "at");
+                let at = parse_iso_millis(at_text).unwrap_or(0);
+                let pass = rec
+                    .get("pass")
+                    .and_then(|v| v.as_bool())
+                    .or_else(|| {
+                        rec.get("judge")
+                            .and_then(|j| j.get("pass"))
+                            .and_then(|v| v.as_bool())
+                    })
+                    .unwrap_or(false);
+                let mech = rec
+                    .get("mechanical")
+                    .and_then(|m| m.get("pass"))
+                    .and_then(|v| v.as_bool());
+                let judge = rec
+                    .get("judge")
+                    .and_then(|m| m.get("pass"))
+                    .and_then(|v| v.as_bool());
+                let key = hash(&format!(
+                    "record|{dir_text}|{idx}|{id}|{at_text}|{feature}|{repo}|{file}"
+                ));
+                tx.execute(
+                    "INSERT OR REPLACE INTO design_evidence(key,id,kind,dir,repo,project,feature,pass,at,at_text,file,words,label,app,model,mechanical_pass,judge_pass)
+                     VALUES(?1,?2,'record',?3,?4,?5,?6,?7,?8,?9,?10,'','','',?11,?12,?13)",
+                    params![
+                        key,
+                        id,
+                        dir_text,
+                        repo,
+                        project,
+                        feature,
+                        pass as i64,
+                        at,
+                        at_text,
+                        file,
+                        desc_str(&rec, "model"),
+                        mech.map(|b| b as i64),
+                        judge.map(|b| b as i64),
+                    ],
+                )?;
+            }
+        }
+        if let Ok(text) = std::fs::read_to_string(dir.join("verdicts.jsonl")) {
+            for (idx, line) in text.lines().enumerate() {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let Ok(rec) = serde_json::from_str::<serde_json::Value>(line) else {
+                    continue;
+                };
+                let id = desc_str(&rec, "id");
+                let label = desc_str(&rec, "label");
+                let project = desc_str(&rec, "project");
+                let app = desc_str(&rec, "app");
+                let words = desc_str(&rec, "words");
+                let file = desc_str(&rec, "source");
+                // A verdict's project names the product; its screenshot source can sit in another repo's worktree.
+                let repo = evidence_repo(roots, "", project, "");
+                let at_text = rec
+                    .get("at")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .or_else(|| rec.get("date").and_then(|v| v.as_str()).map(str::to_string))
+                    .unwrap_or_default();
+                let at = parse_iso_millis(&at_text).unwrap_or(0);
+                let pass = rec
+                    .get("pass")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(matches!(label, "liked" | "ref"));
+                let key = hash(&format!(
+                    "verdict|{dir_text}|{idx}|{id}|{at_text}|{label}|{project}|{words}"
+                ));
+                tx.execute(
+                    "INSERT OR REPLACE INTO design_evidence(key,id,kind,dir,repo,project,feature,pass,at,at_text,file,words,label,app,model,mechanical_pass,judge_pass)
+                     VALUES(?1,?2,'verdict',?3,?4,?5,'',?6,?7,?8,?9,?10,?11,?12,'',NULL,NULL)",
+                    params![
+                        key,
+                        id,
+                        dir_text,
+                        repo,
+                        project,
+                        pass as i64,
+                        at,
+                        at_text,
+                        file,
+                        words,
+                        label,
+                        app,
+                    ],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Recompute design facts: component users from refs, token users from reference counts, ui-gate approvals per repo.
+fn compute_facts(tx: &Transaction, roots: &[(String, PathBuf)]) -> Result<()> {
+    tx.execute("UPDATE design_parts SET used_by=0, approved_by=0", [])?;
+    let ref_counts: Vec<(String, i64)> = {
+        let mut st = tx.prepare("SELECT name, count(DISTINCT part_id) FROM refs GROUP BY name")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (name, count) in ref_counts {
+        tx.execute(
+            "UPDATE design_parts SET used_by=?1 WHERE origin='code' AND name=?2",
+            params![count, name],
+        )?;
+    }
+    let token_counts: Vec<(String, i64)> = {
+        let mut st = tx.prepare("SELECT name, sum(count) FROM design_token_uses GROUP BY name")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (name, count) in token_counts {
+        tx.execute(
+            "UPDATE design_parts SET used_by=?1 WHERE kind='token' AND name=?2",
+            params![count, name],
+        )?;
+    }
+    ingest_evidence(tx, roots)?;
+    let approvals: Vec<(String, i64)> = {
+        let mut st =
+            tx.prepare("SELECT repo, count(*) FROM design_evidence WHERE pass=1 GROUP BY repo")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (repo, count) in approvals {
+        tx.execute(
+            "UPDATE design_parts SET approved_by=?1 WHERE repo=?2",
+            params![count, repo],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn refresh(
+    conn: &mut Connection,
+    roots: &[(String, PathBuf)],
+    files: &[DesignFile],
+    notes: &[(String, String, String)],
+) -> Result<()> {
+    type Key = (String, String);
+    let known: HashMap<Key, (i64, i64, i64, String)> = {
+        let mut st = conn.prepare("SELECT repo, path, id, mtime, size, hash FROM design_files")?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                (r.get(0)?, r.get(1)?),
+                (r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?),
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut seen: HashSet<Key> = HashSet::new();
+    // (key, file, content hash, kind, parsed parts, token uses)
+    type ParsedRow<'a> = (
+        Key,
+        &'a DesignFile,
+        String,
+        &'static str,
+        Vec<Part>,
+        Vec<(String, i64)>,
+    );
+    let mut parsed: Vec<ParsedRow<'_>> = Vec::new();
+    for f in files {
+        let key = (f.repo.clone(), f.rel.clone());
+        seen.insert(key.clone());
+        if let Some((_, mtime, size, _)) = known.get(&key)
+            && *mtime == f.mtime
+            && *size == f.size
+        {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&f.abs) else {
+            continue;
+        };
+        let h = blake3::hash(&bytes).to_hex()[..32].to_string();
+        let leaf = f.rel.rsplit('/').next().unwrap_or(&f.rel);
+        let kind = if leaf.ends_with(".css") {
+            "css"
+        } else {
+            "markdown"
+        };
+        if let Some((_, _, _, old_hash)) = known.get(&key)
+            && *old_hash == h
+        {
+            parsed.push((key, f, h, kind, Vec::new(), Vec::new()));
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        parsed.push((
+            key,
+            f,
+            h,
+            kind,
+            parse_design_file(&f.rel, &text),
+            collect_token_uses(&f.rel, &text),
+        ));
+    }
+    let tx = conn.transaction()?;
+    for (key, f, h, kind, parts, uses) in &parsed {
+        let parts = &parts[..];
+        if parts.is_empty() && known.contains_key(key) {
+            // Same content (or a file with no parsed parts): only metadata moved.
+            tx.execute(
+                "UPDATE design_files SET mtime=?1, size=?2 WHERE repo=?3 AND path=?4",
+                params![f.mtime, f.size, f.repo, f.rel],
+            )?;
+            continue;
+        }
+        tx.execute(
+            "DELETE FROM design_parts WHERE origin='design' AND repo=?1 AND path=?2",
+            params![f.repo, f.rel],
+        )?;
+        tx.execute(
+            "DELETE FROM design_token_uses WHERE repo=?1 AND path=?2",
+            params![f.repo, f.rel],
+        )?;
+        tx.execute(
+            "INSERT INTO design_files(repo, path, mtime, size, hash, kind) VALUES(?1,?2,?3,?4,?5,?6)
+             ON CONFLICT(repo, path) DO UPDATE SET mtime=excluded.mtime, size=excluded.size, hash=excluded.hash, kind=excluded.kind",
+            params![f.repo, f.rel, f.mtime, f.size, h, kind],
+        )?;
+        for part in parts {
+            insert_part(&tx, &f.repo, &f.rel, "design", part)?;
+        }
+        for (name, count) in uses {
+            tx.execute(
+                "INSERT INTO design_token_uses(repo, path, name, count) VALUES(?1,?2,?3,?4)",
+                params![f.repo, f.rel, name, count],
+            )?;
+        }
+        let _ = key;
+    }
+    for (key, (id, _, _, _)) in &known {
+        if !seen.contains(key) {
+            tx.execute(
+                "DELETE FROM design_parts WHERE origin='design' AND repo=?1 AND path=?2",
+                params![key.0, key.1],
+            )?;
+            tx.execute(
+                "DELETE FROM design_token_uses WHERE repo=?1 AND path=?2",
+                params![key.0, key.1],
+            )?;
+            tx.execute("DELETE FROM design_files WHERE id=?1", [id])?;
+        }
+    }
+    rebuild_code_components(&tx)?;
+    compute_facts(&tx, roots)?;
+    tx.execute("DELETE FROM design_notes", [])?;
+    for (repo, path, note) in notes {
+        tx.execute(
+            "INSERT INTO design_notes(repo, path, note) VALUES(?1,?2,?3)",
+            params![repo, path, note],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn place(repo: &str, path: &str) -> String {
+    if repo.is_empty() {
+        path.to_string()
+    } else {
+        format!("{repo}:{path}")
+    }
+}
+
+fn haystack(name: &str, qname: &str, value: &str, sig: &str, doc: &str, path: &str) -> String {
+    format!("{name} {qname} {value} {sig} {doc} {path}").to_ascii_lowercase()
+}
+
+fn query_words(query: &str) -> Vec<String> {
+    query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_ascii_lowercase())
+        .collect()
+}
+
+struct PassInfo {
+    id: String,
+    at: i64,
+    at_text: String,
+    kind: String,
+}
+
+fn latest_pass(store: &Store, repo: &str) -> Result<Option<PassInfo>> {
+    Ok(store
+        .conn
+        .query_row(
+            "SELECT id, at, at_text, kind FROM design_evidence
+             WHERE repo=?1 AND pass=1 ORDER BY at DESC, at_text DESC LIMIT 1",
+            params![repo],
+            |r| {
+                Ok(PassInfo {
+                    id: r.get(0)?,
+                    at: r.get(1)?,
+                    at_text: r.get(2)?,
+                    kind: r.get(3)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// Nanosecond mtime and content hash of one indexed file (code or design file).
+fn file_mtime_hash(store: &Store, repo: &str, path: &str) -> Result<Option<(i64, String)>> {
+    if let Some((mtime, hash)) = store
+        .conn
+        .query_row(
+            "SELECT mtime, hash FROM files WHERE repo=?1 AND path=?2",
+            params![repo, path],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?
+    {
+        return Ok(Some((mtime / 1_000_000, hash)));
+    }
+    Ok(store
+        .conn
+        .query_row(
+            "SELECT mtime, hash FROM design_files WHERE repo=?1 AND path=?2",
+            params![repo, path],
+            |r| Ok((r.get::<_, i64>(0)? / 1_000_000, r.get::<_, String>(1)?)),
+        )
+        .optional()?)
+}
+
+/// Newest indexed file of a repo that changed after `since_ms`, if any.
+fn repo_changed_since(
+    store: &Store,
+    repo: &str,
+    since_ms: i64,
+) -> Result<Option<(String, i64, String)>> {
+    let mut best: Option<(String, i64, String)> = None;
+    for sql in [
+        "SELECT path, mtime, hash FROM files WHERE repo=?1",
+        "SELECT path, mtime, hash FROM design_files WHERE repo=?1",
+    ] {
+        let mut st = store.conn.prepare(sql)?;
+        let rows = st.query_map(params![repo], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)? / 1_000_000,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (path, ms, hash) = row?;
+            if ms > since_ms && best.as_ref().is_none_or(|(_, b, _)| ms > *b) {
+                best = Some((path, ms, hash));
+            }
+        }
+    }
+    Ok(best)
+}
+
+fn surface_name(store: &Store, repo: &str) -> String {
+    if !repo.is_empty() {
+        return repo.to_string();
+    }
+    store
+        .root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "(root)".to_string())
+}
+
+/// Fresh / stale / unknown for a repo: a passing shot is fresh when no indexed design or code file changed after it.
+fn surface_state(store: &Store, repo: &str) -> Result<(&'static str, Option<PassInfo>)> {
+    let Some(pass) = latest_pass(store, repo)? else {
+        return Ok(("unknown", None));
+    };
+    let changed = repo_changed_since(store, repo, pass.at)?;
+    if changed.is_some() {
+        Ok(("stale", Some(pass)))
+    } else {
+        Ok(("verified", Some(pass)))
+    }
+}
+
+fn surface_lines(store: &Store, out: &mut String) -> Result<()> {
+    let mut repos: Vec<String> = {
+        let mut st = store
+            .conn
+            .prepare("SELECT DISTINCT repo FROM design_parts ORDER BY repo")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    if repos.is_empty() {
+        for r in &store.roots {
+            repos.push(r.name.clone());
+        }
+    }
+    let (mut verified, mut stale, mut unknown) = (0, 0, 0);
+    let mut lines = String::new();
+    for repo in repos {
+        let (state, pass) = surface_state(store, &repo)?;
+        match state {
+            "verified" => verified += 1,
+            "stale" => stale += 1,
+            _ => unknown += 1,
+        }
+        let name = surface_name(store, &repo);
+        match pass {
+            Some(p) if state == "stale" => {
+                let changed = repo_changed_since(store, &repo, p.at)?;
+                let detail = changed
+                    .map(|(path, ms, hash)| {
+                        format!(
+                            " shot stale since {} ({} changed; hash {hash})",
+                            format_iso_millis(ms),
+                            place(&repo, &path)
+                        )
+                    })
+                    .unwrap_or_default();
+                writeln!(lines, "  surface {name}: stale —{detail}")?;
+            }
+            Some(p) => {
+                writeln!(
+                    lines,
+                    "  surface {name}: verified — pass {} at {}",
+                    p.id, p.at_text
+                )?;
+            }
+            None => {
+                writeln!(lines, "  surface {name}: unknown — no passing ui-gate shot")?;
+            }
+        }
+    }
+    writeln!(
+        out,
+        "surfaces: verified={verified} stale={stale} unknown={unknown}"
+    )?;
+    out.push_str(&lines);
+    Ok(())
+}
+
+pub fn stats(store: &Store) -> Result<String> {
+    let total: i64 = store
+        .conn
+        .query_row("SELECT count(*) FROM design_parts", [], |r| r.get(0))?;
+    let mut out = String::new();
+    writeln!(out, "design parts: {total}")?;
+    let mut kst = store
+        .conn
+        .prepare("SELECT kind, count(*) FROM design_parts GROUP BY kind ORDER BY kind")?;
+    let kinds: Vec<(String, i64)> = kst
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    write!(out, "by kind:")?;
+    for (k, n) in &kinds {
+        write!(out, " {k}={n}")?;
+    }
+    writeln!(out)?;
+    let mut lst = store
+        .conn
+        .prepare("SELECT level, count(*) FROM design_parts GROUP BY level ORDER BY level")?;
+    let levels: Vec<(i64, i64)> = lst
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    write!(out, "by level:")?;
+    for (l, n) in &levels {
+        write!(out, " {l}={n}")?;
+    }
+    writeln!(out)?;
+    let (used, approved): (i64, i64) = store.conn.query_row(
+        "SELECT sum(CASE WHEN used_by > 0 THEN 1 ELSE 0 END), sum(CASE WHEN approved_by > 0 THEN 1 ELSE 0 END) FROM design_parts",
+        [],
+        |r| Ok((r.get::<_, Option<i64>>(0)?.unwrap_or(0), r.get::<_, Option<i64>>(1)?.unwrap_or(0))),
+    )?;
+    writeln!(out, "facts: used={used} approved={approved}")?;
+    let (records, verdicts): (i64, i64) = store.conn.query_row(
+        "SELECT coalesce(sum(kind='record'),0), coalesce(sum(kind='verdict'),0) FROM design_evidence",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let (passed, failed, shots): (i64, i64, i64) = store.conn.query_row(
+        "SELECT coalesce(sum(pass=1),0), coalesce(sum(pass=0),0), count(DISTINCT CASE WHEN id<>'' THEN id END) FROM design_evidence",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    writeln!(
+        out,
+        "evidence: records={records} verdicts={verdicts} shots={shots} pass={passed} fail={failed}"
+    )?;
+    surface_lines(store, &mut out)?;
+    let taken: i64 = store
+        .conn
+        .query_row("SELECT count(*) FROM design_taken", [], |r| r.get(0))?;
+    let misses: i64 = store
+        .conn
+        .query_row("SELECT count(*) FROM design_misses", [], |r| r.get(0))?;
+    writeln!(out, "taken: {taken} (miss receipts: {misses})")?;
+    if taken > 0 {
+        let mut tst = store.conn.prepare(
+            "SELECT repo, path, source_repo, source_path, source_chash, part FROM design_taken ORDER BY repo, path",
+        )?;
+        let rows = tst.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?;
+        for row in rows {
+            let (repo, path, srepo, spath, chash, part) = row?;
+            writeln!(
+                out,
+                "  taken {} {} from {} @ {chash}",
+                part,
+                place(&repo, &path),
+                place(&srepo, &spath)
+            )?;
+        }
+    }
+    let mut pst = store.conn.prepare(
+        "SELECT repo, path, count(*) FROM design_parts GROUP BY repo, path ORDER BY repo, path",
+    )?;
+    let paths: Vec<(String, String, i64)> = pst
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if paths.is_empty() {
+        writeln!(out, "paths: none")?;
+    } else {
+        writeln!(out, "paths:")?;
+        for (repo, path, n) in paths {
+            writeln!(out, "  {} {}", place(&repo, &path), n)?;
+        }
+    }
+    let mut fst = store
+        .conn
+        .prepare("SELECT repo, path, kind FROM design_files ORDER BY repo, path")?;
+    let files: Vec<(String, String, String)> = fst
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if files.is_empty() {
+        writeln!(out, "files: none")?;
+    } else {
+        writeln!(out, "files: {}", files.len())?;
+        for (repo, path, kind) in files {
+            writeln!(out, "  {} [{kind}]", place(&repo, &path))?;
+        }
+    }
+    let mut nst = store
+        .conn
+        .prepare("SELECT repo, path, note FROM design_notes ORDER BY repo, path, note")?;
+    let notes: Vec<(String, String, String)> = nst
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if notes.is_empty() {
+        writeln!(out, "notes: none")?;
+    } else {
+        writeln!(out, "notes:")?;
+        for (repo, path, note) in notes {
+            let where_ = if path.is_empty() {
+                repo.clone()
+            } else {
+                place(&repo, &path)
+            };
+            writeln!(out, "  {where_}: {note}")?;
+        }
+    }
+    Ok(out)
+}
+
+pub fn find(
+    store: &Store,
+    query: &str,
+    kind: Option<&str>,
+    repo: Option<&str>,
+    limit: Option<usize>,
+) -> Result<(Vec<Hit>, String)> {
+    let words = query_words(query);
+    if words.is_empty() {
+        return Ok((Vec::new(), "no match\n".into()));
+    }
+    let mut st = store.conn.prepare(
+        "SELECT repo, path, line, kind, name, qname, value, sig, doc, shape, used_by, approved_by
+         FROM design_parts ORDER BY level, repo, path, line",
+    )?;
+    let mapped = st.query_map([], |r| {
+        Ok(Hit {
+            repo: r.get(0)?,
+            path: r.get(1)?,
+            line: r.get(2)?,
+            kind: r.get(3)?,
+            name: r.get(4)?,
+            qname: r.get(5)?,
+            value: r.get(6)?,
+            sig: r.get(7)?,
+            doc: r.get(8)?,
+            shape: r.get(9)?,
+            used_by: r.get(10)?,
+            approved_by: r.get(11)?,
+        })
+    })?;
+    let mut rows: Vec<Hit> = Vec::new();
+    for hit in mapped {
+        let hit = hit?;
+        if let Some(k) = kind
+            && hit.kind != k
+        {
+            continue;
+        }
+        if let Some(r) = repo
+            && hit.repo != r
+        {
+            continue;
+        }
+        let hay = haystack(
+            &hit.name, &hit.qname, &hit.value, &hit.sig, &hit.doc, &hit.path,
+        );
+        if words.iter().all(|w| hay.contains(w)) {
+            rows.push(hit);
+        }
+    }
+    rows.sort_by(|a, b| {
+        text_score(b, &words)
+            .cmp(&text_score(a, &words))
+            .then_with(|| {
+                (b.approved_by * 4 + b.used_by * 2).cmp(&(a.approved_by * 4 + a.used_by * 2))
+            })
+            .then_with(|| a.repo.cmp(&b.repo))
+            .then_with(|| a.path.cmp(&b.path))
+            .then_with(|| a.line.cmp(&b.line))
+    });
+    rows.truncate(limit.unwrap_or(20));
+    let mut out = String::new();
+    if rows.is_empty() {
+        out.push_str("no match\n");
+    }
+    for h in &rows {
+        let text = if !h.sig.is_empty() {
+            &h.sig
+        } else if !h.value.is_empty() {
+            &h.value
+        } else {
+            &h.doc
+        };
+        let text = collapse(text);
+        let text = if text.chars().count() > 100 {
+            format!("{}…", text.chars().take(99).collect::<String>())
+        } else {
+            text
+        };
+        writeln!(
+            out,
+            "{}:{} {} {}  {}{}",
+            place(&h.repo, &h.path),
+            h.line,
+            h.kind,
+            h.name,
+            text,
+            facts_suffix(h)
+        )?;
+    }
+    Ok((rows, out))
+}
+
+fn text_score(h: &Hit, words: &[String]) -> i64 {
+    let name = h.name.to_ascii_lowercase();
+    let qname = h.qname.to_ascii_lowercase();
+    let path = h.path.to_ascii_lowercase();
+    let value = h.value.to_ascii_lowercase();
+    let sig = h.sig.to_ascii_lowercase();
+    let doc = h.doc.to_ascii_lowercase();
+    let mut score = 0;
+    for w in words {
+        if name == *w {
+            score += 12;
+        } else if name.contains(w) {
+            score += 8;
+        }
+        if qname.contains(w) {
+            score += 4;
+        }
+        if path.contains(w) {
+            score += 2;
+        }
+        if value.contains(w) {
+            score += 3;
+        }
+        if sig.contains(w) {
+            score += 2;
+        }
+        if doc.contains(w) {
+            score += 1;
+        }
+    }
+    score
+}
+
+fn facts_suffix(h: &Hit) -> String {
+    if h.used_by == 0 && h.approved_by == 0 {
+        return String::new();
+    }
+    let mut parts = Vec::new();
+    if h.used_by > 0 {
+        parts.push(format!("used_by={}", h.used_by));
+    }
+    if h.approved_by > 0 {
+        parts.push(format!("approved_by={}", h.approved_by));
+    }
+    format!("  [{}]", parts.join(" "))
+}
+
+pub fn show(store: &Store, at: &str) -> Result<String> {
+    let needle = at.trim();
+    let mut st = store.conn.prepare(
+        "SELECT repo, path, line, kind, name, qname, value, sig, doc, shape, used_by, approved_by
+         FROM design_parts
+         WHERE lower(name)=lower(?1) OR lower(qname)=lower(?1)
+         ORDER BY level, repo, path, line LIMIT 20",
+    )?;
+    let rows: Vec<Hit> = st
+        .query_map([needle], |r| {
+            Ok(Hit {
+                repo: r.get(0)?,
+                path: r.get(1)?,
+                line: r.get(2)?,
+                kind: r.get(3)?,
+                name: r.get(4)?,
+                qname: r.get(5)?,
+                value: r.get(6)?,
+                sig: r.get(7)?,
+                doc: r.get(8)?,
+                shape: r.get(9)?,
+                used_by: r.get(10)?,
+                approved_by: r.get(11)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    if rows.is_empty() {
+        return Ok(format!("no design part matches {needle}\n"));
+    }
+    let mut out = String::new();
+    for h in &rows {
+        let copies: i64 = store.conn.query_row(
+            "SELECT count(*) FROM design_parts WHERE kind=?1 AND shape=?2",
+            params![h.kind, h.shape],
+            |r| r.get(0),
+        )?;
+        writeln!(
+            out,
+            "{} {}  {}:{}",
+            h.kind,
+            h.name,
+            place(&h.repo, &h.path),
+            h.line
+        )?;
+        if !h.value.is_empty() {
+            writeln!(out, "  value: {}", h.value)?;
+        }
+        if !h.sig.is_empty() {
+            writeln!(out, "  sig: {}", h.sig)?;
+        }
+        if !h.doc.is_empty() {
+            let doc = collapse(&h.doc);
+            let doc = if doc.chars().count() > 300 {
+                format!("{}…", doc.chars().take(299).collect::<String>())
+            } else {
+                doc
+            };
+            writeln!(out, "  doc: {doc}")?;
+        }
+        writeln!(
+            out,
+            "  facts: used_by={} approved_by={}",
+            h.used_by, h.approved_by
+        )?;
+        writeln!(out, "  shape: {} ({copies} copies)", h.shape)?;
+        let changed = file_mtime_hash(store, &h.repo, &h.path)?;
+        match latest_pass(store, &h.repo)? {
+            Some(pass) => {
+                let stale = changed
+                    .as_ref()
+                    .filter(|(ms, _)| *ms > pass.at)
+                    .map(|(ms, hash)| (*ms, hash.clone()));
+                if let Some((ms, hash)) = stale {
+                    writeln!(
+                        out,
+                        "  shot stale since {} ({} changed; hash {hash})",
+                        format_iso_millis(ms),
+                        place(&h.repo, &h.path)
+                    )?;
+                } else {
+                    writeln!(out, "  shot: pass {} at {} (fresh)", pass.id, pass.at_text)?;
+                }
+            }
+            None => writeln!(out, "  shot: none (unknown)")?,
+        }
+        if let Some((srepo, spath, chash, part, rules, evidence, at)) = store
+            .conn
+            .query_row(
+                "SELECT source_repo, source_path, source_chash, part, rules, evidence, at
+                 FROM design_taken WHERE repo=?1 AND path=?2",
+                params![h.repo, h.path],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, i64>(6)?,
+                    ))
+                },
+            )
+            .optional()?
+        {
+            writeln!(
+                out,
+                "  taken_from: {} @ {chash} (part {part}, {})",
+                place(&srepo, &spath),
+                format_iso_millis(at)
+            )?;
+            if !rules.is_empty() {
+                writeln!(out, "  taken_rules: {rules}")?;
+            }
+            if !evidence.is_empty() {
+                writeln!(out, "  taken_evidence: {evidence}")?;
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn map(store: &Store, target: Option<&str>) -> Result<String> {
+    let mut st = store.conn.prepare(
+        "SELECT repo, path, line, level, kind, name, qname, value, sig, doc, shape FROM design_parts ORDER BY level, repo, path, line",
+    )?;
+    let all = st
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, String>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, String>(10)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows: Vec<_> = all
+        .into_iter()
+        .filter(|(repo, path, _, _, _, _, _, _, _, _, _)| match target {
+            None => true,
+            Some(t) => repo == t || path.starts_with(t) || place(repo, path).starts_with(t),
+        })
+        .collect();
+    if rows.is_empty() {
+        return Ok(match target {
+            Some(t) => format!("no design parts for {t}\n"),
+            None => "no design parts\n".into(),
+        });
+    }
+    let mut out = String::new();
+    let mut repos: BTreeMap<String, usize> = BTreeMap::new();
+    for (repo, ..) in &rows {
+        *repos.entry(repo.clone()).or_default() += 1;
+    }
+    if let Some(t) = target {
+        writeln!(out, "design map {t}: {} parts", rows.len())?;
+    } else {
+        write!(out, "design map: {} parts", rows.len())?;
+        for (repo, n) in &repos {
+            if !repo.is_empty() {
+                write!(out, " {repo}={n}")?;
+            }
+        }
+        writeln!(out)?;
+    }
+    for (level, label) in [
+        (1i64, "tokens"),
+        (2, "components"),
+        (3, "patterns and rules"),
+    ] {
+        let group: Vec<_> = rows.iter().filter(|r| r.3 == level).collect();
+        if group.is_empty() {
+            continue;
+        }
+        writeln!(out, "{label} ({}):", group.len())?;
+        for (repo, path, line, _, kind, name, _, value, sig, _, _) in group {
+            let text = collapse(if !sig.is_empty() { sig } else { value });
+            let text = if text.chars().count() > 80 {
+                format!("{}…", text.chars().take(79).collect::<String>())
+            } else {
+                text
+            };
+            writeln!(
+                out,
+                "  {} {}  {}:{}  {}",
+                kind,
+                name,
+                place(repo, path),
+                line,
+                text
+            )?;
+        }
+    }
+    Ok(out)
+}
+
+fn group_key(kind: &str, name: &str, shape: &str) -> String {
+    if kind == "token" {
+        format!("token:{}", name.to_ascii_lowercase())
+    } else if shape.is_empty() {
+        format!("{kind}:name:{}", name.to_ascii_lowercase())
+    } else {
+        format!("{kind}:shape:{shape}")
+    }
+}
+
+fn duplicate_groups(
+    store: &Store,
+    filter: Option<&str>,
+    kind: Option<&str>,
+) -> Result<Vec<(String, Vec<Hit>)>> {
+    let mut st = store.conn.prepare(
+        "SELECT repo, path, line, kind, name, qname, value, sig, doc, shape, used_by, approved_by
+         FROM design_parts ORDER BY repo, path, line",
+    )?;
+    let rows: Vec<Hit> = st
+        .query_map([], |r| {
+            Ok(Hit {
+                repo: r.get(0)?,
+                path: r.get(1)?,
+                line: r.get(2)?,
+                kind: r.get(3)?,
+                name: r.get(4)?,
+                qname: r.get(5)?,
+                value: r.get(6)?,
+                sig: r.get(7)?,
+                doc: r.get(8)?,
+                shape: r.get(9)?,
+                used_by: r.get(10)?,
+                approved_by: r.get(11)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let words = filter.map(query_words).unwrap_or_default();
+    let matches = |h: &Hit| -> bool {
+        if words.is_empty() {
+            return true;
+        }
+        let hay = haystack(&h.name, &h.qname, &h.value, &h.sig, &h.doc, &h.path);
+        words.iter().all(|w| hay.contains(w))
+    };
+    let mut seen: HashSet<(String, String, String, String, i64)> = HashSet::new();
+    let mut groups: BTreeMap<String, Vec<Hit>> = BTreeMap::new();
+    for h in rows {
+        // Shared class names (active/on/field) are CSS state noise unless explicitly asked for.
+        match kind {
+            Some(k) if h.kind != k => continue,
+            None if h.kind == "class" => continue,
+            _ => {}
+        }
+        // A token or class repeated in one file is one definition, not several copies.
+        let dedupe_key = if matches!(h.kind.as_str(), "class" | "token") {
+            (
+                h.kind.clone(),
+                h.repo.clone(),
+                h.path.clone(),
+                h.name.clone(),
+                0,
+            )
+        } else {
+            (
+                h.kind.clone(),
+                h.repo.clone(),
+                h.path.clone(),
+                h.name.clone(),
+                h.line,
+            )
+        };
+        if !seen.insert(dedupe_key) {
+            continue;
+        }
+        groups
+            .entry(group_key(&h.kind, &h.name, &h.shape))
+            .or_default()
+            .push(h);
+    }
+    let mut out: Vec<(String, Vec<Hit>)> = groups
+        .into_iter()
+        .filter(|(_, members)| {
+            members.len() > 1 && (words.is_empty() || members.iter().any(matches))
+        })
+        .collect();
+    out.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+    Ok(out)
+}
+
+pub fn dups(store: &Store, kind: Option<&str>) -> Result<String> {
+    render_groups(duplicate_groups(store, None, kind)?)
+}
+
+pub fn same(store: &Store, query: &str, kind: Option<&str>) -> Result<String> {
+    let groups = duplicate_groups(store, Some(query), kind)?;
+    if groups.is_empty() {
+        return Ok(format!("no duplicates match {query}\n"));
+    }
+    render_groups(groups)
+}
+
+fn render_groups(groups: Vec<(String, Vec<Hit>)>) -> Result<String> {
+    let mut out = String::new();
+    if groups.is_empty() {
+        out.push_str("no duplicates\n");
+        return Ok(out);
+    }
+    for (key, members) in groups {
+        writeln!(out, "{} ({}):", key, members.len())?;
+        for h in &members {
+            let text = collapse(if !h.value.is_empty() {
+                &h.value
+            } else {
+                &h.sig
+            });
+            writeln!(
+                out,
+                "  {} {}  {}:{}  {}{}",
+                h.kind,
+                h.name,
+                place(&h.repo, &h.path),
+                h.line,
+                text,
+                facts_suffix(h)
+            )?;
+        }
+    }
+    Ok(out)
+}
+
+// ---------- D4: guard with miss receipts ----------
+
+fn resolve_candidate_file(store: &Store, raw: &Path) -> Result<Option<(String, String, PathBuf)>> {
+    let abs = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(raw)
+    };
+    let Ok(abs) = abs.canonicalize() else {
+        return Ok(None);
+    };
+    for root in &store.roots {
+        let rp = root
+            .path
+            .canonicalize()
+            .unwrap_or_else(|_| root.path.clone());
+        if let Ok(rel) = abs.strip_prefix(&rp) {
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            if crate::design::is_design_file(&rel)
+                || crate::design::is_unsupported_design_file(&rel)
+                || is_code_file(&rel)
+            {
+                return Ok(Some((root.name.clone(), rel, abs)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn is_code_file(rel: &str) -> bool {
+    let leaf = rel.rsplit('/').next().unwrap_or(rel);
+    leaf.ends_with(".tsx")
+        || leaf.ends_with(".jsx")
+        || leaf.ends_with(".ts")
+        || leaf.ends_with(".js")
+}
+
+fn staged_design_files() -> Result<Vec<PathBuf>> {
+    let out = std::process::Command::new("git")
+        .args(["diff", "--cached", "--name-only", "--diff-filter=ACMR"])
+        .output()
+        .map_err(|e| anyhow::anyhow!("guard: no --file given and git could not run: {e}"))?;
+    if !out.status.success() {
+        bail!(
+            "guard: git diff --cached failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(PathBuf::from)
+        .collect())
+}
+
+/// Check changed/staged files for new design parts that copy an existing token, component or pattern.
+/// A recorded miss receipt (`--receipt "why this is different"`) lets the same candidate pass later.
+pub fn guard(
+    store: &Store,
+    files: &[PathBuf],
+    staged: bool,
+    receipt: Option<&str>,
+) -> Result<(String, bool)> {
+    let _ = staged;
+    let raw_paths: Vec<PathBuf> = if !files.is_empty() {
+        files.to_vec()
+    } else {
+        let git_paths = staged_design_files()?;
+        if git_paths.is_empty() {
+            return Ok(("guard: ok (no staged design files)\n".into(), true));
+        }
+        git_paths
+    };
+    let mut locations: Vec<(String, String, PathBuf)> = Vec::new();
+    for raw in &raw_paths {
+        if let Some(loc) = resolve_candidate_file(store, raw)?
+            && !locations.iter().any(|(r, p, _)| r == &loc.0 && p == &loc.1)
+        {
+            locations.push(loc);
+        }
+    }
+    if locations.is_empty() {
+        return Ok((
+            "guard: ok (no indexed design files to check)\n".into(),
+            true,
+        ));
+    }
+    let all: Vec<Hit> = {
+        let mut st = store.conn.prepare(
+            "SELECT repo, path, line, kind, name, qname, value, sig, doc, shape, used_by, approved_by
+             FROM design_parts WHERE kind IN ('token','component','pattern')
+             ORDER BY level, repo, path, line",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(Hit {
+                repo: r.get(0)?,
+                path: r.get(1)?,
+                line: r.get(2)?,
+                kind: r.get(3)?,
+                name: r.get(4)?,
+                qname: r.get(5)?,
+                value: r.get(6)?,
+                sig: r.get(7)?,
+                doc: r.get(8)?,
+                shape: r.get(9)?,
+                used_by: r.get(10)?,
+                approved_by: r.get(11)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut ok = String::new();
+    let mut refused_out = String::new();
+    let mut refused = false;
+    for (repo, path, _abs) in &locations {
+        let cands: Vec<&Hit> = all
+            .iter()
+            .filter(|h| &h.repo == repo && &h.path == path)
+            .collect();
+        for c in cands {
+            let key = group_key(&c.kind, &c.name, &c.shape);
+            let mut others: Vec<&Hit> = all
+                .iter()
+                .filter(|h| {
+                    !(h.repo == c.repo && h.path == c.path)
+                        && group_key(&h.kind, &h.name, &h.shape) == key
+                        && !(c.kind == "token"
+                            && h.repo == c.repo
+                            && ((c.path.ends_with("DESIGN.md") && h.path.ends_with(".css"))
+                                || (c.path.ends_with(".css") && h.path.ends_with("DESIGN.md"))))
+                })
+                .collect();
+            if others.is_empty() {
+                continue;
+            }
+            others.sort_by(|a, b| {
+                (b.approved_by * 4 + b.used_by * 2)
+                    .cmp(&(a.approved_by * 4 + a.used_by * 2))
+                    .then_with(|| a.repo.cmp(&b.repo))
+                    .then_with(|| a.path.cmp(&b.path))
+                    .then_with(|| a.line.cmp(&b.line))
+            });
+            let chash: String = store.conn.query_row(
+                "SELECT chash FROM design_parts WHERE repo=?1 AND path=?2 AND kind=?3 AND name=?4 AND line=?5 LIMIT 1",
+                params![c.repo, c.path, c.kind, c.name, c.line],
+                |r| r.get(0),
+            )?;
+            if let Some(reason) = receipt {
+                store.conn.execute(
+                    "INSERT INTO design_misses(candidate_chash, shape, reason, path, at)
+                     VALUES(?1,?2,?3,?4,?5)
+                     ON CONFLICT(candidate_chash, shape) DO UPDATE SET reason=excluded.reason, path=excluded.path, at=excluded.at",
+                    params![chash, c.shape, reason, place(&c.repo, &c.path), now_millis()],
+                )?;
+                writeln!(
+                    ok,
+                    "guard: miss receipt recorded for {} {} ({}) — {}",
+                    c.kind,
+                    c.name,
+                    place(&c.repo, &c.path),
+                    reason
+                )?;
+                continue;
+            }
+            let existing: Option<String> = store
+                .conn
+                .query_row(
+                    "SELECT reason FROM design_misses WHERE candidate_chash=?1 AND shape=?2",
+                    params![chash, c.shape],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(reason) = existing {
+                writeln!(
+                    ok,
+                    "guard: passes with miss receipt — {} {} ({}): {}",
+                    c.kind,
+                    c.name,
+                    place(&c.repo, &c.path),
+                    reason
+                )?;
+                continue;
+            }
+            refused = true;
+            let orig = others[0];
+            let into = if c.repo.is_empty() { "." } else { &c.repo };
+            writeln!(
+                refused_out,
+                "guard: refused — {} {} at {}:{} copies {}:{} ({} copies, used_by={} approved_by={})",
+                c.kind,
+                c.name,
+                place(&c.repo, &c.path),
+                c.line,
+                place(&orig.repo, &orig.path),
+                orig.line,
+                others.len() + 1,
+                orig.used_by,
+                orig.approved_by
+            )?;
+            writeln!(
+                refused_out,
+                "  take: brickyard design take {} --into {into}",
+                c.name
+            )?;
+            writeln!(
+                refused_out,
+                "  or record a miss: brickyard design guard --file {} --receipt \"why this is different\"",
+                place(&c.repo, &c.path)
+            )?;
+        }
+    }
+    if refused {
+        let mut out = String::new();
+        out.push_str(&ok);
+        out.push_str(&refused_out);
+        return Ok((out, false));
+    }
+    if ok.is_empty() {
+        ok.push_str("guard: ok (no design copies)\n");
+    }
+    Ok((ok, true))
+}
+
+// ---------- D4: take with closure, rules, verdicts and provenance ----------
+
+struct TakePart {
+    repo: String,
+    path: String,
+    line: i64,
+    kind: String,
+    name: String,
+    value: String,
+    sig: String,
+    doc: String,
+    chash: String,
+}
+
+struct TokenDef {
+    name: String,
+    value: String,
+    repo: String,
+    path: String,
+    line: i64,
+}
+
+struct RuleRow {
+    name: String,
+    repo: String,
+    path: String,
+    line: i64,
+    doc: String,
+}
+
+struct Target {
+    repo: String,
+    path: PathBuf,
+}
+
+fn lookup_part(store: &Store, at: &str) -> Result<Option<TakePart>> {
+    let needle = at.trim();
+    Ok(store
+        .conn
+        .query_row(
+            "SELECT repo, path, line, kind, name, value, sig, doc, chash
+             FROM design_parts
+             WHERE lower(name)=lower(?1) OR lower(qname)=lower(?1) OR lower(qname) LIKE '%.' || lower(?1)
+             ORDER BY CASE kind WHEN 'component' THEN 0 WHEN 'token' THEN 1 WHEN 'pattern' THEN 2 ELSE 3 END,
+               (approved_by*4 + used_by*2) DESC, repo, path, line LIMIT 1",
+            params![needle],
+            |r| {
+                Ok(TakePart {
+                    repo: r.get(0)?,
+                    path: r.get(1)?,
+                    line: r.get(2)?,
+                    kind: r.get(3)?,
+                    name: r.get(4)?,
+                    value: r.get(5)?,
+                    sig: r.get(6)?,
+                    doc: r.get(7)?,
+                    chash: r.get(8)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+fn resolve_target(store: &Store, into: &str) -> Result<Target> {
+    if let Some(root) = store
+        .roots
+        .iter()
+        .find(|r| !r.name.is_empty() && r.name == into)
+    {
+        return Ok(Target {
+            repo: root.name.clone(),
+            path: root.path.clone(),
+        });
+    }
+    let p = PathBuf::from(into);
+    let p = if p.is_absolute() {
+        p
+    } else {
+        std::env::current_dir()?.join(p)
+    };
+    let canon = p.canonicalize().map_err(|_| {
+        anyhow::anyhow!("unknown product `{into}` (no indexed root or directory by that name)")
+    })?;
+    if !canon.is_dir() {
+        bail!("take --into needs a product directory: {}", canon.display());
+    }
+    let repo = store
+        .roots
+        .iter()
+        .find(|r| r.path.canonicalize().map(|p| p == canon).unwrap_or(false))
+        .map(|r| r.name.clone())
+        .or_else(|| {
+            // A per-root store has one empty root name.
+            if let [only] = &store.roots[..]
+                && only.name.is_empty()
+                && only
+                    .path
+                    .canonicalize()
+                    .map(|p| p == canon)
+                    .unwrap_or(false)
+            {
+                Some(String::new())
+            } else {
+                None
+            }
+        })
+        .or_else(|| canon.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| into.to_string());
+    Ok(Target { repo, path: canon })
+}
+
+fn target_lang(store: &Store, target: &Target) -> Result<String> {
+    if let Some(kind) = store
+        .conn
+        .query_row(
+            "SELECT kind FROM modules WHERE repo=?1 ORDER BY kind LIMIT 1",
+            params![target.repo],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+    {
+        return Ok(match kind.as_str() {
+            "npm" => "js".into(),
+            "cargo" => "rust".into(),
+            "python" => "python".into(),
+            "dotnet" => "dotnet".into(),
+            other => other.into(),
+        });
+    }
+    for (name, lang) in [
+        ("Cargo.toml", "rust"),
+        ("pyproject.toml", "python"),
+        ("package.json", "js"),
+        ("tsconfig.json", "js"),
+    ] {
+        if target.path.join(name).is_file() {
+            return Ok(lang.to_string());
+        }
+    }
+    let js_code: Option<i64> = store
+        .conn
+        .query_row(
+            "SELECT count(*) FROM files WHERE repo=?1 AND (path LIKE '%.tsx' OR path LIKE '%.jsx' OR path LIKE '%.ts' OR path LIKE '%.js')",
+            params![target.repo],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if js_code.unwrap_or(0) > 0 {
+        return Ok("js".into());
+    }
+    if let Ok(entries) = std::fs::read_dir(&target.path) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".csproj") {
+                return Ok("dotnet".into());
+            }
+        }
+    }
+    Ok("unknown".into())
+}
+
+fn source_lang(part: &TakePart) -> &'static str {
+    let leaf = part.path.rsplit('/').next().unwrap_or(&part.path);
+    if leaf.ends_with(".tsx")
+        || leaf.ends_with(".jsx")
+        || leaf.ends_with(".ts")
+        || leaf.ends_with(".js")
+    {
+        "js"
+    } else {
+        "unknown"
+    }
+}
+
+fn root_for<'a>(store: &'a Store, repo: &str) -> &'a Path {
+    store
+        .roots
+        .iter()
+        .find(|r| r.name == repo)
+        .map_or(store.root.as_path(), |r| r.path.as_path())
+}
+
+fn component_snippet(store: &Store, part: &TakePart) -> Result<String> {
+    let text = std::fs::read_to_string(root_for(store, &part.repo).join(&part.path))?;
+    let lines: Vec<&str> = text.lines().collect();
+    let bounds: Option<(i64, i64)> = store
+        .conn
+        .query_row(
+            "SELECT p.start_line, p.end_line FROM parts p JOIN files f ON f.id=p.file_id
+             WHERE f.repo=?1 AND f.path=?2 AND p.name=?3
+             ORDER BY abs(p.start_line-?4) LIMIT 1",
+            params![part.repo, part.path, part.name, part.line],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let (start, end) = bounds.unwrap_or((part.line, part.line));
+    let start = (start.max(1) as usize).min(lines.len().max(1));
+    let end = (end.max(start as i64) as usize).min(lines.len());
+    if lines.is_empty() {
+        return Ok(if part.sig.is_empty() {
+            part.value.clone()
+        } else {
+            part.sig.clone()
+        });
+    }
+    Ok(lines[start - 1..end].join("\n"))
+}
+
+fn token_defs(store: &Store, part: &TakePart, snippet: &str) -> Result<Vec<TokenDef>> {
+    let mut names: Vec<String> = {
+        let mut st = store.conn.prepare(
+            "SELECT DISTINCT name FROM design_token_uses WHERE repo=?1 AND path=?2 ORDER BY name",
+        )?;
+        let rows = st.query_map(params![part.repo, part.path], |r| r.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut rest = snippet;
+    while let Some(pos) = rest.find("var(--") {
+        let after = &rest[pos + 4..];
+        let len = after
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            .map(char::len_utf8)
+            .sum::<usize>();
+        if len > 2 {
+            let name = after[..len].to_string();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        rest = &after[len.max(1)..];
+    }
+    let mut out = Vec::new();
+    for name in names {
+        let found: Option<(String, String, i64, String)> = store
+            .conn
+            .query_row(
+                "SELECT repo, path, line, value FROM design_parts WHERE kind='token' AND name=?1
+                 ORDER BY CASE WHEN repo=?2 THEN 0 ELSE 1 END, CASE WHEN path=?3 THEN 0 ELSE 1 END,
+                   approved_by DESC, used_by DESC, repo, path, line LIMIT 1",
+                params![name, part.repo, part.path],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        if let Some((repo, path, line, value)) = found {
+            out.push(TokenDef {
+                name,
+                value,
+                repo,
+                path,
+                line,
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn rules_for(store: &Store, part: &TakePart, limit: usize) -> Result<Vec<RuleRow>> {
+    let mut words: Vec<String> = query_words(&part.name);
+    words.extend(query_words(&part.kind));
+    let mut st = store.conn.prepare(
+        "SELECT name, repo, path, line, doc FROM design_parts WHERE kind='rule' ORDER BY repo, path, line",
+    )?;
+    let rows = st.query_map([], |r| {
+        Ok(RuleRow {
+            name: r.get(0)?,
+            repo: r.get(1)?,
+            path: r.get(2)?,
+            line: r.get(3)?,
+            doc: r.get(4)?,
+        })
+    })?;
+    let mut scored: Vec<(usize, RuleRow)> = Vec::new();
+    for row in rows {
+        let rule = row?;
+        let hay = format!("{} {}", rule.name, rule.doc).to_ascii_lowercase();
+        let score = words
+            .iter()
+            .filter(|w| w.len() >= 3 && hay.contains(w.as_str()))
+            .count();
+        scored.push((score, rule));
+    }
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.repo.cmp(&b.1.repo))
+            .then_with(|| a.1.path.cmp(&b.1.path))
+            .then_with(|| a.1.line.cmp(&b.1.line))
+    });
+    Ok(scored.into_iter().take(limit).map(|(_, r)| r).collect())
+}
+
+type EvidenceRow = (String, String, String);
+type TestMatch = (String, String, String, i64);
+
+fn evidence_for(store: &Store, repo: &str) -> Result<(i64, Vec<EvidenceRow>)> {
+    let count: i64 = store.conn.query_row(
+        "SELECT count(*) FROM design_evidence WHERE repo=?1 AND pass=1",
+        params![repo],
+        |r| r.get(0),
+    )?;
+    let mut st = store.conn.prepare(
+        "SELECT id, at_text, file FROM design_evidence WHERE repo=?1 AND pass=1
+         ORDER BY at DESC, at_text DESC LIMIT 3",
+    )?;
+    let rows = st.query_map(params![repo], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    let list = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok((count, list))
+}
+
+fn tests_for(store: &Store, part: &TakePart) -> Result<Vec<TestMatch>> {
+    let mut st = store.conn.prepare(
+        "SELECT DISTINCT f.repo, f.path, p.name, p.start_line
+         FROM refs r JOIN parts p ON p.id=r.part_id JOIN files f ON f.id=p.file_id
+         WHERE r.name=?1 AND (lower(f.path) LIKE '%test%' OR lower(p.name) LIKE '%test%')
+         ORDER BY f.repo, f.path LIMIT 5",
+    )?;
+    let rows = st.query_map(params![part.name], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, i64>(3)?,
+        ))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn ensure_design_token(target_root: &Path, name: &str, value: &str) -> Result<Option<String>> {
+    let path = target_root.join("DESIGN.md");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    if text.contains(name) {
+        return Ok(None);
+    }
+    let row = format!("| `{name}` | `{value}` |");
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    if lines.is_empty() {
+        lines = vec![
+            "# Design".into(),
+            String::new(),
+            "## Tokens".into(),
+            String::new(),
+            "| Token | Value |".into(),
+            "|---|---|".into(),
+            row,
+        ];
+    } else if let Some(head) = lines.iter().position(|l| l.trim() == "## Tokens") {
+        let mut last_table = None;
+        let mut i = head + 1;
+        while i < lines.len() && !lines[i].trim_start().starts_with("## ") {
+            if lines[i].trim_start().starts_with('|') {
+                last_table = Some(i);
+            }
+            i += 1;
+        }
+        let insert_at = if let Some(t) = last_table {
+            t + 1
+        } else {
+            lines.insert(head + 1, String::new());
+            lines.insert(head + 2, "| Token | Value |".into());
+            lines.insert(head + 3, "|---|---|".into());
+            head + 4
+        };
+        lines.insert(insert_at, row);
+    } else {
+        lines.extend([
+            String::new(),
+            "## Tokens".into(),
+            String::new(),
+            "| Token | Value |".into(),
+            "|---|---|".into(),
+            row,
+        ]);
+    }
+    let mut out = lines.join("\n");
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    std::fs::write(&path, out)?;
+    Ok(Some("DESIGN.md".into()))
+}
+
+fn ensure_css_token(
+    target_root: &Path,
+    existing_rel: Option<&str>,
+    name: &str,
+    value: &str,
+) -> Result<Option<String>> {
+    let rel = existing_rel.unwrap_or("styles/tokens.css").to_string();
+    let path = target_root.join(&rel);
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    if text.contains(name) {
+        return Ok(None);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let block = if text.trim().is_empty() {
+        format!(":root {{\n  {name}: {value};\n}}\n")
+    } else {
+        format!("{}\n:root {{\n  {name}: {value};\n}}\n", text.trim_end())
+    };
+    std::fs::write(&path, block)?;
+    Ok(Some(rel))
+}
+
+fn place_tokens(store: &Store, target: &Target, tokens: &[TokenDef]) -> Result<Vec<String>> {
+    let existing_css: Option<String> = store
+        .conn
+        .query_row(
+            "SELECT path FROM design_files WHERE repo=?1 AND path LIKE '%.css' ORDER BY path LIMIT 1",
+            params![target.repo],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let mut placed = Vec::new();
+    for t in tokens {
+        let wrote = if t.name.starts_with("--") {
+            ensure_css_token(&target.path, existing_css.as_deref(), &t.name, &t.value)?
+        } else {
+            ensure_design_token(&target.path, &t.name, &t.value)?
+        };
+        if let Some(rel) = wrote {
+            placed.push(format!(
+                "{} -> {} (from {}:{})",
+                t.name,
+                rel,
+                place(&t.repo, &t.path),
+                t.line
+            ));
+        }
+    }
+    Ok(placed)
+}
+
+struct BriefInput<'a> {
+    part: &'a TakePart,
+    target: &'a Target,
+    source_lang: &'a str,
+    target_lang: &'a str,
+    tokens: &'a [TokenDef],
+    rules: &'a [RuleRow],
+    approved: i64,
+    evidence: &'a [EvidenceRow],
+    tests: &'a [TestMatch],
+}
+
+fn render_brief(input: BriefInput<'_>) -> Result<String> {
+    let BriefInput {
+        part,
+        target,
+        source_lang,
+        target_lang,
+        tokens,
+        rules,
+        approved,
+        evidence,
+        tests,
+    } = input;
+    let mut out = String::new();
+    writeln!(
+        out,
+        "porting brief: {} ({}) -> {} ({target_lang}; source {source_lang})",
+        part.name, part.kind, target.repo
+    )?;
+    writeln!(
+        out,
+        "source: {}:{}",
+        place(&part.repo, &part.path),
+        part.line
+    )?;
+    if !part.sig.is_empty() {
+        writeln!(out, "sig: {}", collapse(&part.sig))?;
+    } else if !part.value.is_empty() {
+        writeln!(out, "value: {}", collapse(&part.value))?;
+    }
+    if !part.doc.is_empty() {
+        writeln!(out, "doc: {}", collapse(&part.doc))?;
+    }
+    if !tokens.is_empty() {
+        writeln!(out, "tokens ({}):", tokens.len())?;
+        for t in tokens {
+            writeln!(
+                out,
+                "  {} = {}  {}:{}",
+                t.name,
+                collapse(&t.value),
+                place(&t.repo, &t.path),
+                t.line
+            )?;
+        }
+    }
+    if !rules.is_empty() {
+        writeln!(out, "taste rules ({}):", rules.len())?;
+        for r in rules {
+            let doc = collapse(&r.doc);
+            let doc = if doc.chars().count() > 120 {
+                format!("{}…", doc.chars().take(119).collect::<String>())
+            } else {
+                doc
+            };
+            writeln!(
+                out,
+                "  {}  {}:{}  {}",
+                r.name,
+                place(&r.repo, &r.path),
+                r.line,
+                doc
+            )?;
+        }
+    }
+    writeln!(out, "verdicts: approved_by={approved}")?;
+    for (id, at, file) in evidence {
+        writeln!(
+            out,
+            "  pass {id} at {at} {}",
+            if file.is_empty() { "" } else { file }
+        )?;
+    }
+    if tests.is_empty() {
+        writeln!(out, "tests: none indexed")?;
+    } else {
+        writeln!(out, "tests:")?;
+        for (repo, path, name, line) in tests {
+            writeln!(out, "  {name}  {}:{line}", place(repo, path))?;
+        }
+    }
+    Ok(out)
+}
+
+pub fn take(store: &Store, at: &str, into: &str, brief: bool) -> Result<String> {
+    let part =
+        lookup_part(store, at)?.ok_or_else(|| anyhow::anyhow!("no design part matches {at}"))?;
+    let target = resolve_target(store, into)?;
+    let tlang = target_lang(store, &target)?;
+    let slang = source_lang(&part);
+    let rules = rules_for(store, &part, 8)?;
+    let (approved, evidence) = evidence_for(store, &part.repo)?;
+    let tests = tests_for(store, &part)?;
+    let snippet = if part.kind == "component" && slang == "js" {
+        component_snippet(store, &part)?
+    } else {
+        part.sig.clone()
+    };
+    let tokens = token_defs(store, &part, &snippet)?;
+
+    let same_language = part.kind == "component" && slang == "js" && tlang == "js";
+    let write_component = same_language && !brief;
+    let write_token = part.kind == "token" && !brief;
+
+    if !write_component && !write_token {
+        return render_brief(BriefInput {
+            part: &part,
+            target: &target,
+            source_lang: slang,
+            target_lang: &tlang,
+            tokens: &tokens,
+            rules: &rules,
+            approved,
+            evidence: &evidence,
+            tests: &tests,
+        });
+    }
+
+    let rules_text = rules
+        .iter()
+        .map(|r| format!("{} ({})", r.name, place(&r.repo, &r.path)))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let evidence_text = if evidence.is_empty() {
+        format!("approved_by={approved}")
+    } else {
+        format!(
+            "approved_by={approved}; latest pass {} at {}",
+            evidence[0].0, evidence[0].1
+        )
+    };
+    let mut placed_tokens: Vec<String> = Vec::new();
+    let record_path;
+    let mut out = String::new();
+    if write_component {
+        let leaf = part.name.rsplit('.').next().unwrap_or(&part.name);
+        let safe: String = leaf
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let ext = part
+            .path
+            .rsplit_once('.')
+            .map(|(_, e)| e)
+            .filter(|e| matches!(*e, "tsx" | "jsx" | "ts" | "js"))
+            .unwrap_or("tsx");
+        let rel = format!("src/components/{safe}.{ext}");
+        let dest = target.path.join(&rel);
+        let content = format!(
+            "// taken_from {} @ {}\n{}\n",
+            place(&part.repo, &part.path),
+            part.chash,
+            snippet.trim_end()
+        );
+        if dest.exists() {
+            let old = std::fs::read_to_string(&dest).unwrap_or_default();
+            if old.trim() != content.trim() {
+                bail!(
+                    "take: target file already exists and differs: {}",
+                    dest.display()
+                );
+            }
+        } else {
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&dest, &content)?;
+        }
+        placed_tokens = place_tokens(store, &target, &tokens)?;
+        record_path = rel;
+        writeln!(
+            out,
+            "take: {} (component) -> {} ({tlang})\n  wrote: {}",
+            part.name, target.repo, record_path
+        )?;
+    } else {
+        let wrote = if part.name.starts_with("--") {
+            let existing_css: Option<String> = store
+                .conn
+                .query_row(
+                    "SELECT path FROM design_files WHERE repo=?1 AND path LIKE '%.css' ORDER BY path LIMIT 1",
+                    params![target.repo],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            ensure_css_token(
+                &target.path,
+                existing_css.as_deref(),
+                &part.name,
+                &part.value,
+            )?
+        } else {
+            ensure_design_token(&target.path, &part.name, &part.value)?
+        };
+        let Some(rel) = wrote else {
+            return Ok(format!(
+                "take: {} ({}) already present in {}\n",
+                part.name, part.kind, target.repo
+            ));
+        };
+        record_path = rel;
+        writeln!(
+            out,
+            "take: {} ({}) -> {} ({tlang})\n  wrote: {}",
+            part.name, part.kind, target.repo, record_path
+        )?;
+    }
+    for line in &placed_tokens {
+        writeln!(out, "  token: {line}")?;
+    }
+    writeln!(
+        out,
+        "  rules: {}",
+        if rules_text.is_empty() {
+            "none indexed"
+        } else {
+            &rules_text
+        }
+    )?;
+    writeln!(out, "  verdicts: {evidence_text}")?;
+    store.conn.execute(
+        "INSERT INTO design_taken(repo, path, source_repo, source_path, source_chash, part, rules, evidence, at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
+         ON CONFLICT(repo, path) DO UPDATE SET source_repo=excluded.source_repo, source_path=excluded.source_path,
+           source_chash=excluded.source_chash, part=excluded.part, rules=excluded.rules, evidence=excluded.evidence, at=excluded.at",
+        params![
+            target.repo,
+            record_path,
+            part.repo,
+            part.path,
+            part.chash,
+            part.name,
+            rules_text,
+            evidence_text,
+            now_millis(),
+        ],
+    )?;
+    writeln!(
+        out,
+        "  taken_from: {} @ {} recorded",
+        place(&part.repo, &part.path),
+        part.chash
+    )?;
+    Ok(out)
+}
+
+// ---------- D5: evidence and verdicts ----------
+
+pub fn verdict(store: &Store, target: Option<&str>, all: bool) -> Result<String> {
+    let (records, verdicts, shots, passed, failed): (i64, i64, i64, i64, i64) =
+        store.conn.query_row(
+            "SELECT coalesce(sum(kind='record'),0), coalesce(sum(kind='verdict'),0),
+                    count(DISTINCT CASE WHEN id<>'' THEN id END),
+                    coalesce(sum(pass=1),0), coalesce(sum(pass=0),0)
+             FROM design_evidence",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )?;
+    let mut out = String::new();
+    writeln!(
+        out,
+        "evidence: records={records} verdicts={verdicts} shots={shots} pass={passed} fail={failed}"
+    )?;
+    let targets: Vec<String> = if let Some(t) = target {
+        let repo = if store
+            .roots
+            .iter()
+            .any(|r| !r.name.is_empty() && r.name == t)
+        {
+            t.to_string()
+        } else if let [only] = &store.roots[..]
+            && only.name.is_empty()
+            && only.path.file_name().and_then(|n| n.to_str()) == Some(t)
+        {
+            String::new()
+        } else {
+            t.to_string()
+        };
+        vec![repo]
+    } else {
+        let mut repos: Vec<String> = {
+            let mut st = store.conn.prepare(
+                "SELECT repo FROM design_parts UNION SELECT repo FROM design_evidence ORDER BY repo",
+            )?;
+            let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        repos.retain(|r| !r.is_empty() || store.roots.iter().any(|root| root.name == *r));
+        repos
+    };
+    for repo in targets {
+        let (npass, nfail): (i64, i64) = store.conn.query_row(
+            "SELECT coalesce(sum(pass=1),0), coalesce(sum(pass=0),0) FROM design_evidence WHERE repo=?1",
+            params![repo],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let name = surface_name(store, &repo);
+        writeln!(out, "repo {name}: pass={npass} fail={nfail}")?;
+        match latest_pass(store, &repo)? {
+            Some(pass) => {
+                writeln!(
+                    out,
+                    "  latest pass: {} at {} ({})",
+                    pass.id, pass.at_text, pass.kind
+                )?;
+                if let Some((path, ms, hash)) = repo_changed_since(store, &repo, pass.at)? {
+                    writeln!(
+                        out,
+                        "  shot stale since {} ({} changed; hash {hash})",
+                        format_iso_millis(ms),
+                        place(&repo, &path)
+                    )?;
+                } else {
+                    writeln!(out, "  shot: fresh")?;
+                }
+            }
+            None => writeln!(out, "  shot: none (unknown)")?,
+        }
+        let limit = if all || target.is_some() { 1000 } else { 3 };
+        type EvidenceListRow = (
+            String,
+            String,
+            String,
+            i64,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+        );
+        let rows: Vec<EvidenceListRow> = {
+            let mut st = store.conn.prepare(
+                "SELECT id, kind, at_text, pass, feature, file, words, label, app, project, model, dir
+                 FROM design_evidence WHERE repo=?1 ORDER BY at DESC, at_text DESC LIMIT ?2",
+            )?;
+            let mapped = st.query_map(params![repo, limit], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                    r.get(11)?,
+                ))
+            })?;
+            mapped.collect::<rusqlite::Result<_>>()?
+        };
+        for (id, kind, at, pass, feature, file, words, label, app, project, model, _dir) in rows {
+            let status = if pass == 1 { "pass" } else { "fail" };
+            if kind == "record" {
+                writeln!(
+                    out,
+                    "  {status} record {id} {at} repo={name} feature={feature} model={model} file={file}"
+                )?;
+            } else {
+                let w: String = words.chars().take(60).collect();
+                writeln!(
+                    out,
+                    "  {status} verdict {id} {at} label={label} project={project} app={app} words=\"{w}\" file={file}"
+                )?;
+            }
+        }
+    }
+    Ok(out)
+}

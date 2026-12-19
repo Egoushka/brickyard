@@ -49,7 +49,25 @@ fn a3_initialize_list_and_call_find() {
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     tools.sort();
-    assert_eq!(tools, ["dups", "find", "map", "refresh", "show"]);
+    assert_eq!(
+        tools,
+        [
+            "design_dups",
+            "design_find",
+            "design_guard",
+            "design_map",
+            "design_same",
+            "design_show",
+            "design_stats",
+            "design_take",
+            "design_verdict",
+            "dups",
+            "find",
+            "map",
+            "refresh",
+            "show"
+        ]
+    );
 
     send(
         json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
@@ -58,6 +76,16 @@ fn a3_initialize_list_and_call_find() {
     let call = recv(3);
     let text = call["result"]["content"][0]["text"].as_str().unwrap_or("");
     assert!(text.contains("retry_with_backoff"), "{call}");
+
+    send(
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{
+        "name":"design_stats","arguments":{}}}),
+    );
+    let design = recv(4);
+    let dtext = design["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("");
+    assert!(dtext.contains("design parts:"), "{design}");
 
     drop(stdin);
     child.wait().unwrap();

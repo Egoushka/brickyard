@@ -1,0 +1,10 @@
+:root {
+  --gap: 8px;
+  --pad: 12px;
+}
+
+.field, .panel { color: red; }
+
+.field { color: green; }
+
+.other { color: blue; }
