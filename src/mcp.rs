@@ -355,13 +355,41 @@ pub struct MoveArgs {
 }
 
 impl Server {
-    fn with<F: FnOnce(&mut Store) -> anyhow::Result<String>>(&self, f: F) -> String {
+    fn with_store<F: FnOnce(&mut Store) -> anyhow::Result<String>>(
+        &self,
+        refresh: bool,
+        mentions: &[&str],
+        f: F,
+    ) -> String {
         let mut store = match self.store.lock() {
             Ok(s) => s,
             Err(p) => p.into_inner(),
         };
-        let run = store.refresh().and_then(|_| f(&mut store));
+        store.activate_mentions(mentions);
+        let run = if refresh {
+            store.refresh().map(|_| ())
+        } else {
+            Ok(())
+        }
+        .and_then(|_| f(&mut store));
         run.unwrap_or_else(|e| format!("error: {e:#}\n"))
+    }
+
+    fn with_mentions<F: FnOnce(&mut Store) -> anyhow::Result<String>>(
+        &self,
+        mentions: &[&str],
+        f: F,
+    ) -> String {
+        self.with_store(true, mentions, f)
+    }
+
+    fn run_change(&self, req: &crate::change::Request) -> String {
+        // change::run_fresh activates the request's own mentions then refreshes once.
+        self.with_store(false, &[], |s| Ok(crate::change::run_fresh(s, req)?.text))
+    }
+
+    fn with<F: FnOnce(&mut Store) -> anyhow::Result<String>>(&self, f: F) -> String {
+        self.with_mentions(&[], f)
     }
 }
 
@@ -390,7 +418,9 @@ impl Server {
             repo: a.repo,
             limit: a.limit,
         };
-        self.with(|s| Ok(query::lines(&query::find(s, &a.query, &opts)?)))
+        self.with_mentions(&[opts.repo.as_deref().unwrap_or("")], |s| {
+            Ok(query::lines(&query::find(s, &a.query, &opts)?))
+        })
     }
 
     #[tool(
@@ -415,7 +445,7 @@ impl Server {
             dry_run: a.dry_run.unwrap_or(false),
             ..Default::default()
         };
-        self.with(|s| Ok(crate::change::run(s, &req)?.text))
+        self.run_change(&req)
     }
 
     #[tool(
@@ -439,7 +469,7 @@ impl Server {
             dry_run: a.dry_run.unwrap_or(false),
             ..Default::default()
         };
-        self.with(|s| Ok(crate::change::run(s, &req)?.text))
+        self.run_change(&req)
     }
 
     #[tool(
@@ -461,7 +491,7 @@ impl Server {
             dry_run: a.dry_run.unwrap_or(false),
             ..Default::default()
         };
-        self.with(|s| Ok(crate::change::run(s, &req)?.text))
+        self.run_change(&req)
     }
 
     #[tool(
@@ -482,7 +512,7 @@ impl Server {
             dry_run: a.dry_run.unwrap_or(false),
             ..Default::default()
         };
-        self.with(|s| Ok(crate::change::run(s, &req)?.text))
+        self.run_change(&req)
     }
 
     #[tool(
@@ -503,7 +533,7 @@ impl Server {
             dry_run: a.dry_run.unwrap_or(false),
             ..Default::default()
         };
-        self.with(|s| Ok(crate::change::run(s, &req)?.text))
+        self.run_change(&req)
     }
 
     #[tool(
@@ -526,7 +556,7 @@ impl Server {
             dry_run: a.dry_run.unwrap_or(false),
             ..Default::default()
         };
-        self.with(|s| Ok(crate::change::run(s, &req)?.text))
+        self.run_change(&req)
     }
 
     #[tool(
@@ -557,7 +587,7 @@ impl Server {
             },
             None => None,
         };
-        self.with(|s| {
+        self.with_mentions(&[a.target.as_deref().unwrap_or("")], |s| {
             Ok(crate::codex::render_audit(&crate::codex::audit(
                 s,
                 a.target.as_deref(),
@@ -576,7 +606,7 @@ impl Server {
         )
     )]
     async fn context(&self, Parameters(a): Parameters<ContextArgs>) -> String {
-        self.with(|s| crate::codex::context(s, &a.target))
+        self.with_mentions(&[&a.target], |s| crate::codex::context(s, &a.target))
     }
 
     #[tool(
@@ -647,7 +677,9 @@ impl Server {
         )
     )]
     async fn notify(&self, Parameters(a): Parameters<NotifyArgs>) -> String {
-        self.with(|s| crate::codex::notify(s, a.target.as_deref(), a.dry_run.unwrap_or(false)))
+        self.with_mentions(&[a.target.as_deref().unwrap_or("")], |s| {
+            crate::codex::notify(s, a.target.as_deref(), a.dry_run.unwrap_or(false))
+        })
     }
 
     #[tool(
@@ -660,7 +692,8 @@ impl Server {
         )
     )]
     async fn proof(&self, Parameters(a): Parameters<ProofArgs>) -> String {
-        self.with(|s| {
+        let mention = a.repo.clone().unwrap_or_default();
+        self.with_mentions(&[&mention], |s| {
             let repo = match a.repo {
                 Some(r) => r,
                 None if s.roots.len() == 1 => s.roots[0].name.clone(),
@@ -710,7 +743,7 @@ impl Server {
                 return "error: campaign plan needs rename OLD=NEW or rule\n".to_string();
             }
         };
-        self.with(|s| {
+        self.with_mentions(&[a.target.as_deref().unwrap_or("")], |s| {
             crate::campaign::plan(s, &a.name, a.target.as_deref(), mode, a.proof.as_deref())
         })
     }
@@ -785,7 +818,7 @@ impl Server {
         )
     )]
     async fn show(&self, Parameters(a): Parameters<ShowArgs>) -> String {
-        self.with(|s| query::show(s, &a.at))
+        self.with_mentions(&[&a.at], |s| query::show(s, &a.at))
     }
 
     #[tool(
@@ -811,7 +844,9 @@ impl Server {
         )
     )]
     async fn map(&self, Parameters(a): Parameters<MapArgs>) -> String {
-        self.with(|s| crate::graph::map(s, a.target.as_deref()))
+        self.with_mentions(&[a.target.as_deref().unwrap_or("")], |s| {
+            crate::graph::map(s, a.target.as_deref())
+        })
     }
 
     #[tool(
@@ -838,7 +873,7 @@ impl Server {
         )
     )]
     async fn design_find(&self, Parameters(a): Parameters<DesignFindArgs>) -> String {
-        self.with(|s| {
+        self.with_mentions(&[a.repo.as_deref().unwrap_or("")], |s| {
             Ok(crate::design::find(s, &a.query, a.kind.as_deref(), a.repo.as_deref(), a.limit)?.1)
         })
     }
@@ -853,7 +888,7 @@ impl Server {
         )
     )]
     async fn design_show(&self, Parameters(a): Parameters<DesignShowArgs>) -> String {
-        self.with(|s| crate::design::show(s, &a.at))
+        self.with_mentions(&[&a.at], |s| crate::design::show(s, &a.at))
     }
 
     #[tool(
@@ -866,7 +901,9 @@ impl Server {
         )
     )]
     async fn design_map(&self, Parameters(a): Parameters<DesignMapArgs>) -> String {
-        self.with(|s| crate::design::map(s, a.target.as_deref()))
+        self.with_mentions(&[a.target.as_deref().unwrap_or("")], |s| {
+            crate::design::map(s, a.target.as_deref())
+        })
     }
 
     #[tool(
@@ -911,7 +948,12 @@ impl Server {
             .into_iter()
             .map(std::path::PathBuf::from)
             .collect();
-        self.with(|s| {
+        let mentions: Vec<String> = files
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let refs: Vec<&str> = mentions.iter().map(String::as_str).collect();
+        self.with_mentions(&refs, |s| {
             let (text, _ok) = crate::design::guard(s, &files, false, a.receipt.as_deref())?;
             Ok(text)
         })
@@ -927,7 +969,9 @@ impl Server {
         )
     )]
     async fn design_take(&self, Parameters(a): Parameters<DesignTakeArgs>) -> String {
-        self.with(|s| crate::design::take(s, &a.part, &a.into, a.brief.unwrap_or(false)))
+        self.with_mentions(&[&a.into], |s| {
+            crate::design::take(s, &a.part, &a.into, a.brief.unwrap_or(false))
+        })
     }
 
     #[tool(
@@ -940,7 +984,9 @@ impl Server {
         )
     )]
     async fn design_verdict(&self, Parameters(a): Parameters<DesignVerdictArgs>) -> String {
-        self.with(|s| crate::design::verdict(s, a.target.as_deref(), a.all.unwrap_or(false)))
+        self.with_mentions(&[a.target.as_deref().unwrap_or("")], |s| {
+            crate::design::verdict(s, a.target.as_deref(), a.all.unwrap_or(false))
+        })
     }
 }
 

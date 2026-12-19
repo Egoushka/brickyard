@@ -1,6 +1,6 @@
 # Threat model: brickyard
 
-Last reviewed: 2026-12-19 (gate run on `feat/change-requests`)
+Last reviewed: 2026-12-19 (gate run on `fix/lazy-worktrees`)
 
 ## 1. What are we working on
 
@@ -55,7 +55,7 @@ commands (`src/proof.rs`, `src/codex.rs::notify`); SQL via `rusqlite` (`src/stor
 | Path escape | canonicalize existing path or parent; reject anything outside canonical root; worktree discovery rejects symlinks and requires canonical containment under the real worktree base; `design_take` only writes into indexed roots or contained paths; campaign snapshot/restore validates every path and only deletes files that were absent at snapshot; rename validates caller and import file paths; per-tree rollback restores on refusal and proof error | `src/change.rs` `ensure_inside`/`check_root`, `src/store.rs` `with_worktrees`, `src/design.rs` `resolve_target`, `src/campaign.rs` `snapshot_tree`/`restore_tree`, `src/proof.rs` `tree_hash` | `tests/change.rs`, `tests/slices.rs` (symlink escape, proof-error rollback, rename scope), `tests/design.rs` (`design_take` rejection) |
 | Proof command | stdio-only server, no socket or HTTP; local caller trust boundary; runs in repo root; documented dangerous function; MCP annotation is destructive, non-idempotent and open-world; classification makes it a write tool denied in the deep preset; cache key hashes every repo file including non-indexed config/fixtures and gitignored inputs (excluding only `.git`, nested worktree roots and skip fences), and persists only status, exit code, timing and no output | `src/proof.rs`, `src/mcp.rs`, workspace `mcp-tool-classes.toml` | `tests/slices.rs` proof cache/non-indexed and gitignored invalidation/cached failure exit, `tests/mcp.rs` annotations |
 | Board notify | values passed through `.env` variables, never interpolated into the shell string; default command is fixed `wh board add`; dedup via atomic `INSERT OR IGNORE` reservation in `notified_findings` before running the command, cleared on failure; destructive, non-idempotent open-world annotation | `src/codex.rs::notify`, `src/mcp.rs` | `tests/slices.rs` notify dedup and concurrent notify, `tests/mcp.rs` annotations |
-| Employer repo fence | manifest takes only status active and kind personal or infra; main walk skips `.claude/worktrees`; only real (non-symlink) child directories canonically contained under the root's worktree base become roots named `repo@branch` | `src/store.rs` `with_worktrees` | `tests/slices.rs` worktree symlink escape, wired check |
+| Employer repo fence | manifest takes only status active and kind personal or infra; main walk skips `.claude/worktrees`; only real (non-symlink) child directories canonically contained under the root's worktree base become roots named `repo@branch`; worktree roots stay lazy metadata until named, pointed into, resolved from an exclusive change path, or already carrying persisted code/manifest/design/take rows, so stale sessions do not bloat the workspace index | `src/store.rs` `with_worktrees`, `activate_mentions`, `indexed_repos`, `src/change.rs` `request_mentions` | `tests/slices.rs` worktree symlink escape, lazy roots/index-by-name-or-path/design-take/manifest/design-notes reopen, `at`-targeted change, wired check |
 | Secrets | no credential read; outputs name paths/symbols, not env; syntax errors persist/print only node kind and line:col, never raw source text; proof cache persists no output; store is local under the user's state dir and fenced from work/oss repos | `src/parse.rs`, `src/store.rs`, `src/codex.rs`, `src/proof.rs`, `src/mcp.rs` | `tests/codex.rs` secret redaction, `tests/slices.rs` cached proof output, gate review |
 | Codex weakening | `codex.toml` can only disable preference/fact rules and raise severity; invariants/policies always enforced | `src/codex.rs` `load_configs` | `tests/codex.rs` |
 | Invalid/partial writes | syntax check and duplicate-shape guard before commit; rename updates only definition name, exact caller call-site callee spans and import specifiers that resolve to the renamed file, skipping calls shadowed by local/parameter bindings; campaign dry-run writes nothing; snapshot/restore validates containment and rolls back on refusal, proof failure or proof error | `src/change.rs`, `src/parse.rs`, `src/campaign.rs` | `tests/change.rs`, `tests/slices.rs` (dry-run, error rollback, scoped/shadowed rename, other-module imports) |
@@ -81,6 +81,26 @@ commands (`src/proof.rs`, `src/codex.rs::notify`); SQL via `rusqlite` (`src/stor
   decorator-inclusive part spans and retrying the WAL switch on busy, with
   `rename_scopes_python_defaults_decorators_and_shadowed_bodies` and repeated concurrent
   claim/notify runs.
+- Lazy-worktree follow-up (`fix/lazy-worktrees`): workspace refresh with 1.0.0 walked ~1.1M
+  files in 322 worktree directories and grew the workspace store to ~2.7 GB. `Root.lazy` and
+  `Store::activate_mentions` keep worktrees as discovered metadata until named, pointed into,
+  resolved from a change path or already carrying persisted `files`/`manifests`/`design_files`/
+  `design_notes`/`design_taken` rows; lazy roots are excluded from the default store root hash and
+  `graph::repo_list` hides dormant roots. Security gate re-review on `c054318` returned PASS with
+  no findings. Engineering re-review of `c054318` required `design_taken` persistence, tests for
+  `at`-targeted changes plus manifest-only and design-notes-only lazy roots, explicit-repo change
+  path selection, and centralized MCP change mention refresh; these were fixed with named tests
+  (`design_take_into_lazy_worktree_stays_indexed_after_reopen`,
+  `manifest_only_lazy_worktree_stays_listed_after_reopen`,
+  `design_notes_only_lazy_worktree_stays_listed_after_reopen`,
+  `change_at_lazy_worktree_activates_before_execute`,
+  `explicit_repo_change_does_not_activate_path_selected_lazy_worktree`). Security gate
+  re-review of `8d967ba` returned PASS with no findings; engineering re-review flagged a CLI
+  `design verdict` lazy-worktree activation gap; `cli_mentions` now covers `DesignCmd::Verdict`
+  and `cli_design_verdict_activates_lazy_worktree` checks the stale-shot result. Security gate r4
+  on `4b5c18e` returned PASS with no findings; engineering r4 confirmed the code gates G1-G8 and
+  flagged only this missing final-commit security record and the stale review header. Final gate
+  rubrics are recorded in the PR body.
 - `betterleaks`, `zizmor` and `agent-checks` are not installed in this environment; recorded as not run in
   the PR body.
 - `/security-review` could not run here (Claude CLI weekly limit); an independent security reviewer

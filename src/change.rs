@@ -78,8 +78,42 @@ fn refuse(op: &str, place: &str, reason: &str, details: &[String]) -> anyhow::Er
     Refusal(Outcome::refused(op, place, reason, details)).into()
 }
 
-/// Handle one request. Store/IO failures are `Err`; a refusal is an outcome with `ok: false`.
+fn request_mentions(store: &Store, req: &Request) -> Vec<String> {
+    let mut mentions = Vec::new();
+    if let Some(repo) = req.repo.as_deref().filter(|s| !s.is_empty()) {
+        mentions.push(repo.to_string());
+    } else if let Some(path) = req.path.as_deref().filter(|s| !s.is_empty()) {
+        mentions.push(path.to_string());
+        if let Ok(rel) = normalize_rel(path)
+            && let Ok(root) = pick_root(store, None, &rel)
+        {
+            mentions.push(root.name.clone());
+        }
+    }
+    if let Some(at) = req.at.as_deref().filter(|s| !s.is_empty()) {
+        mentions.push(at.to_string());
+    }
+    mentions
+}
+
+/// Handle one request on a store the caller already refreshed. Store/IO failures are `Err`; a
+/// refusal is an outcome with `ok: false`.
 pub fn run(store: &mut Store, req: &Request) -> Result<Outcome> {
+    // Worktree roots are indexed when a request first targets one; the initial refresh only held metadata.
+    if store.activate_mentions(request_mentions(store, req)) {
+        store.refresh()?;
+    }
+    execute_and_record(store, req)
+}
+
+/// Handle one request after activating its mentions and refreshing the store once (MCP tool calls).
+pub(crate) fn run_fresh(store: &mut Store, req: &Request) -> Result<Outcome> {
+    store.activate_mentions(request_mentions(store, req));
+    store.refresh()?;
+    execute_and_record(store, req)
+}
+
+fn execute_and_record(store: &mut Store, req: &Request) -> Result<Outcome> {
     let result = match execute(store, req) {
         Ok(out) => Ok(out),
         Err(err) => match err.downcast_ref::<Refusal>() {

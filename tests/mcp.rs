@@ -269,3 +269,77 @@ fn a3_initialize_list_and_call_find() {
     drop(stdin);
     child.wait().unwrap();
 }
+
+#[test]
+fn lazy_worktree_is_activated_by_mcp_repo_and_change_mentions() {
+    let dir = tempfile::tempdir().unwrap();
+    let alpha = dir.path().join("alpha");
+    std::fs::create_dir_all(alpha.join(".claude/worktrees/w1")).unwrap();
+    std::fs::write(
+        alpha.join("main.py"),
+        "def alpha_part(x):\n    return x + 1\n",
+    )
+    .unwrap();
+    std::fs::write(
+        alpha.join(".claude/worktrees/w1/work.py"),
+        "def worktree_part(x):\n    return x * 7\n",
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_brickyard"))
+        .args(["--root", alpha.to_str().unwrap(), "--db"])
+        .arg(dir.path().join(".by.db"))
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut send = |v: Value| writeln!(stdin, "{v}").unwrap();
+    let mut recv = |id: i64| loop {
+        let mut line = String::new();
+        assert!(out.read_line(&mut line).unwrap() > 0, "server closed");
+        let v: Value = serde_json::from_str(&line).unwrap();
+        if v["id"] == id {
+            return v;
+        }
+    };
+    send(
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},
+        "clientInfo":{"name":"test","version":"0"}}}),
+    );
+    let init = recv(1);
+    assert!(
+        init["result"]["capabilities"]["tools"].is_object(),
+        "{init}"
+    );
+    send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+
+    send(
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+        "name":"find","arguments":{"query":"worktree part","repo":"alpha@w1"}}}),
+    );
+    let found = recv(2);
+    let ftext = found["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(ftext.contains("worktree_part"), "{found}");
+
+    send(
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+        "name":"edit","arguments":{
+            "repo":"alpha@w1","path":"work.py",
+            "old":"return x * 7","new":"return x * 8"}}}),
+    );
+    let edited = recv(3);
+    let etext = edited["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("");
+    assert!(etext.contains("worktree_part"), "{edited}");
+    let after = std::fs::read_to_string(alpha.join(".claude/worktrees/w1/work.py")).unwrap();
+    assert!(
+        after.contains("return x * 8"),
+        "response: {etext}\nfile: {after}"
+    );
+    drop(stdin);
+    child.wait().unwrap();
+}

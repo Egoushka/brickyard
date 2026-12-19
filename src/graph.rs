@@ -699,8 +699,12 @@ pub fn map(store: &Store, target: Option<&str>) -> Result<String> {
 }
 
 fn repo_list(store: &Store) -> Result<String> {
+    let indexed = store.indexed_repos()?;
     let mut out = String::new();
     for root in &store.roots {
+        if root.lazy && !store.is_activated(&root.name) && !indexed.contains(&root.name) {
+            continue;
+        }
         let count = |sql: &str| -> Result<i64> {
             Ok(store.conn.query_row(sql, [&root.name], |r| r.get(0))?)
         };

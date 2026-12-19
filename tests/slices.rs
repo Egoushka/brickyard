@@ -2,7 +2,9 @@
 //! campaigns, proof cache, and board notifications.
 
 use brickyard::codex::{self, Severity};
-use brickyard::store::Store;
+use brickyard::design;
+use brickyard::query::{self, FindOpts};
+use brickyard::store::{Store, default_db_roots};
 use serde_json::json;
 use std::io::Write;
 use std::path::Path;
@@ -1399,6 +1401,458 @@ fn proof_cache_hashes_gitignored_inputs() {
     assert!(ok, "{out}");
     assert!(out.contains("proof ok") && out.contains("v2"), "{out}");
     assert!(!out.contains("cached"), "{out}");
+}
+
+fn finds_code(store: &Store, query: &str, repo: &str) -> bool {
+    let opts = FindOpts {
+        repo: Some(repo.to_string()),
+        ..Default::default()
+    };
+    query::find(store, query, &opts)
+        .unwrap()
+        .iter()
+        .any(|h| h.repo == repo)
+}
+
+#[test]
+fn worktree_roots_index_lazily_until_named_or_pointed_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let alpha = dir.path().join("alpha");
+    let beta = dir.path().join("beta");
+    write(
+        &alpha.join("main.py"),
+        "def alpha_part(x):\n    return x + 1\n",
+    );
+    write(
+        &beta.join("main.py"),
+        "def beta_part(x):\n    return x + 2\n",
+    );
+    let w1 = alpha.join(".claude/worktrees/w1");
+    write(
+        &w1.join("work.py"),
+        "def worktree_part(x):\n    return x + 2\n",
+    );
+    let roots = brickyard::store::plain_roots(&[alpha.clone(), beta.clone()]).unwrap();
+    assert!(roots.iter().any(|r| r.name == "alpha@w1" && r.lazy));
+    let db = state.path().join("ws.db");
+    let mut store = Store::open_roots(roots, Some(&db)).unwrap();
+    store.refresh().unwrap();
+    assert!(finds_code(&store, "alpha part", "alpha"));
+    assert!(!finds_code(&store, "worktree part", "alpha@w1"));
+    assert!(store.activate_mentions(["alpha@w1"]));
+    store.refresh().unwrap();
+    assert!(finds_code(&store, "worktree part", "alpha@w1"));
+    // A fresh process keeps an already-indexed worktree active.
+    let roots = brickyard::store::plain_roots(&[alpha.clone(), beta.clone()]).unwrap();
+    let mut again = Store::open_roots(roots, Some(&db)).unwrap();
+    again.refresh().unwrap();
+    assert!(finds_code(&again, "worktree part", "alpha@w1"));
+
+    // `repo@branch:path` activates by prefix.
+    let w2 = alpha.join(".claude/worktrees/w2");
+    write(
+        &w2.join("work2.py"),
+        "def prefix_part(x):\n    return x * 2\n",
+    );
+    let db2 = state.path().join("prefix.db");
+    let roots = brickyard::store::plain_roots(&[alpha.clone(), beta.clone()]).unwrap();
+    let mut store = Store::open_roots(roots, Some(&db2)).unwrap();
+    store.refresh().unwrap();
+    assert!(!finds_code(&store, "prefix part", "alpha@w2"));
+    assert!(store.activate_mentions(["alpha@w2:work2.py:1"]));
+    store.refresh().unwrap();
+    assert!(finds_code(&store, "prefix part", "alpha@w2"));
+
+    // A path inside a dormant worktree activates it on first mention.
+    let w3 = alpha.join(".claude/worktrees/w3");
+    write(
+        &w3.join("work3.py"),
+        "def path_part(x):\n    return x - 2\n",
+    );
+    let db3 = state.path().join("path.db");
+    let roots = brickyard::store::plain_roots(&[alpha.clone(), beta.clone()]).unwrap();
+    let mut store = Store::open_roots(roots, Some(&db3)).unwrap();
+    store.refresh().unwrap();
+    assert!(!finds_code(&store, "path part", "alpha@w3"));
+    let file = w3.join("work3.py");
+    assert!(store.activate_mentions([file.to_string_lossy()]));
+    store.refresh().unwrap();
+    assert!(finds_code(&store, "path part", "alpha@w3"));
+
+    // A CLI-style `--flag=repo@branch` token activates as well.
+    let w4 = alpha.join(".claude/worktrees/w4");
+    write(
+        &w4.join("work4.py"),
+        "def flag_part(x):\n    return x * 3\n",
+    );
+    let db4 = state.path().join("flag.db");
+    let roots = brickyard::store::plain_roots(&[alpha, beta]).unwrap();
+    let mut store = Store::open_roots(roots, Some(&db4)).unwrap();
+    store.refresh().unwrap();
+    assert!(!finds_code(&store, "flag part", "alpha@w4"));
+    assert!(store.activate_mentions(["--repo=alpha@w4"]));
+    store.refresh().unwrap();
+    assert!(finds_code(&store, "flag part", "alpha@w4"));
+}
+
+#[test]
+fn default_store_path_ignores_lazy_worktree_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let alpha = dir.path().join("alpha");
+    write(&alpha.join("main.py"), "def alpha_part(x):\n    return x\n");
+    let roots = brickyard::store::plain_roots(std::slice::from_ref(&alpha)).unwrap();
+    let before = default_db_roots(&roots);
+    assert!(roots.iter().all(|r| !r.lazy));
+    write(
+        &alpha.join(".claude/worktrees/w1/work.py"),
+        "def worktree_part(x):\n    return x\n",
+    );
+    let roots = brickyard::store::plain_roots(std::slice::from_ref(&alpha)).unwrap();
+    assert!(roots.iter().any(|r| r.lazy));
+    assert_eq!(default_db_roots(&roots), before);
+    let non_lazy: Vec<_> = roots.iter().filter(|r| !r.lazy).cloned().collect();
+    assert_eq!(default_db_roots(&roots), default_db_roots(&non_lazy));
+    std::fs::remove_dir_all(alpha.join(".claude/worktrees/w1")).unwrap();
+    let roots = brickyard::store::plain_roots(std::slice::from_ref(&alpha)).unwrap();
+    assert!(roots.iter().all(|r| !r.lazy));
+    assert_eq!(default_db_roots(&roots), before);
+}
+
+#[test]
+fn design_only_lazy_worktree_stays_indexed_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let alpha = dir.path().join("alpha");
+    write(&alpha.join("main.py"), "def alpha_part(x):\n    return x\n");
+    write(
+        &alpha.join(".claude/worktrees/design/tokens.css"),
+        ":root {\n  --brand-live: #7bd9d0;\n}\n",
+    );
+    let db = state.path().join("design.db");
+    let roots = brickyard::store::plain_roots(std::slice::from_ref(&alpha)).unwrap();
+    let mut store = Store::open_roots(roots, Some(&db)).unwrap();
+    store.refresh().unwrap();
+    let (hits, _) = design::find(&store, "brand live", None, Some("alpha@design"), None).unwrap();
+    assert!(hits.is_empty());
+    assert!(store.activate_mentions(["alpha@design"]));
+    store.refresh().unwrap();
+    let (hits, _) = design::find(&store, "brand live", None, Some("alpha@design"), None).unwrap();
+    assert!(
+        hits.iter().any(|h| h.name.contains("brand")),
+        "hits: {}",
+        hits.len()
+    );
+
+    // Reopen and refresh without naming the worktree: its persisted design index keeps it active.
+    let roots = brickyard::store::plain_roots(std::slice::from_ref(&alpha)).unwrap();
+    let mut reopened = Store::open_roots(roots, Some(&db)).unwrap();
+    reopened.refresh().unwrap();
+    let (hits, _) =
+        design::find(&reopened, "brand live", None, Some("alpha@design"), None).unwrap();
+    assert!(
+        hits.iter().any(|h| h.name.contains("brand")),
+        "design-only lazy worktree was pruned on reopen: {} hits",
+        hits.len()
+    );
+    let listed = brickyard::graph::map(&reopened, None).unwrap();
+    assert!(listed.contains("repo alpha@design "), "{listed}");
+}
+
+#[test]
+fn design_take_into_lazy_worktree_stays_indexed_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let alpha = dir.path().join("alpha");
+    write(&alpha.join("main.py"), "def alpha_part(x):\n    return x\n");
+    write(
+        &alpha.join("tokens.css"),
+        ":root {\n  --brand-live: #7bd9d0;\n}\n",
+    );
+    let w1 = alpha.join(".claude/worktrees/take");
+    std::fs::create_dir_all(&w1).unwrap();
+    let db = state.path().join("design-take.db");
+    let roots = brickyard::store::plain_roots(std::slice::from_ref(&alpha)).unwrap();
+    let mut store = Store::open_roots(roots, Some(&db)).unwrap();
+    store.refresh().unwrap();
+    let taken = design::take(&store, "--brand-live", "alpha@take", false).unwrap();
+    assert!(taken.contains("wrote: styles/tokens.css"), "{taken}");
+    assert!(w1.join("styles/tokens.css").exists());
+
+    // The take row alone marks the worktree active; reopen indexes the CSS even without naming it.
+    let roots = brickyard::store::plain_roots(std::slice::from_ref(&alpha)).unwrap();
+    let mut reopened = Store::open_roots(roots, Some(&db)).unwrap();
+    reopened.refresh().unwrap();
+    let (hits, _) = design::find(&reopened, "brand live", None, Some("alpha@take"), None).unwrap();
+    assert!(
+        hits.iter().any(|h| h.name.contains("brand")),
+        "hits: {}",
+        hits.len()
+    );
+    let listed = brickyard::graph::map(&reopened, None).unwrap();
+    assert!(listed.contains("repo alpha@take "), "{listed}");
+}
+
+#[test]
+fn manifest_only_lazy_worktree_stays_listed_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let alpha = dir.path().join("alpha");
+    write(&alpha.join("main.py"), "def alpha_part(x):\n    return x\n");
+    write(
+        &alpha.join(".claude/worktrees/meta/Cargo.toml"),
+        "[workspace]\nmembers = []\n",
+    );
+    let db = state.path().join("manifest.db");
+    let roots = brickyard::store::plain_roots(std::slice::from_ref(&alpha)).unwrap();
+    let mut store = Store::open_roots(roots, Some(&db)).unwrap();
+    store.refresh().unwrap();
+    assert!(
+        !brickyard::graph::map(&store, None)
+            .unwrap()
+            .contains("alpha@meta")
+    );
+    assert!(store.activate_mentions(["alpha@meta"]));
+    store.refresh().unwrap();
+    let listed = brickyard::graph::map(&store, None).unwrap();
+    assert!(listed.contains("repo alpha@meta "), "{listed}");
+
+    let roots = brickyard::store::plain_roots(std::slice::from_ref(&alpha)).unwrap();
+    let mut reopened = Store::open_roots(roots, Some(&db)).unwrap();
+    reopened.refresh().unwrap();
+    let listed = brickyard::graph::map(&reopened, None).unwrap();
+    assert!(
+        listed.contains("repo alpha@meta files 0 parts 0 modules 0"),
+        "manifest-only lazy worktree was pruned on reopen: {listed}"
+    );
+}
+
+#[test]
+fn design_notes_only_lazy_worktree_stays_listed_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let alpha = dir.path().join("alpha");
+    write(&alpha.join("main.py"), "def alpha_part(x):\n    return x\n");
+    write(
+        &alpha.join(".claude/worktrees/notes/theme.scss"),
+        "// notes only\n",
+    );
+    let db = state.path().join("design-notes.db");
+    let roots = brickyard::store::plain_roots(std::slice::from_ref(&alpha)).unwrap();
+    let mut store = Store::open_roots(roots, Some(&db)).unwrap();
+    store.refresh().unwrap();
+    assert!(
+        !brickyard::graph::map(&store, None)
+            .unwrap()
+            .contains("alpha@notes")
+    );
+    assert!(store.activate_mentions(["alpha@notes"]));
+    store.refresh().unwrap();
+    let listed = brickyard::graph::map(&store, None).unwrap();
+    assert!(listed.contains("repo alpha@notes "), "{listed}");
+
+    let roots = brickyard::store::plain_roots(std::slice::from_ref(&alpha)).unwrap();
+    let mut reopened = Store::open_roots(roots, Some(&db)).unwrap();
+    reopened.refresh().unwrap();
+    let listed = brickyard::graph::map(&reopened, None).unwrap();
+    assert!(
+        listed.contains("repo alpha@notes "),
+        "design-notes-only lazy worktree was pruned on reopen: {listed}"
+    );
+}
+
+#[test]
+fn graph_repo_list_skips_dormant_lazy_worktrees() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let alpha = dir.path().join("alpha");
+    write(&alpha.join("main.py"), "def alpha_part(x):\n    return x\n");
+    write(
+        &alpha.join(".claude/worktrees/w1/work.py"),
+        "def worktree_part(x):\n    return x\n",
+    );
+    std::fs::create_dir_all(alpha.join(".claude/worktrees/empty")).unwrap();
+    let db = state.path().join("graph.db");
+    let roots = brickyard::store::plain_roots(std::slice::from_ref(&alpha)).unwrap();
+    let mut store = Store::open_roots(roots, Some(&db)).unwrap();
+    store.refresh().unwrap();
+    let listed = brickyard::graph::map(&store, None).unwrap();
+    assert!(!listed.contains("alpha@w1"), "{listed}");
+    assert!(!listed.contains("alpha@empty"), "{listed}");
+    assert!(listed.contains("repo alpha "), "{listed}");
+    assert!(store.activate_mentions(["alpha@w1"]));
+    store.refresh().unwrap();
+    let listed = brickyard::graph::map(&store, None).unwrap();
+    assert!(listed.contains("repo alpha@w1 "), "{listed}");
+    assert!(store.activate_mentions(["alpha@empty"]));
+    store.refresh().unwrap();
+    let listed = brickyard::graph::map(&store, None).unwrap();
+    assert!(
+        listed.contains("repo alpha@empty files 0 parts 0 modules 0"),
+        "{listed}"
+    );
+}
+
+#[test]
+fn cli_repo_equals_and_show_prefix_activate_lazy_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let alpha = dir.path().join("alpha");
+    write(&alpha.join("main.py"), "def alpha_part(x):\n    return x\n");
+    write(
+        &alpha.join(".claude/worktrees/w1/flag.py"),
+        "def flag_part(x):\n    return x * 3\n",
+    );
+    let db = state.path().join("cli-flag.db");
+    let (ok, out) = cli_root_env(
+        &alpha,
+        state.path(),
+        &db,
+        &["find", "flag part", "--repo=alpha@w1"],
+        &[],
+    );
+    assert!(ok && out.contains("flag_part"), "{out}");
+    let db2 = state.path().join("cli-show.db");
+    let (ok, out) = cli_root_env(
+        &alpha,
+        state.path(),
+        &db2,
+        &["show", "alpha@w1:flag.py:1"],
+        &[],
+    );
+    assert!(ok && out.contains("def flag_part"), "{out}");
+}
+
+#[test]
+fn cli_design_verdict_activates_lazy_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let alpha = dir.path().join("alpha");
+    write(&alpha.join("main.py"), "def alpha_part(x):\n    return x\n");
+    write(
+        &alpha.join(".claude/worktrees/w1/work.py"),
+        "def worktree_part(x):\n    return x * 2\n",
+    );
+    write(
+        &alpha.join(".devbox/state/ui-gate/records.jsonl"),
+        "{\"id\":\"rec1\",\"repo\":\"alpha@w1\",\"pass\":true,\"judge\":{\"pass\":true},\"at\":\"2020-01-01T00:00:00.000Z\",\"file\":\"/tmp/fixture.png\"}\n",
+    );
+    let db = state.path().join("design-verdict.db");
+    let (ok, out) = cli_root_env(
+        &alpha,
+        state.path(),
+        &db,
+        &["design", "verdict", "alpha@w1"],
+        &[],
+    );
+    assert!(ok, "{out}");
+    assert!(out.contains("repo alpha@w1: pass=1 fail=0"), "{out}");
+    assert!(
+        out.contains("shot stale since") && out.contains("alpha@w1:work.py changed"),
+        "design verdict did not activate the lazy worktree: {out}"
+    );
+}
+
+#[test]
+fn change_path_in_lazy_worktree_activates_before_execute() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let alpha = dir.path().join("alpha");
+    write(
+        &alpha.join("main.py"),
+        "def alpha_part(x):\n    if x > 0:\n        return x\n    return -x\n",
+    );
+    write(
+        &alpha.join(".claude/worktrees/w1/work.py"),
+        "def worktree_part(x):\n    return x * 2\n",
+    );
+    let db = state.path().join("change.db");
+    let (ok, out) = change_root(
+        &alpha,
+        state.path(),
+        &db,
+        json!({"op":"edit","path":"work.py","old":"return x * 2","new":"return x * 3"}),
+    );
+    assert!(ok && out.contains("worktree_part"), "{out}");
+    assert!(
+        std::fs::read_to_string(alpha.join(".claude/worktrees/w1/work.py"))
+            .unwrap()
+            .contains("return x * 3")
+    );
+    // Reopen without mentioning the worktree: it must already be indexed with the edited part.
+    let roots = brickyard::store::plain_roots(std::slice::from_ref(&alpha)).unwrap();
+    let mut store = Store::open_roots(roots, Some(&db)).unwrap();
+    store.refresh().unwrap();
+    assert!(finds_code(&store, "worktree part", "alpha@w1"));
+    let shown = query::show(&store, "alpha@w1:work.py:1").unwrap();
+    assert!(shown.contains("return x * 3"), "{shown}");
+}
+
+#[test]
+fn change_at_lazy_worktree_activates_before_execute() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let alpha = dir.path().join("alpha");
+    write(&alpha.join("main.py"), "def alpha_part(x):\n    return x\n");
+    write(
+        &alpha.join(".claude/worktrees/at/work.py"),
+        "def worktree_part(x):\n    return x * 2\n",
+    );
+    let db = state.path().join("change-at.db");
+    let (ok, out) = change_root(
+        &alpha,
+        state.path(),
+        &db,
+        json!({
+            "op":"replace","at":"alpha@at:work.py:1",
+            "source":"def worktree_part(x):\n    return x * 5\n"
+        }),
+    );
+    assert!(ok && out.contains("worktree_part"), "{out}");
+    assert!(
+        std::fs::read_to_string(alpha.join(".claude/worktrees/at/work.py"))
+            .unwrap()
+            .contains("return x * 5")
+    );
+    let roots = brickyard::store::plain_roots(std::slice::from_ref(&alpha)).unwrap();
+    let mut store = Store::open_roots(roots, Some(&db)).unwrap();
+    store.refresh().unwrap();
+    assert!(finds_code(&store, "worktree part", "alpha@at"));
+}
+
+#[test]
+fn explicit_repo_change_does_not_activate_path_selected_lazy_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let alpha = dir.path().join("alpha");
+    write(
+        &alpha.join("main.py"),
+        "def alpha_part(x):\n    return x + 1\n",
+    );
+    write(
+        &alpha.join(".claude/worktrees/w1/foo.py"),
+        "def shared(x):\n    return x * 2\n",
+    );
+    let db = state.path().join("change-repo.db");
+    let (ok, out) = change_root(
+        &alpha,
+        state.path(),
+        &db,
+        json!({
+            "op":"add","repo":"alpha","path":"foo.py",
+            "source":"def shared(x):\n    return x * 2\n"
+        }),
+    );
+    assert!(ok, "{out}");
+    assert!(alpha.join("foo.py").exists());
+    let roots = brickyard::store::plain_roots(std::slice::from_ref(&alpha)).unwrap();
+    let mut store = Store::open_roots(roots, Some(&db)).unwrap();
+    store.refresh().unwrap();
+    let listed = brickyard::graph::map(&store, None).unwrap();
+    assert!(
+        !listed.contains("alpha@w1"),
+        "explicit repo request activated path-matched worktree: {listed}"
+    );
 }
 
 #[test]

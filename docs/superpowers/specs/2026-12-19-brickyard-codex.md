@@ -104,7 +104,7 @@ Agents forget; the database does not. Facts must arrive where the agent acts:
 
 ## 4. Multiagent: shared facts and coordination
 
-- Every worktree has its own tree index and epoch. Writes stay tree-scoped.
+- Every worktree has its own tree index and epoch, discovered lazily and indexed when targeted, pointed into, or already in the store. Writes stay tree-scoped.
 - Audit/read can span all active trees and branches.
 - **Cross-tree duplicate guard**: a newly added part is checked against main and other active worktrees too,
   so two agents do not write the same helper in parallel; the refusal names the tree/branch holding it.

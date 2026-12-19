@@ -250,6 +250,58 @@ enum DesignCmd {
     },
 }
 
+fn cli_mentions(cli: &Cli) -> Vec<String> {
+    let mut out = Vec::new();
+    match &cli.cmd {
+        Cmd::Find {
+            repo: Some(repo), ..
+        }
+        | Cmd::Proof {
+            repo: Some(repo), ..
+        } => out.push(repo.clone()),
+        Cmd::Show { at } => out.push(at.clone()),
+        Cmd::Map {
+            target: Some(target),
+        }
+        | Cmd::Audit {
+            target: Some(target),
+            ..
+        }
+        | Cmd::Notify {
+            target: Some(target),
+            ..
+        }
+        | Cmd::Campaign {
+            cmd:
+                CampaignCmd::Plan {
+                    target: Some(target),
+                    ..
+                },
+        } => out.push(target.clone()),
+        Cmd::Context { target } => out.extend(target.iter().cloned()),
+        Cmd::Design { cmd } => match cmd {
+            DesignCmd::Find {
+                repo: Some(repo), ..
+            } => out.push(repo.clone()),
+            DesignCmd::Show { at } => out.push(at.clone()),
+            DesignCmd::Map {
+                target: Some(target),
+            } => out.push(target.clone()),
+            DesignCmd::Verdict {
+                target: Some(target),
+                ..
+            } => out.push(target.clone()),
+            DesignCmd::Guard { files, .. } => {
+                out.extend(files.iter().map(|p| p.to_string_lossy().into_owned()))
+            }
+            DesignCmd::Take { into, .. } => out.push(into.clone()),
+            _ => {}
+        },
+        _ => {}
+    }
+    out
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     if let Cmd::Doctor = cli.cmd {
@@ -258,12 +310,14 @@ fn main() -> Result<()> {
         print!("{report}");
         std::process::exit(if ok { 0 } else { 1 });
     }
+    let manifold_mentions = cli_mentions(&cli);
     let manifest = cli
         .manifest
         .clone()
         .or_else(|| std::env::var_os("BRICKYARD_MANIFEST").map(PathBuf::from));
     let roots = brickyard::store::resolve_roots(&cli.root, manifest.as_deref())?;
     let mut store = Store::open_roots(roots, cli.db.as_deref())?;
+    store.activate_mentions(manifold_mentions);
     if let Cmd::Mcp = cli.cmd {
         let rt = tokio::runtime::Runtime::new()?;
         return rt.block_on(brickyard::mcp::serve(store));

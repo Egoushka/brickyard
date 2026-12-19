@@ -310,11 +310,13 @@ fn workspace_audit_uses_repo_scope_and_cross_repo_duplicate_ids() {
                 name: "alpha".into(),
                 path: a,
                 skip: vec![],
+                lazy: false,
             },
             Root {
                 name: "beta".into(),
                 path: b,
                 skip: vec![],
+                lazy: false,
             },
         ],
         Some(&dir.path().join("ws.db")),

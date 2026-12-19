@@ -16,6 +16,8 @@ pub struct Root {
     /// Directories under `path` that are never walked: for the manifest's own repo, every tree a row names
     /// (a parked or employer repo is not ours to index, whatever .gitignore says).
     pub skip: Vec<PathBuf>,
+    /// Worktree roots are discovered as metadata but indexed only when targeted or already in the store.
+    pub lazy: bool,
 }
 
 pub struct Store {
@@ -23,6 +25,7 @@ pub struct Store {
     pub root: PathBuf,
     pub roots: Vec<Root>,
     pub conn: Connection,
+    activated: std::collections::HashSet<String>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -133,12 +136,15 @@ pub fn default_db(root: &Path) -> PathBuf {
 
 /// Store location for a set of roots: one hash over the sorted root paths.
 pub fn default_db_roots(roots: &[Root]) -> PathBuf {
-    if let [only] = roots
+    // Lazy worktree roots are metadata, not part of the store identity: adding or removing a worktree must
+    // not move the store to a fresh path and rebuild the whole workspace.
+    let base: Vec<&Root> = roots.iter().filter(|r| !r.lazy).collect();
+    if let [only] = base.as_slice()
         && only.name.is_empty()
     {
         return default_db(&only.path);
     }
-    let mut paths: Vec<String> = roots
+    let mut paths: Vec<String> = base
         .iter()
         .map(|r| format!("{}={}", r.name, r.path.to_string_lossy()))
         .collect();
@@ -187,6 +193,7 @@ pub fn manifest_roots(manifest: &Path) -> Result<Vec<Root>> {
             name,
             path: base.to_path_buf(),
             skip: doc.repo.iter().map(|r| base.join(&r.path)).collect(),
+            lazy: false,
         });
     let mut roots: Vec<Root> = doc
         .repo
@@ -196,6 +203,7 @@ pub fn manifest_roots(manifest: &Path) -> Result<Vec<Root>> {
             path: base.join(&r.path),
             name: r.name,
             skip: Vec::new(),
+            lazy: false,
         })
         .filter(|r| r.path.is_dir())
         .collect();
@@ -251,6 +259,7 @@ pub fn plain_roots(paths: &[PathBuf]) -> Result<Vec<Root>> {
             name,
             path,
             skip: Vec::new(),
+            lazy: false,
         });
     }
     Ok(with_worktrees(roots))
@@ -358,6 +367,7 @@ fn with_worktrees(mut roots: Vec<Root>) -> Vec<Root> {
                 name,
                 path: canon,
                 skip: Vec::new(),
+                lazy: true,
             });
         }
     }
@@ -532,6 +542,7 @@ impl Store {
                 name: String::new(),
                 path: root,
                 skip: Vec::new(),
+                lazy: false,
             }],
             db,
         )
@@ -592,7 +603,79 @@ impl Store {
             root: first,
             roots,
             conn,
+            activated: std::collections::HashSet::new(),
         })
+    }
+
+    /// Index a discovered worktree root on first reference. Returns true when it was newly activated.
+    pub fn activate(&mut self, name: &str) -> bool {
+        if !self.roots.iter().any(|r| r.name == name && r.lazy) {
+            return false;
+        }
+        self.activated.insert(name.to_string())
+    }
+
+    /// Repos that already carry persisted code, manifest, design or take rows, so a lazy worktree
+    /// stays active after reopen. Modules derive from manifests, design parts/token uses from design
+    /// files, and evidence is external ingest (not tree content), so they need no extra union arm.
+    pub fn indexed_repos(&self) -> Result<std::collections::HashSet<String>> {
+        let mut st = self.conn.prepare(
+            "SELECT repo FROM files
+             UNION SELECT repo FROM manifests
+             UNION SELECT repo FROM design_files
+             UNION SELECT repo FROM design_notes
+             UNION SELECT repo FROM design_taken",
+        )?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether a lazy root was explicitly activated in this process.
+    pub(crate) fn is_activated(&self, name: &str) -> bool {
+        self.activated.contains(name)
+    }
+
+    /// Activate every lazy worktree root a request names (`repo@branch`, `repo@branch:path...`,
+    /// or `--flag=repo@branch`), points into by path, or already indexed (design-only included).
+    pub fn activate_mentions<S: AsRef<str>>(
+        &mut self,
+        mentions: impl IntoIterator<Item = S>,
+    ) -> bool {
+        let lazy: Vec<(String, PathBuf)> = self
+            .roots
+            .iter()
+            .filter(|r| r.lazy)
+            .map(|r| (r.name.clone(), r.path.clone()))
+            .collect();
+        let mut any = false;
+        for mention in mentions {
+            let raw = mention.as_ref();
+            if raw.is_empty() {
+                continue;
+            }
+            // clap accepts `--repo=alpha@w1` as one token; match the value too, not just `--repo`.
+            let value = raw
+                .strip_prefix("--")
+                .and_then(|rest| rest.split_once('='))
+                .map(|(_, v)| v);
+            for text in std::iter::once(raw).chain(value) {
+                if text.is_empty() {
+                    continue;
+                }
+                let path = (text.contains('/') || text.contains('\\'))
+                    .then(|| Path::new(text).canonicalize().ok())
+                    .flatten();
+                for (name, root) in &lazy {
+                    if text == name
+                        || text.starts_with(&format!("{name}:"))
+                        || path.as_ref().is_some_and(|p| p.starts_with(root))
+                    {
+                        any |= self.activate(name);
+                    }
+                }
+            }
+        }
+        any
     }
 
     /// Absolute path of a file in a repo of this store.
@@ -621,12 +704,22 @@ impl Store {
             })?;
             rows.collect::<rusqlite::Result<_>>()?
         };
+        let known_repos = self.indexed_repos()?;
         let mut seen: Vec<Key> = Vec::new();
         let mut candidates = Vec::new();
         let mut manifests: Vec<Manifest> = Vec::new();
         let mut design_files: Vec<crate::design::DesignFile> = Vec::new();
         let mut design_notes: Vec<(String, String, String)> = Vec::new();
         for root in &self.roots {
+            // Worktrees are metadata until targeted or already indexed; indexing hundreds of stale sessions
+            // on every workspace refresh is not a cache, it is a full duplicate copy of every checkout.
+            if root.lazy
+                && !self.activated.contains(&root.name)
+                && !known_repos.contains(&root.name)
+            {
+                continue;
+            }
+            // Indexed design/manifest rows also mean this lazy root was active; refresh them normally.
             // A root nested inside this one is walked as its own repo, not twice.
             let nested: Vec<PathBuf> = self
                 .roots
