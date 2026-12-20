@@ -37,6 +37,18 @@ struct Part {
     shape: String,
 }
 
+/// One rationale row parsed from DESIGN.md: a stated value, a decision with its category, why and
+/// verification, or an external-verification claim.
+#[derive(Debug, Clone)]
+struct Rationale {
+    line: usize,
+    kind: &'static str,
+    name: String,
+    category: String,
+    why: String,
+    verify: String,
+}
+
 /// A design hit returned by `design find`.
 pub struct Hit {
     pub repo: String,
@@ -552,6 +564,187 @@ fn parse_markdown(rel: &str, text: &str) -> Vec<Part> {
     out
 }
 
+fn strip_md_cell(s: &str) -> String {
+    s.trim().trim_matches('`').trim().replace("**", "")
+}
+
+/// Split `**Name** — rest` (or `**Name**: rest`) into its name and trailing text.
+fn split_bold_lead(s: &str) -> Option<(String, String)> {
+    let rest = s.strip_prefix("**")?;
+    let end = rest.find("**")?;
+    let name = rest[..end].trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let tail = rest[end + 2..]
+        .trim_start()
+        .trim_start_matches([':', '—', '–', '-', '|'])
+        .trim()
+        .to_string();
+    Some((name, tail))
+}
+
+/// Parse the explicit values, rationale table and external-verification claims from a markdown
+/// design file. Deterministic headings/tables/bullets only; no model.
+///
+/// - `## Values` bullets: `- **Value** — what it means and what it refuses`
+/// - `## Decision rationale` table: `| Decision | Category | Why | Verified by |`
+/// - `## External verification` bullets: `- **Source** — what was checked against it`
+fn parse_rationale(rel: &str, text: &str) -> Vec<Rationale> {
+    let leaf = rel.rsplit('/').next().unwrap_or(rel);
+    if !leaf.ends_with(".md") {
+        return Vec::new();
+    }
+    let mut out: Vec<Rationale> = Vec::new();
+    let mut section: Option<&'static str> = None;
+    let mut last_bullet = false;
+    for (idx, raw) in text.lines().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = raw.trim();
+        if let Some(head) = trimmed.strip_prefix("## ") {
+            let h = head.to_ascii_lowercase();
+            section = if h.contains("value") {
+                Some("value")
+            } else if (h.contains("rationale") && !h.contains("categor"))
+                || h.contains("decision rationale")
+            {
+                Some("decision")
+            } else if h.contains("external verif") || h.contains("evidence") {
+                Some("evidence")
+            } else {
+                None
+            };
+            last_bullet = false;
+            continue;
+        }
+        if trimmed.starts_with("### ") {
+            continue;
+        }
+        let Some(kind) = section else { continue };
+        let is_bullet = trimmed.starts_with("- ") || trimmed.starts_with("* ");
+        let is_table = trimmed.starts_with('|');
+        if !trimmed.is_empty() && !is_bullet && !is_table && last_bullet {
+            if let Some(last) = out.last_mut() {
+                last.why = format!("{} {}", last.why, trimmed).trim().to_string();
+                if last.kind == "evidence" {
+                    last.verify = last.why.clone();
+                }
+            }
+            continue;
+        }
+        if trimmed.is_empty() {
+            last_bullet = false;
+            continue;
+        }
+        if !is_table {
+            last_bullet = is_bullet;
+        }
+        if kind == "decision" && trimmed.starts_with('|') {
+            let cells: Vec<String> = trimmed
+                .trim_matches('|')
+                .split('|')
+                .map(strip_md_cell)
+                .collect();
+            if cells.len() < 4 {
+                continue;
+            }
+            let first = cells[0].to_ascii_lowercase();
+            if first == "decision"
+                || cells
+                    .iter()
+                    .all(|c| c.is_empty() || c.chars().all(|ch| matches!(ch, '-' | ':')))
+            {
+                continue;
+            }
+            let name = cells[0].clone();
+            if name.is_empty() {
+                continue;
+            }
+            out.push(Rationale {
+                line: line_no,
+                kind: "decision",
+                name,
+                category: cells[1].clone(),
+                why: cells[2].clone(),
+                verify: cells[3].clone(),
+            });
+            continue;
+        }
+        let bullet = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "));
+        if let Some(item) = bullet {
+            let item = item.trim();
+            if kind == "decision" {
+                // Bullet fallback: **Decision** [category] — why (verified by ...)
+                if let Some((name, tail)) = split_bold_lead(item) {
+                    let (why, verify) = match tail.rsplit_once(" (verified") {
+                        Some((w, v)) => (
+                            w.trim().to_string(),
+                            v.trim_end_matches(')').trim().to_string(),
+                        ),
+                        None => (tail, String::new()),
+                    };
+                    out.push(Rationale {
+                        line: line_no,
+                        kind: "decision",
+                        name,
+                        category: String::new(),
+                        why,
+                        verify,
+                    });
+                }
+            } else if let Some((name, tail)) = split_bold_lead(item) {
+                out.push(Rationale {
+                    line: line_no,
+                    kind,
+                    name,
+                    category: String::new(),
+                    why: tail.clone(),
+                    verify: if kind == "evidence" {
+                        tail
+                    } else {
+                        String::new()
+                    },
+                });
+            }
+            continue;
+        }
+        if kind == "decision" && trimmed.starts_with('|') {
+            continue;
+        }
+        if (kind == "value" || kind == "evidence") && trimmed.starts_with('|') {
+            let cells: Vec<String> = trimmed
+                .trim_matches('|')
+                .split('|')
+                .map(strip_md_cell)
+                .collect();
+            if cells.len() >= 2
+                && !cells[0].eq_ignore_ascii_case("value")
+                && !cells[0].eq_ignore_ascii_case("source")
+                && !cells
+                    .iter()
+                    .all(|c| c.is_empty() || c.chars().all(|ch| matches!(ch, '-' | ':')))
+            {
+                let rest = cells[1..].join(" — ");
+                out.push(Rationale {
+                    line: line_no,
+                    kind,
+                    name: cells[0].clone(),
+                    category: String::new(),
+                    why: rest.clone(),
+                    verify: if kind == "evidence" {
+                        rest
+                    } else {
+                        String::new()
+                    },
+                });
+            }
+        }
+    }
+    out
+}
+
 fn parse_design_file(rel: &str, text: &str) -> Vec<Part> {
     let leaf = rel.rsplit('/').next().unwrap_or(rel);
     if leaf.ends_with(".md") {
@@ -1001,7 +1194,7 @@ pub fn refresh(
         rows.collect::<rusqlite::Result<_>>()?
     };
     let mut seen: HashSet<Key> = HashSet::new();
-    // (key, file, content hash, kind, parsed parts, token uses)
+    // (key, file, content hash, kind, parsed parts, token uses, rationale rows)
     type ParsedRow<'a> = (
         Key,
         &'a DesignFile,
@@ -1009,6 +1202,7 @@ pub fn refresh(
         &'static str,
         Vec<Part>,
         Vec<(String, i64)>,
+        Vec<Rationale>,
     );
     let mut parsed: Vec<ParsedRow<'_>> = Vec::new();
     for f in files {
@@ -1033,7 +1227,7 @@ pub fn refresh(
         if let Some((_, _, _, old_hash)) = known.get(&key)
             && *old_hash == h
         {
-            parsed.push((key, f, h, kind, Vec::new(), Vec::new()));
+            parsed.push((key, f, h, kind, Vec::new(), Vec::new(), Vec::new()));
             continue;
         }
         let text = String::from_utf8_lossy(&bytes);
@@ -1044,10 +1238,11 @@ pub fn refresh(
             kind,
             parse_design_file(&f.rel, &text),
             collect_token_uses(&f.rel, &text),
+            parse_rationale(&f.rel, &text),
         ));
     }
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    for (key, f, h, kind, parts, uses) in &parsed {
+    for (key, f, h, kind, parts, uses, rationale) in &parsed {
         let parts = &parts[..];
         if parts.is_empty() && known.contains_key(key) {
             // Same content (or a file with no parsed parts): only metadata moved.
@@ -1066,6 +1261,10 @@ pub fn refresh(
             params![f.repo, f.rel],
         )?;
         tx.execute(
+            "DELETE FROM design_rationale WHERE repo=?1 AND path=?2",
+            params![f.repo, f.rel],
+        )?;
+        tx.execute(
             "INSERT INTO design_files(repo, path, mtime, size, hash, kind) VALUES(?1,?2,?3,?4,?5,?6)
              ON CONFLICT(repo, path) DO UPDATE SET mtime=excluded.mtime, size=excluded.size, hash=excluded.hash, kind=excluded.kind",
             params![f.repo, f.rel, f.mtime, f.size, h, kind],
@@ -1079,6 +1278,22 @@ pub fn refresh(
                 params![f.repo, f.rel, name, count],
             )?;
         }
+        for r in rationale {
+            tx.execute(
+                "INSERT INTO design_rationale(repo, path, line, kind, name, category, why, verify)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![
+                    f.repo,
+                    f.rel,
+                    r.line as i64,
+                    r.kind,
+                    r.name,
+                    r.category,
+                    r.why,
+                    r.verify
+                ],
+            )?;
+        }
         let _ = key;
     }
     for (key, (id, _, _, _)) in &known {
@@ -1089,6 +1304,10 @@ pub fn refresh(
             )?;
             tx.execute(
                 "DELETE FROM design_token_uses WHERE repo=?1 AND path=?2",
+                params![key.0, key.1],
+            )?;
+            tx.execute(
+                "DELETE FROM design_rationale WHERE repo=?1 AND path=?2",
                 params![key.0, key.1],
             )?;
             tx.execute("DELETE FROM design_files WHERE id=?1", [id])?;
@@ -1286,6 +1505,87 @@ fn surface_lines(store: &Store, out: &mut String) -> Result<()> {
     Ok(())
 }
 
+/// Query the explicit values, decision rationale and external verification parsed from DESIGN.md.
+pub fn rationale(store: &Store, query: Option<&str>, kind: Option<&str>) -> Result<String> {
+    type Row = (String, String, i64, String, String, String, String, String);
+    let mut st = store.conn.prepare(
+        "SELECT repo, path, line, kind, name, category, why, verify FROM design_rationale
+         ORDER BY CASE kind WHEN 'value' THEN 0 WHEN 'decision' THEN 1 ELSE 2 END, repo, path, line",
+    )?;
+    let rows: Vec<Row> = st
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let needle = query.map(|q| q.to_ascii_lowercase());
+    let mut out = String::new();
+    let mut shown = 0usize;
+    for (repo, path, line, k, name, category, why, verify) in rows {
+        if let Some(want) = kind
+            && k != want
+        {
+            continue;
+        }
+        if let Some(q) = &needle {
+            let hay = format!("{name} {category} {why} {verify}").to_ascii_lowercase();
+            if !q.split_whitespace().all(|w| hay.contains(w)) {
+                continue;
+            }
+        }
+        if shown == 0 {
+            writeln!(out, "design rationale:")?;
+        }
+        shown += 1;
+        let at = place(&repo, &path);
+        match k.as_str() {
+            "decision" => {
+                writeln!(
+                    out,
+                    "  decision {name} [{}] ({at}:{line})",
+                    if category.is_empty() {
+                        "uncategorised"
+                    } else {
+                        &category
+                    }
+                )?;
+                if !why.is_empty() {
+                    writeln!(out, "    why: {why}")?;
+                }
+                if !verify.is_empty() {
+                    writeln!(out, "    verified by: {verify}")?;
+                }
+            }
+            "evidence" => {
+                writeln!(out, "  evidence {name} ({at}:{line})")?;
+                if !why.is_empty() {
+                    writeln!(out, "    checked: {why}")?;
+                }
+            }
+            _ => {
+                writeln!(out, "  value {name} ({at}:{line})")?;
+                if !why.is_empty() {
+                    writeln!(out, "    means: {why}")?;
+                }
+            }
+        }
+    }
+    if shown == 0 {
+        let q = query.unwrap_or("");
+        let k = kind.unwrap_or("rationale");
+        writeln!(out, "no {k} matches \"{q}\"")?;
+    }
+    Ok(out)
+}
+
 pub fn stats(store: &Store) -> Result<String> {
     let total: i64 = store
         .conn
@@ -1320,6 +1620,15 @@ pub fn stats(store: &Store) -> Result<String> {
         |r| Ok((r.get::<_, Option<i64>>(0)?.unwrap_or(0), r.get::<_, Option<i64>>(1)?.unwrap_or(0))),
     )?;
     writeln!(out, "facts: used={used} approved={approved}")?;
+    let (values, decisions, evidence_rows): (i64, i64, i64) = store.conn.query_row(
+        "SELECT coalesce(sum(kind='value'),0), coalesce(sum(kind='decision'),0), coalesce(sum(kind='evidence'),0) FROM design_rationale",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    writeln!(
+        out,
+        "rationale: values={values} decisions={decisions} evidence={evidence_rows}"
+    )?;
     let (records, verdicts): (i64, i64) = store.conn.query_row(
         "SELECT coalesce(sum(kind='record'),0), coalesce(sum(kind='verdict'),0) FROM design_evidence",
         [],

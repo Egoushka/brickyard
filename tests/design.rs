@@ -484,3 +484,43 @@ fn design_take_rejects_targets_outside_indexed_roots() {
         "design_take wrote outside the indexed root"
     );
 }
+
+#[test]
+fn rationale_parses_values_decisions_and_evidence_and_refreshes() {
+    let dir = planted();
+    let stats = run(dir.path(), &["design", "stats"]);
+    assert!(
+        stats.contains("rationale: values=2 decisions=2 evidence=1"),
+        "{stats}"
+    );
+
+    let all = run(dir.path(), &["design", "rationale"]);
+    assert!(all.contains("value Calm surface"), "{all}");
+    assert!(all.contains("decision --beacon [semantic]"), "{all}");
+    assert!(all.contains("verified by: contrast 14.55:1"), "{all}");
+    assert!(all.contains("evidence WCAG 2.2 contrast"), "{all}");
+
+    let filtered = run(
+        dir.path(),
+        &["design", "rationale", "glare", "--kind", "decision"],
+    );
+    assert!(
+        filtered.contains("decision --canvas [perceptual]"),
+        "{filtered}"
+    );
+    assert!(!filtered.contains("Calm surface"), "{filtered}");
+
+    let values = run(dir.path(), &["design", "rationale", "--kind", "value"]);
+    assert!(values.contains("value Show the reason"), "{values}");
+    assert!(!values.contains("evidence WCAG"), "{values}");
+
+    let design = dir.path().join("DESIGN.md");
+    let text = std::fs::read_to_string(&design).unwrap();
+    std::fs::write(&design, text.replace("Calm surface", "Quiet surface")).unwrap();
+    let refreshed = run(dir.path(), &["design", "rationale", "Quiet"]);
+    assert!(refreshed.contains("value Quiet surface"), "{refreshed}");
+
+    std::fs::remove_file(&design).unwrap();
+    let gone = run(dir.path(), &["design", "rationale", "Quiet"]);
+    assert!(gone.contains("no rationale matches"), "{gone}");
+}

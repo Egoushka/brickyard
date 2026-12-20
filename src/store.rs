@@ -50,7 +50,7 @@ impl std::fmt::Display for Refresh {
 }
 
 /// Bumped when the tables change; an older store is only a cache, so it is dropped and rebuilt.
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 
 const CONN_PRAGMAS: &str = "PRAGMA synchronous=NORMAL;";
 const SCHEMA: &str = "
@@ -83,6 +83,11 @@ CREATE INDEX IF NOT EXISTS design_parts_shape ON design_parts(shape);
 CREATE TABLE IF NOT EXISTS design_token_uses(repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL, name TEXT NOT NULL,
   count INTEGER NOT NULL, PRIMARY KEY(repo, path, name));
 CREATE TABLE IF NOT EXISTS design_notes(repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL, note TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS design_rationale(id INTEGER PRIMARY KEY, repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL,
+  line INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, category TEXT NOT NULL DEFAULT '',
+  why TEXT NOT NULL DEFAULT '', verify TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS design_rationale_kind ON design_rationale(kind);
+CREATE INDEX IF NOT EXISTS design_rationale_name ON design_rationale(name);
 CREATE TABLE IF NOT EXISTS design_evidence(key TEXT PRIMARY KEY, id TEXT NOT NULL, kind TEXT NOT NULL,
   dir TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '',
   feature TEXT NOT NULL DEFAULT '', pass INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL DEFAULT 0,
@@ -586,7 +591,7 @@ impl Store {
                      DROP TABLE IF EXISTS ledger; DROP TABLE IF EXISTS proofs; DROP TABLE IF EXISTS campaigns;
                      DROP TABLE IF EXISTS campaign_items; DROP TABLE IF EXISTS notified_findings;
                      DROP TABLE IF EXISTS design_misses; DROP TABLE IF EXISTS design_taken; DROP TABLE IF EXISTS design_evidence;
-                     DROP TABLE IF EXISTS design_token_uses; DROP TABLE IF EXISTS design_notes; DROP TABLE IF EXISTS design_parts; DROP TABLE IF EXISTS design_files;",
+                     DROP TABLE IF EXISTS design_token_uses; DROP TABLE IF EXISTS design_rationale; DROP TABLE IF EXISTS design_notes; DROP TABLE IF EXISTS design_parts; DROP TABLE IF EXISTS design_files;",
                 )?;
                 conn.execute_batch(SCHEMA)?;
                 conn.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION};"))?;

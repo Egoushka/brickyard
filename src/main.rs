@@ -240,6 +240,13 @@ enum DesignCmd {
         #[arg(long)]
         brief: bool,
     },
+    /// Explicit values, decision rationale and external verification from DESIGN.md.
+    Rationale {
+        words: Vec<String>,
+        /// Filter by kind: value, decision or evidence.
+        #[arg(long)]
+        kind: Option<String>,
+    },
     /// Show ui-gate records/verdicts/shots as evidence edges, with shot freshness.
     Verdict {
         /// Product/repo to inspect; omit for all.
@@ -527,6 +534,14 @@ fn main() -> Result<()> {
             }
             DesignCmd::Take { part, into, brief } => {
                 brickyard::design::take(&store, &part, &into, brief)?
+            }
+            DesignCmd::Rationale { words, kind } => {
+                let q = words.join(" ");
+                brickyard::design::rationale(
+                    &store,
+                    (!q.is_empty()).then_some(q.as_str()),
+                    kind.as_deref(),
+                )?
             }
             DesignCmd::Verdict { target, all } => {
                 brickyard::design::verdict(&store, target.as_deref(), all)?
