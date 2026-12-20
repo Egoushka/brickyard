@@ -8,6 +8,10 @@ use serde::Serialize;
 use std::process::Command;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+/// Hex characters in a proof key (`proof::key_for`). Triage refuses proof-shaped keys that were
+/// never recorded instead of treating a typo as a free-form note.
+pub const KEY_HEX_LEN: usize = 24;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ProofResult {
     pub key: String,
@@ -91,7 +95,7 @@ pub fn tree_hash(store: &Store, repo: &str) -> Result<String> {
 pub fn key_for(store: &Store, repo: &str, command: &str) -> Result<String> {
     let tree = tree_hash(store, repo)?;
     let h = blake3::hash(format!("{repo}\n{command}\n{tree}").as_bytes()).to_hex();
-    Ok(h[..24].to_string())
+    Ok(h[..KEY_HEX_LEN].to_string())
 }
 
 /// Run a proof command in the repo root. Identical tree content and command reuse the recorded result

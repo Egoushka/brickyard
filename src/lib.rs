@@ -10,3 +10,4 @@ pub mod parse;
 pub mod proof;
 pub mod query;
 pub mod store;
+pub mod triage;

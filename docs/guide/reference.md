@@ -84,6 +84,79 @@ brickyard stats
 
 Prints counts, for example `files 14 parts 108 (rust 91, typescript 5, python 5, go 3, csharp 3, javascript 1) db 104 KiB`.
 
+### bug
+
+```bash
+brickyard bug add TITLE [--symptom TEXT] [--repro TEXT] [--stack FILE|-] [--repo NAME] [--path REPO_PATH] [--finding ID]...
+brickyard bug list [--status open|closed|all]
+brickyard bug show ID
+brickyard bug close ID [--proof KEY_OR_NOTE] [--part PATH:LINE]...
+```
+
+Bug records store symptom, repro, stack trace and links to paths, findings and stack frames. `bug add` prints the new
+`bug-...` ID and, when a path or stack frame was resolved, its place; every resolvable stack frame is linked even when
+`--path` is also given. `bug close --proof` records the proof key or note and refuses a recorded failed proof or an
+unknown proof-shaped key (the 24-hex key format; matching keys are case-insensitive and stored lowercase). `--part`
+links changed parts, and stack frames from the bug are linked to their parts on close. Closing with a passing proof
+updates the record and makes it visible as a historical bug when correlating the same relative path in a clone or
+worktree.
+
+### group
+
+```bash
+brickyard group create TITLE [--bug ID]... [--finding ID]...
+brickyard group add ID [--bug ID]... [--finding ID]...
+brickyard group label ID --status candidate|confirmed|rejected [--proof KEY_OR_NOTE]
+brickyard group show ID
+brickyard group list [--status candidate|confirmed|rejected|all]
+```
+
+Root-cause groups link bugs and findings without merging their symptoms. New groups start `candidate`; `group label`
+records status and an optional proof key and refuses a failed proof. `bug show` and `correlate` print attached groups.
+
+### correlate
+
+```bash
+brickyard correlate [TARGET] [--repo NAME] [--stack FILE|-]
+```
+
+`TARGET` is a bug ID, finding ID or unique prefix (any non-empty prefix; ambiguous prefixes list the matching IDs), a
+stack trace file (`stack:FILE`), a repo-relative path or a path prefix. With only `--stack`, raw stack text or a trace
+file is used directly. Stack/report files and existing-file targets are read only by the CLI; MCP `correlate` accepts
+raw stack text and indexed bug/finding/path targets, never local file paths. Finding and path-prefix targets seed parts
+for every matched file. The output lists matched stack frames, exact parts, callers, tests, regression gaps (parts no
+test edge reaches), duplicate-shape siblings, open codex findings, imported findings, failing tests, coverage
+notes/gaps, git churn and co-change, recent ledger entries, failed proofs for the repos touched, root-cause groups,
+grouping suggestions from shared parts/findings, and related bugs sharing files/findings/parts/frames across clones and
+worktrees. All matched evidence is printed with no fixed caps or thresholds, no scores and no model calls. Grouping
+suggestion commands shell-quote every argument and only cite known findings.
+
+### tests, coverage and history
+
+```bash
+brickyard tests import FILE|- [--repo NAME]
+brickyard coverage import FILE|- [--repo NAME]
+brickyard history refresh [--repo NAME] [--limit N]
+```
+
+`tests import` reads JUnit XML or JSON failures (`failures`/`tests` array or one test object). `coverage import` reads
+LCOV (`SF:`/`DA:`) or a simple JSON map of files and lines. `history refresh` caches per-file commit counts and
+co-change pairs from local git history. All three feed deterministic evidence into `correlate`.
+
+### findings
+
+```bash
+brickyard findings import SOURCE FILE|- [--repo NAME]
+brickyard findings list [--source SOURCE] [--repo NAME] [--path PATH]
+```
+
+`findings import agent-checks findings.json` reads the JSON emitted by
+`agent-checks check --format json` (`findings`, `warnings`, `allowed`), or a raw finding array. Each finding gets a
+stable `<source>-<hash>` ID derived from its source, rule, repo, path and line (plus a checker `id`/`fingerprint`/
+`check_id` or an ordinal when multiple findings share a place) and retains rule, level, path, line, text, detail and
+message. Re-importing updates matching findings in place even when level, text, detail or message changed.
+`findings list` filters by source, repo or path prefix.
+
 ### eval
 
 ```bash

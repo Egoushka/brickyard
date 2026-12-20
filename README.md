@@ -47,9 +47,11 @@ brickyard dups
 
 ### Use it from your coding agent
 
-`brickyard mcp` is an MCP server on stdio with 35 tools: code and design queries, checked change requests (`edit`,
-`add`, `replace`, `rename`, `delete`, `move`), executable codex rules/audit/context/waivers, shared claims and ledger,
-proof-backed campaigns and board notifications. Every tool has truthful MCP annotations and rejects unknown input fields.
+`brickyard mcp` is an MCP server on stdio with 50 tools: code and design queries, checked change requests (`edit`,
+`add`, `replace`, `rename`, `delete`, `move`), executable codex rules/audit/context/waivers, bug records, root-cause
+groups and deterministic correlation, imported external findings, per-test failures, coverage and git history, shared
+claims and ledger, proof-backed campaigns and board notifications. Every tool has truthful MCP annotations and rejects
+unknown input fields.
 This part needs an MCP client (Claude Code, Cursor and others). Point it at the repository you want answers about:
 
 ```text
@@ -76,6 +78,11 @@ one repo and `brickyard show repo:path:line` takes the same prefix.
   languages. A test part's call to a non-test part is also a `tests` edge. Imports of C# are not resolved yet.
 - **Finds renamed-variable clones.** `brickyard dups` groups parts with the same shape hash, most duplicated lines
   first.
+- **Triages bugs from evidence.** `brickyard bug add` stores a symptom, repro and stack trace; `brickyard correlate`
+  follows frames and paths to exact parts, callers, tests, duplicate siblings, open findings, imported checker findings,
+  root-cause groups and grouping suggestions, regression gaps, failing tests, coverage gaps, git churn/co-change, recent
+  ledger entries, failed proofs and related bugs (including bugs from another clone or worktree path). Facts are printed
+  as evidence, not opaque scores. `brickyard group` records confirmed/rejected root causes without merging symptoms.
 - **Stays current.** Every command refreshes the index first; only changed files are reparsed. The index lives in
   `$XDG_STATE_HOME/brickyard/`, outside your working tree.
 - **Measures its own recall.** `brickyard eval` scores `find` on a labelled set and exits 1 below the baseline; CI runs

@@ -50,7 +50,7 @@ impl std::fmt::Display for Refresh {
 }
 
 /// Bumped when the tables change; an older store is only a cache, so it is dropped and rebuilt.
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 14;
 
 const CONN_PRAGMAS: &str = "PRAGMA synchronous=NORMAL;";
 const SCHEMA: &str = "
@@ -127,6 +127,46 @@ CREATE TABLE IF NOT EXISTS campaign_items(campaign_id TEXT NOT NULL, idx INTEGER
   proof_required INTEGER NOT NULL DEFAULT 0, tests INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL, PRIMARY KEY(campaign_id, idx));
 CREATE TABLE IF NOT EXISTS notified_findings(finding_id TEXT PRIMARY KEY, at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS external_findings(
+  id TEXT PRIMARY KEY, source TEXT NOT NULL, rule TEXT NOT NULL, level TEXT NOT NULL,
+  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL, line INTEGER NOT NULL DEFAULT 0,
+  text TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '',
+  at INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS external_findings_repo_path ON external_findings(repo, path);
+CREATE TABLE IF NOT EXISTS bugs(
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, symptom TEXT NOT NULL DEFAULT '',
+  repro TEXT NOT NULL DEFAULT '', stack TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open',
+  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL DEFAULT '', fix_proof TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL DEFAULT 0, closed_at INTEGER NOT NULL DEFAULT 0,
+  group_id TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS bugs_status ON bugs(status);
+CREATE TABLE IF NOT EXISTS bug_links(
+  bug_id TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL,
+  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(bug_id, kind, target));
+CREATE TABLE IF NOT EXISTS root_cause_groups(
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'candidate',
+  proof TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS root_cause_groups_status ON root_cause_groups(status);
+CREATE TABLE IF NOT EXISTS root_cause_members(
+  group_id TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL,
+  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(group_id, kind, target));
+CREATE INDEX IF NOT EXISTS root_cause_members_target ON root_cause_members(kind, target);
+CREATE TABLE IF NOT EXISTS test_failures(
+  id TEXT PRIMARY KEY, repo TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, path TEXT NOT NULL DEFAULT '',
+  line INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '',
+  at INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS test_failures_repo_path ON test_failures(repo, path);
+CREATE TABLE IF NOT EXISTS coverage(
+  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL, line INTEGER NOT NULL, hits INTEGER NOT NULL,
+  at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(repo, path, line));
+CREATE TABLE IF NOT EXISTS file_history(
+  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL, commits INTEGER NOT NULL DEFAULT 0,
+  last_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(repo, path));
+CREATE TABLE IF NOT EXISTS file_cochange(
+  repo TEXT NOT NULL DEFAULT '', path_a TEXT NOT NULL, path_b TEXT NOT NULL, commits INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(repo, path_a, path_b));
 ";
 
 /// Default store location: `$XDG_STATE_HOME/brickyard/<hash of root>.db`.
@@ -590,6 +630,11 @@ impl Store {
                      DROP TABLE IF EXISTS syntax_errors; DROP TABLE IF EXISTS codex_waivers; DROP TABLE IF EXISTS codex_claims;
                      DROP TABLE IF EXISTS ledger; DROP TABLE IF EXISTS proofs; DROP TABLE IF EXISTS campaigns;
                      DROP TABLE IF EXISTS campaign_items; DROP TABLE IF EXISTS notified_findings;
+                     DROP TABLE IF EXISTS bug_links; DROP TABLE IF EXISTS bugs;
+                     DROP TABLE IF EXISTS root_cause_members; DROP TABLE IF EXISTS root_cause_groups;
+                     DROP TABLE IF EXISTS test_failures; DROP TABLE IF EXISTS coverage;
+                     DROP TABLE IF EXISTS file_cochange; DROP TABLE IF EXISTS file_history;
+                     DROP TABLE IF EXISTS external_findings;
                      DROP TABLE IF EXISTS design_misses; DROP TABLE IF EXISTS design_taken; DROP TABLE IF EXISTS design_evidence;
                      DROP TABLE IF EXISTS design_token_uses; DROP TABLE IF EXISTS design_rationale; DROP TABLE IF EXISTS design_notes; DROP TABLE IF EXISTS design_parts; DROP TABLE IF EXISTS design_files;",
                 )?;

@@ -160,6 +160,157 @@ pub struct ContextArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct BugAddArgs {
+    /// Short bug title.
+    title: String,
+    /// What went wrong (observed symptom).
+    symptom: Option<String>,
+    /// Reproduction command or steps.
+    repro: Option<String>,
+    /// Stack trace text; frames become links and correlation seeds.
+    stack: Option<String>,
+    /// Repo name in a workspace store.
+    repo: Option<String>,
+    /// Repo-relative path or `repo:path`.
+    path: Option<String>,
+    /// Existing finding IDs to link as evidence.
+    findings: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BugListArgs {
+    /// open (default), closed or all.
+    status: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BugShowArgs {
+    /// Bug ID from bug_add or bug_list.
+    id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BugCloseArgs {
+    /// Bug ID.
+    id: String,
+    /// Passing proof key or closing note.
+    proof: Option<String>,
+    /// Changed parts to link as fix evidence (`path:line` or `repo:path:line`).
+    parts: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CorrelateArgs {
+    /// Bug ID, finding ID/prefix or repo/path target. Files are never read by MCP.
+    target: Option<String>,
+    /// Repo name when paths or stack frames need disambiguating.
+    repo: Option<String>,
+    /// Raw stack trace text; used with or instead of target. Never treated as a file path.
+    stack: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FindingsImportArgs {
+    /// Checker name, for example agent-checks.
+    source: String,
+    /// JSON from `agent-checks check --format json`, or a raw finding array.
+    json: String,
+    /// Repo name in a workspace store.
+    repo: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FindingsListArgs {
+    /// Only this source.
+    source: Option<String>,
+    /// Only this repo.
+    repo: Option<String>,
+    /// Only this path or path prefix.
+    path: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupCreateArgs {
+    /// Short root-cause group title.
+    title: String,
+    /// Bug IDs to include.
+    bugs: Option<Vec<String>>,
+    /// Finding IDs to include.
+    findings: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupAddArgs {
+    /// Group ID from group_create or group_list.
+    id: String,
+    /// Bug IDs to add.
+    bugs: Option<Vec<String>>,
+    /// Finding IDs to add.
+    findings: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupLabelArgs {
+    /// Group ID.
+    id: String,
+    /// candidate, confirmed or rejected.
+    status: String,
+    /// Optional passing proof key or label note.
+    proof: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupShowArgs {
+    /// Group ID.
+    id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupListArgs {
+    /// candidate, confirmed, rejected or all (default).
+    status: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestsImportArgs {
+    /// JUnit XML or JSON test report.
+    json: String,
+    /// Repo name in a workspace store.
+    repo: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CoverageImportArgs {
+    /// LCOV or JSON line-coverage report.
+    json: String,
+    /// Repo name in a workspace store.
+    repo: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryRefreshArgs {
+    /// Repo name in a workspace store.
+    repo: Option<String>,
+    /// Only inspect the most recent N commits.
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct WaiveArgs {
     /// Finding ID from audit/context.
     finding: String,
@@ -610,6 +761,266 @@ impl Server {
     }
 
     #[tool(
+        description = "Record a bug with symptom, repro, stack trace and links to paths or finding IDs. Returns a stable bug ID used by correlate and bug_show.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn bug_add(&self, Parameters(a): Parameters<BugAddArgs>) -> String {
+        let mentions = [
+            a.repo.clone().unwrap_or_default(),
+            a.path.clone().unwrap_or_default(),
+        ];
+        let refs: Vec<&str> = mentions.iter().map(String::as_str).collect();
+        self.with_mentions(&refs, |s| {
+            crate::triage::bug_add(
+                s,
+                crate::triage::NewBug {
+                    title: a.title,
+                    symptom: a.symptom.unwrap_or_default(),
+                    repro: a.repro.unwrap_or_default(),
+                    stack: a.stack.unwrap_or_default(),
+                    repo: a.repo,
+                    path: a.path,
+                    findings: a.findings.unwrap_or_default(),
+                },
+            )
+        })
+    }
+
+    #[tool(
+        description = "List bugs, open by default, with ID, status, title and place.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn bug_list(&self, Parameters(a): Parameters<BugListArgs>) -> String {
+        self.with(|s| crate::triage::bug_list(s, a.status.as_deref()))
+    }
+
+    #[tool(
+        description = "Show one bug with symptom, repro, stack trace, linked paths/findings and fix proof.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn bug_show(&self, Parameters(a): Parameters<BugShowArgs>) -> String {
+        self.with(|s| crate::triage::bug_show(s, &a.id))
+    }
+
+    #[tool(
+        description = "Close a bug, optionally recording a proof key/note and linking changed parts. Refuses a recorded failed proof key.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn bug_close(&self, Parameters(a): Parameters<BugCloseArgs>) -> String {
+        self.with(|s| {
+            crate::triage::bug_close(s, &a.id, a.proof.as_deref(), &a.parts.unwrap_or_default())
+        })
+    }
+
+    #[tool(
+        description = "Correlate a bug, finding, raw stack trace text or indexed path with deterministic evidence: exact parts, callers, tests, open codex/imported findings, duplicate-shape siblings, ledger history, failed proofs and related bugs. Shows facts, not scores.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn correlate(&self, Parameters(a): Parameters<CorrelateArgs>) -> String {
+        let stack = a.stack.filter(|s| !s.trim().is_empty());
+        let mentions = [
+            a.repo.clone().unwrap_or_default(),
+            a.target.clone().unwrap_or_default(),
+        ];
+        let refs: Vec<&str> = mentions.iter().map(String::as_str).collect();
+        self.with_mentions(&refs, |s| {
+            crate::triage::correlate(
+                s,
+                &crate::triage::CorrelateOpts {
+                    target: a.target,
+                    repo: a.repo,
+                    stack,
+                    allow_file_inputs: false,
+                },
+            )
+        })
+    }
+
+    #[tool(
+        description = "Import findings from another checker, for example `agent-checks check --format json`; stores stable external finding IDs for correlate and findings_list. Does not duplicate the checker's rules.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn findings_import(&self, Parameters(a): Parameters<FindingsImportArgs>) -> String {
+        self.with_mentions(&[a.repo.as_deref().unwrap_or("")], |s| {
+            crate::triage::import_findings(s, &a.source, a.repo.as_deref(), &a.json)
+        })
+    }
+
+    #[tool(
+        description = "List imported external findings by source, repo or path.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn findings_list(&self, Parameters(a): Parameters<FindingsListArgs>) -> String {
+        self.with(|s| {
+            crate::triage::list_findings(
+                s,
+                a.source.as_deref(),
+                a.repo.as_deref(),
+                a.path.as_deref(),
+            )
+        })
+    }
+
+    #[tool(
+        description = "Create a root-cause group from explicit bug/finding members; starts as candidate.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn group_create(&self, Parameters(a): Parameters<GroupCreateArgs>) -> String {
+        self.with(|s| {
+            crate::triage::group_create(
+                s,
+                &a.title,
+                &a.bugs.unwrap_or_default(),
+                &a.findings.unwrap_or_default(),
+            )
+        })
+    }
+
+    #[tool(
+        description = "Add bugs and/or findings to an existing root-cause group.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn group_add(&self, Parameters(a): Parameters<GroupAddArgs>) -> String {
+        self.with(|s| {
+            crate::triage::group_add(
+                s,
+                &a.id,
+                &a.bugs.unwrap_or_default(),
+                &a.findings.unwrap_or_default(),
+            )
+        })
+    }
+
+    #[tool(
+        description = "Label a root-cause group candidate, confirmed or rejected, optionally with a proof key; refuses a failed proof key.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn group_label(&self, Parameters(a): Parameters<GroupLabelArgs>) -> String {
+        self.with(|s| crate::triage::group_label(s, &a.id, &a.status, a.proof.as_deref()))
+    }
+
+    #[tool(
+        description = "Show one root-cause group with status, proof and member bugs/findings.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn group_show(&self, Parameters(a): Parameters<GroupShowArgs>) -> String {
+        self.with(|s| crate::triage::group_show(s, &a.id))
+    }
+
+    #[tool(
+        description = "List root-cause groups, optionally filtered by status.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn group_list(&self, Parameters(a): Parameters<GroupListArgs>) -> String {
+        self.with(|s| crate::triage::group_list(s, a.status.as_deref()))
+    }
+
+    #[tool(
+        description = "Import per-test failures from JUnit XML or JSON so correlate can link failing tests to parts and bugs.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn tests_import(&self, Parameters(a): Parameters<TestsImportArgs>) -> String {
+        self.with_mentions(&[a.repo.as_deref().unwrap_or("")], |s| {
+            crate::triage::import_test_failures(s, a.repo.as_deref(), &a.json)
+        })
+    }
+
+    #[tool(
+        description = "Import line coverage from LCOV or JSON so correlate can show covered lines and coverage gaps for matched parts.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn coverage_import(&self, Parameters(a): Parameters<CoverageImportArgs>) -> String {
+        self.with_mentions(&[a.repo.as_deref().unwrap_or("")], |s| {
+            crate::triage::import_coverage(s, a.repo.as_deref(), &a.json)
+        })
+    }
+
+    #[tool(
+        description = "Refresh git churn and co-change facts from local repository history for correlate hotspots.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn history_refresh(&self, Parameters(a): Parameters<HistoryRefreshArgs>) -> String {
+        self.with_mentions(&[a.repo.as_deref().unwrap_or("")], |s| {
+            crate::triage::history_refresh(s, a.repo.as_deref(), a.limit)
+        })
+    }
+
+    #[tool(
         description = "Record a waiver for one finding ID with a reason. Waivers are visible in audit/context; invariants must be fixed, not waived.",
         annotations(
             read_only_hint = false,
@@ -994,7 +1405,7 @@ impl Server {
 impl ServerHandler for Server {
     fn get_info(&self) -> InitializeResult {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "brickyard: a database of code parts across the owner's repos. Before writing a function, call find with what it should do; reuse a hit via show. Call rules and audit or context before changing code. Change code through edit, add, replace, rename, delete and move, not hand edits: they refuse syntax errors, duplicate-shaped parts and unsafe renames/deletes, and answer with changed parts, callers, tests, refreshed index and remaining codex findings. Use claim/claims/release before parallel work and ledger to see what others changed. Plan and apply mechanical campaigns with campaign_plan/campaign_apply (per-tree rollback, proven/unproven labels); prove with proof and file only new high-impact findings with notify. Waive a finding only with a recorded reason; invariants must be fixed.",
+            "brickyard: a database of code parts across the owner's repos. Before writing a function, call find with what it should do; reuse a hit via show. Call rules and audit or context before changing code. Change code through edit, add, replace, rename, delete and move, not hand edits: they refuse syntax errors, duplicate-shaped parts and unsafe renames/deletes, and answer with changed parts, callers, tests, refreshed index and remaining codex findings. Use claim/claims/release before parallel work and ledger to see what others changed. Plan and apply mechanical campaigns with campaign_plan/campaign_apply (per-tree rollback, proven/unproven labels); prove with proof and file only new high-impact findings with notify. Record bugs with bug_add and investigate them with correlate; import diff-check findings from agent-checks with findings_import instead of duplicating its rules. Group shared root causes with group_create/group_label, import failing tests, coverage and git history with tests_import/coverage_import/history_refresh. Waive a finding only with a recorded reason; invariants must be fixed.",
         )
     }
 }

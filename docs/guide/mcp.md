@@ -15,12 +15,18 @@ brickyard mcp --manifest /path/to/repos.toml
 
 The server speaks MCP over stdio. It takes the same global options as the other commands (`--root`, `--db`,
 `--manifest`), described in [Reference](reference.md). Its instructions to the client tell agents to call `find` before
-writing a function, call `rules` and `audit`/`context` before changing code, change code through `edit`, `add`,
-`replace`, `rename`, `delete` and `move` instead of hand edits, coordinate through `claim`/`claims`/`release`/`ledger`,
-and plan mechanical campaigns with `campaign_plan`/`campaign_apply` plus `proof`.
+writing a function, call `rules` and `audit`/`context` before changing code, record bugs with `bug_add` and investigate
+them with `correlate`, group shared root causes with `group_create`/`group_label`, import diff-check findings with
+`findings_import` instead of duplicating their rules, import failing tests, coverage and git history with
+`tests_import`/`coverage_import`/`history_refresh`, change code
+through `edit`, `add`, `replace`, `rename`, `delete` and `move` instead of hand edits, coordinate through
+`claim`/`claims`/`release`/`ledger`, and plan mechanical campaigns with `campaign_plan`/`campaign_apply` plus `proof`.
 
 Every tool carries truthful MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) and
-an input schema with `additionalProperties: false`, so unknown arguments are rejected.
+an input schema with `additionalProperties: false`, so unknown arguments are rejected. Triage tools that append ledger
+rows or refresh timestamps (`bug_add`, `bug_close`, `group_create`, `group_add`, `group_label`, `findings_import`,
+`tests_import`, `coverage_import`, `history_refresh`) are marked non-idempotent. `correlate` never reads local files:
+`stack` is raw stack trace text, and files are read only by the CLI.
 
 ## Client configuration
 
@@ -74,6 +80,30 @@ guard with a recorded reason; `dry_run` validates and reports without writing.
 | `context` | `target` (required) | Compact task/path context: matching rules, related parts and relevant or top open findings. |
 | `waive` | `finding`, `reason`, `until` | Record a waiver with a reason (optional expiry date or epoch). Invariants cannot be waived. |
 
+### Bug triage and correlation
+
+Bug records are durable triage facts in the store, not model calls. `correlate` prints deterministic evidence from the
+index and existing findings; imported checker findings keep stable IDs but remain facts from that checker, not codex
+waivers.
+
+| Tool | Arguments | Meaning |
+|---|---|---|
+| `bug_add` | `title` (required), `symptom`, `repro`, `stack`, `repo`, `path`, `findings` | Record a bug with an optional stack trace, path and linked finding IDs; returns a stable bug ID. Every resolvable stack frame becomes a frame link even with a path. |
+| `bug_list` | `status` | List bugs; `open` by default, or `closed`/`all`. |
+| `bug_show` | `id` (required) | Show one bug with symptom, repro, stack trace, links, groups and fix proof. |
+| `bug_close` | `id` (required), `proof`, `parts` | Close a bug with a proof key or note and optional changed parts; refuses a recorded failed proof. |
+| `group_create` | `title` (required), `bugs`, `findings` | Create a root-cause group from explicit bug/finding members; starts `candidate`. |
+| `group_add` | `id` (required), `bugs`, `findings` | Add bugs/findings to a group. |
+| `group_label` | `id` (required), `status` (required), `proof` | Label a group candidate/confirmed/rejected with an optional proof key; refuses a failed proof. |
+| `group_show` | `id` (required) | Show one group with status, proof and members. |
+| `group_list` | `status` | List root-cause groups by status. |
+| `tests_import` | `json` (required), `repo` | Import JUnit XML or JSON per-test failures. |
+| `coverage_import` | `json` (required), `repo` | Import LCOV or JSON line coverage. |
+| `history_refresh` | `repo`, `limit` | Refresh git churn and co-change facts from local history. |
+| `correlate` | `target`, `repo`, `stack` | Correlate a bug, finding ID/prefix, indexed path/path prefix or raw stack trace text with exact parts, callers, tests, regression gaps, findings, duplicate-shape siblings, failing tests, coverage gaps, churn/co-change, ledger history, failed proofs, groups/suggestions and related bugs across clones. Never reads local files; `stack` is raw text. |
+| `findings_import` | `source` (required), `json` (required), `repo` | Import findings from another checker, for example `agent-checks check --format json`, without duplicating its rules. |
+| `findings_list` | `source`, `repo`, `path` | List imported external findings with IDs, level, rule and place. |
+
 ### Coordination and campaigns
 
 | Tool | Arguments | Meaning |
@@ -106,6 +136,6 @@ guard with a recorded reason; `dry_run` validates and reports without writing.
 
 ## Check that it works
 
-Ask your client to list the server's tools. You should see 35 tools covering the groups above. A call to `find` returns
+Ask your client to list the server's tools. You should see 50 tools covering the groups above. A call to `find` returns
 lines like `path:start-end kind name  signature`; `rules` lists `validity.syntax [invariant]`. If the server does not
 start, see [Troubleshooting](troubleshooting.md).

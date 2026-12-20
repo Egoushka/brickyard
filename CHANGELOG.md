@@ -1,6 +1,21 @@
 # Changelog
 
 
+## Unreleased (2026-12-20)
+
+
+### Schema
+
+- Database schema: 12 → 14
+
+### Features
+- **triage:** bug records (`bug add/list/show/close`), external checker findings import (`findings import/list`) and deterministic `correlate` over stack frames, paths, graph edges, duplicate shapes, findings, ledger and failed proofs
+- **root-cause groups:** `group create/add/label/show/list`, candidate/confirmed/rejected labels with proof-key validation, grouping suggestions from shared evidence and `root-cause groups` in `bug show`/`correlate`
+- **fix and regression evidence:** `bug close --part` plus frame-derived part links, clone/worktree path propagation in `correlate`, and regression gaps when no test edge reaches a matched part
+- **test and history inputs:** `tests import` (JUnit XML/JSON), `coverage import` (LCOV/JSON) and `history refresh` (local git churn/co-change), all correlated with failing tests, coverage gaps and history facts
+- MCP: `bug_add`, `bug_list`, `bug_show`, `bug_close`, `correlate`, `findings_import`, `findings_list`, `group_create`, `group_add`, `group_label`, `group_show`, `group_list`, `tests_import`, `coverage_import`, `history_refresh` (50 tools total)
+
+
 ## v1.0.0 (2026-12-20)
 
 

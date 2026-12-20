@@ -1,37 +1,43 @@
 # Threat model: brickyard
 
-Last reviewed: 2026-12-19 (gate run on `fix/lazy-worktrees`)
+Last reviewed: 2026-12-20 (gate run on `feat/bug-correlation`)
 
 ## 1. What are we working on
 
 Brickyard is a local Rust CLI and stdio MCP server. It indexes code and design parts from the owner's
-personal and infra repositories into a SQLite store, answers queries, and since the change-plane
-release (0.5.0 codex/campaigns, strict MCP schemas in 1.0.0) applies checked change requests, runs
-requested proof commands, records coordination state (claims, waivers, ledger), plans/applies
-proof-backed campaigns across repository trees, and files board items.
+personal and infra repositories into a SQLite store, answers queries, applies checked change requests,
+runs requested proof commands, records coordination state (claims, waivers, ledger), plans/applies
+proof-backed campaigns across repository trees, files board items, stores bug/root-cause triage records,
+imports checker findings/test/coverage facts and caches local git churn/co-change for deterministic
+correlation.
 
 ```
-agent / MCP client --stdio JSON-RPC--> brickyard (src/mcp.rs)
+agent / MCP client --stdio JSON-RPC--> brickyard (src/main.rs, src/mcp.rs)
                                           |-- store + indexed repo files (~/.local/state/brickyard/*.db)
                                           |-- shell proof command in a repo root (src/proof.rs)
+                                          |-- local report/stack inputs and `git log` in a repo root (src/triage.rs)
                                           '-- board command BRICKYARD_BOARD_CMD (src/codex.rs notify)
 ```
 
 There is no listening socket, no HTTP client and no credential handling. `brickyard mcp` is a stdio process
-started by a local client (Claude Code, OpenCode, Claude Desktop, devbox seat).
+started by a local client (Claude Code, OpenCode, Claude Desktop, devbox seat). Triage correlation is
+deterministic: no model calls, no scores, and inputs are treated as facts/data rather than instructions.
 
 **Assets:** integrity of the owner's personal and infra repos (`work/` and `oss/` must never be indexed or
-written); the shared store, waivers, claims and ledger; host availability and repository containment (path
-and symlink containment); secrets in environment/files (never read into store, outputs, ledger or command
-arguments); board items (deduplicated, no duplicates).
+written); the shared store, waivers, claims, ledger, bugs/root-cause groups and imported triage facts; host
+availability and repository containment (path and symlink containment); secrets in environment/files (never
+read into store, outputs, ledger or command arguments); board items (deduplicated, no duplicates).
 
 **Actors:** the owner; local AI agents / MCP clients (trusted local callers whose tool arguments are
-untrusted); repository content and filenames (untrusted); owner-configured proof/board commands and
-`blueprint.toml`/`codex.toml` files (same trust as the repo's build files).
+untrusted); repository content, filenames and imported finding/test/coverage/stack text (untrusted data);
+owner-configured proof/board commands and `blueprint.toml`/`codex.toml` files (same trust as the repo's build
+files).
 
 **Dangerous functions:** filesystem writes (`src/change.rs`, `src/campaign.rs`, `src/design.rs`); shell
-commands (`src/proof.rs`, `src/codex.rs::notify`); SQL via `rusqlite` (`src/store.rs`, `src/codex.rs`,
-`src/coord.rs`, `src/campaign.rs`); filesystem walks and indexing (`src/store.rs`, `src/parse.rs`).
+commands and local report reads (`src/proof.rs`, `src/codex.rs::notify`, `src/triage.rs::history_refresh`,
+`src/main.rs` CLI stack/report inputs; MCP `correlate` never reads local files); SQL via `rusqlite` (`src/store.rs`,
+`src/codex.rs`, `src/coord.rs`, `src/campaign.rs`, `src/triage.rs`); filesystem walks and indexing
+(`src/store.rs`, `src/parse.rs`).
 
 ## 2. What can go wrong
 
@@ -47,6 +53,9 @@ commands (`src/proof.rs`, `src/codex.rs::notify`); SQL via `rusqlite` (`src/stor
 | SQL injection through rule/target/ids | T | CLI/MCP strings | ASVS 1.2.4 |
 | Prompt-injected client drives destructive tools | E | MCP tools in clients that read untrusted text | floor 19, 20a; workspace tool classes |
 | Duplicate work across parallel agents/worktrees | T | add, rename, campaign | C3/C4 spec |
+| Untrusted triage facts (finding/test/coverage/stack/git text) reach an agent as instructions or overwrite stable records | T/I | `bug add/show`, `correlate`, `findings import/list`, `tests import`, `coverage import`, `history refresh`, `group *` | floor 19, 20a; S1/S6/S8 |
+| Command or SQL injection through triage IDs, paths, repo names or imported fields | T/E | `bug *`, `group *`, `findings *`, `tests *`, `coverage *`, `history *`, `correlate` | ASVS 1.2.4; floor 13, 26 |
+| Arbitrary local file or history read via a triage argument | I | CLI stack/report inputs (`--stack FILE`, `stack:FILE`, existing-file target), `history refresh` current_dir; MCP `correlate` rejects file paths/targets | local-caller boundary; S8 |
 
 ## 3. What are we going to do about it
 
@@ -60,8 +69,10 @@ commands (`src/proof.rs`, `src/codex.rs::notify`); SQL via `rusqlite` (`src/stor
 | Codex weakening | `codex.toml` can only disable preference/fact rules and raise severity; invariants/policies always enforced | `src/codex.rs` `load_configs` | `tests/codex.rs` |
 | Invalid/partial writes | syntax check and duplicate-shape guard before commit; rename updates only definition name, exact caller call-site callee spans and import specifiers that resolve to the renamed file, skipping calls shadowed by local/parameter bindings; campaign dry-run writes nothing; snapshot/restore validates containment and rolls back on refusal, proof failure or proof error | `src/change.rs`, `src/parse.rs`, `src/campaign.rs` | `tests/change.rs`, `tests/slices.rs` (dry-run, error rollback, scoped/shadowed rename, other-module imports) |
 | SQL injection | prepared statements and bound parameters only | store modules | clippy/tests |
-| Untrusted clients | strict `additionalProperties: false` schemas (breaking change in 1.0.0, documented in `UPGRADING.md`), truthful MCP annotations (proof/notify destructive and non-idempotent, claims read-only without deleting rows), deep preset denies every write tool; write/read classification in workspace config | `src/mcp.rs`, `src/coord.rs`, `UPGRADING.md`, workspace `mcp-tool-classes.toml` | `tests/mcp.rs` annotation/schema assertions, workspace `test_profiles.py` and `test_deep_preset.py` |
+| Untrusted clients | strict `additionalProperties: false` schemas (breaking change in 1.0.0, documented in `UPGRADING.md`), truthful MCP annotations (proof/notify destructive and non-idempotent, claims read-only without deleting rows, ledger/timestamp-appending triage writes non-idempotent), deep preset denies every write tool; write/read classification in workspace config | `src/mcp.rs`, `src/coord.rs`, `UPGRADING.md`, workspace `mcp-tool-classes.toml` | `tests/mcp.rs` annotation/schema assertions and repeated-import ledger test, workspace `test_profiles.py` and `test_deep_preset.py` |
 | Duplicate parallel work | cross-tree duplicate guard; claims are one conditional upsert with scope/agent/expiry predicate (expired takeover, same-agent refresh) and `claims` is read-only; shared ledger; SQLite busy timeout, WAL switch retried on busy during parallel fresh-store opens, immediate transactions for schema init and refresh, atomic board reservation | `src/coord.rs`, `src/codex.rs`, `src/store.rs`, `src/change.rs` | `tests/slices.rs` concurrent claim/expired takeover/concurrent notify |
+| Triage facts and groups | deterministic correlation with no model, scores or shell interpolation; imported findings keep stable source-scoped IDs derived from source/rule/repo/path/line plus checker ID or ordinal and update mutable fields in place; group status is limited to candidate/confirmed/rejected and proof keys are checked against recorded proofs using the real 24-hex key shape (case-normalized, unknown proof-shaped keys and failed proofs refused); plain text stored/printed as evidence; grouping suggestions shell-quote every argument and only cite known findings; all matched evidence printed with no fixed caps/thresholds; strict MCP schemas and truthful annotations (ledger/timestamp-appending writes are non-idempotent); schema v14 tables dropped on reset | `src/triage.rs`, `src/proof.rs`, `src/store.rs`, `src/mcp.rs` | `tests/triage.rs` import stability/in-place update, lifecycle, proof refusal/casing, frame links, groups, clones, findings/path prefixes, shell-quote and uncapped evidence tests; `tests/mcp.rs` schema/annotation checks, file-input rejection and append-ledger behaviour |
+| Triage process and SQL | `git log` runs with `Command::new("git")` fixed arguments and no shell in the resolved indexed repo root, optional limit parsed as `usize`; all triage SQL uses bound parameters and stable IDs; stack/report files are read only by the local CLI process (`git`/stack/report inputs), while MCP `correlate` accepts raw stack text and indexed paths only and never reads local files; no outbound network or secret reads | `src/triage.rs`, `src/main.rs`, `src/mcp.rs` | `tests/triage.rs` CLI/import/history tests, `tests/mcp.rs` MCP file-input rejection test, code review |
 
 ## 4. Did we do a good enough job
 
@@ -101,8 +112,26 @@ commands (`src/proof.rs`, `src/codex.rs::notify`); SQL via `rusqlite` (`src/stor
   on `4b5c18e` returned PASS with no findings; engineering r4 confirmed the code gates G1-G8 and
   flagged only this missing final-commit security record and the stale review header. Final gate
   rubrics are recorded in the PR body.
-- `betterleaks`, `zizmor` and `agent-checks` are not installed in this environment; recorded as not run in
-  the PR body.
+- Triage follow-up (`feat/bug-correlation`): schema v14 adds bug records, root-cause groups, imported
+  external findings, test failures, coverage and git churn/co-change; deterministic `correlate` uses no
+  model, scores, fixed caps or thresholds; stack/report file inputs are CLI-only and MCP `correlate`
+  never reads local files; proof keys must match the real 24-hex key shape (case-normalized, unknown
+  proof-shaped keys and failed proofs refused); grouping suggestions shell-quote every argument and cite
+  only known findings; imported finding IDs hash stable identity fields and update mutable fields in
+  place; ledger/timestamp-appending MCP writes are annotated non-idempotent. Engineering and security
+  round 1 findings (proof key length, MCP local file reads, shell interpolation in suggestions,
+  idempotence hints, fixed evidence caps, finding/path-prefix part seeding, frame/finding link
+  regressions, stable external IDs, single-root place rendering, larger generated fixture) were fixed
+  with named tests. Round 2 security returned PASS with no findings; engineering round 2 found one low
+  single-root `failed proofs` leading-colon rendering issue, fixed with a regression in
+  `tests/triage.rs` alongside the threat-model record update. Final gate verdicts, mechanical outputs
+  and commit are recorded in the PR body.
+- Mechanical checks on `feat/bug-correlation`: `betterleaks git --staged` and `betterleaks dir` clean;
+  `zizmor --offline .github` reports only pre-existing workflow findings (unpinned action references and
+  inherited secrets in untouched workflow files); `ws scope check` clean; `agent-checks` is unavailable in
+  this environment and recorded as not run in the PR body.
+- Earlier branches noted `betterleaks`, `zizmor` and `agent-checks` as not installed; the checks above
+  were run where available for the triage branch.
 - `/security-review` could not run here (Claude CLI weekly limit); an independent security reviewer
   subagent reviewed the diff, threat model, floor, ledger and rubric instead and returned PASS (rubric
   recorded in the PR body). Claude Opus was unavailable in the subagent harness, so independent gate
@@ -112,7 +141,8 @@ commands (`src/proof.rs`, `src/codex.rs::notify`); SQL via `rusqlite` (`src/stor
   (workspace PR body records the mechanical check outputs). Landing and installing the 1.0.0 devbox
   binary plus live verification happen after the brickyard PR merges; the PR body records those checks.
 - Next review trigger: a new MCP tool or schema change, a new outbound fetch or secret path, a new write
-  target outside indexed repo trees, or a change to proof/notify command execution.
+  target outside indexed repo trees, a new imported local-input format or git command, or a change to
+  proof/notify command execution.
 
 ## Accepted risks
 

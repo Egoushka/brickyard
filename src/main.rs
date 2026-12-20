@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use brickyard::{query, store::Store};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -81,6 +81,46 @@ enum Cmd {
     },
     /// Compact task or path context: rules, matching parts and relevant open findings.
     Context { target: Vec<String> },
+    /// Add, list, show or close a bug record linked to paths, findings and proofs.
+    Bug {
+        #[command(subcommand)]
+        cmd: BugCmd,
+    },
+    /// Correlate a bug, finding, stack trace or path with parts, callers, tests, findings, duplicates, ledger and proofs.
+    Correlate {
+        target: Option<String>,
+        /// Repo name when paths/stack frames need disambiguating in a workspace store.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Read a stack trace from this file instead of embedding it in target.
+        #[arg(long)]
+        stack: Option<PathBuf>,
+    },
+    /// Import findings from another checker (agent-checks JSON) or list them.
+    Findings {
+        #[command(subcommand)]
+        cmd: FindingsCmd,
+    },
+    /// Root-cause groups: create, add members, label candidate/confirmed/rejected, show or list.
+    Group {
+        #[command(subcommand)]
+        cmd: GroupCmd,
+    },
+    /// Import per-test failures (JUnit XML or JSON) as structured facts.
+    Tests {
+        #[command(subcommand)]
+        cmd: TestsCmd,
+    },
+    /// Import line coverage (LCOV or JSON) as structured facts.
+    Coverage {
+        #[command(subcommand)]
+        cmd: CoverageCmd,
+    },
+    /// Refresh git churn and co-change facts from local history.
+    History {
+        #[command(subcommand)]
+        cmd: HistoryCmd,
+    },
     /// List executable codex rules with severity, check and next step.
     Rules,
     /// Record a waiver for one finding ID with a reason.
@@ -150,6 +190,136 @@ enum Cmd {
     Mcp,
     /// Print a redacted, paste-able report for bug reports; exits 1 when a check fails. Sends nothing anywhere.
     Doctor,
+}
+
+#[derive(Subcommand)]
+enum BugCmd {
+    /// Record a bug from a symptom, repro or stack trace.
+    Add {
+        title: String,
+        #[arg(long)]
+        symptom: Option<String>,
+        #[arg(long)]
+        repro: Option<String>,
+        /// Stack trace file; parsed frames become links and correlation seeds.
+        #[arg(long)]
+        stack: Option<PathBuf>,
+        /// Repo name (workspace store).
+        #[arg(long)]
+        repo: Option<String>,
+        /// Repo-relative path, or `repo:path`.
+        #[arg(long)]
+        path: Option<String>,
+        /// Existing finding ID to link as evidence (repeatable).
+        #[arg(long = "finding")]
+        findings: Vec<String>,
+    },
+    /// List open bugs by default; `--status closed` or `all` otherwise.
+    List {
+        #[arg(long)]
+        status: Option<String>,
+    },
+    /// Show one bug and its links.
+    Show { id: String },
+    /// Close a bug, optionally recording a passing proof key or note.
+    Close {
+        id: String,
+        #[arg(long)]
+        proof: Option<String>,
+        /// Changed part(s) to link as fix evidence: `path:line` or `repo:path:line` (repeatable).
+        #[arg(long = "part")]
+        parts: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum GroupCmd {
+    /// Create a root-cause group from bug/finding members.
+    Create {
+        title: String,
+        #[arg(long = "bug")]
+        bugs: Vec<String>,
+        #[arg(long = "finding")]
+        findings: Vec<String>,
+    },
+    /// Add bugs and/or findings to an existing group.
+    Add {
+        id: String,
+        #[arg(long = "bug")]
+        bugs: Vec<String>,
+        #[arg(long = "finding")]
+        findings: Vec<String>,
+    },
+    /// Label a group candidate, confirmed or rejected, optionally with a proof key.
+    Label {
+        id: String,
+        #[arg(long)]
+        status: String,
+        #[arg(long)]
+        proof: Option<String>,
+    },
+    /// Show one group and its members.
+    Show { id: String },
+    /// List groups, all statuses by default.
+    List {
+        #[arg(long)]
+        status: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum TestsCmd {
+    /// Import per-test failures from JUnit XML or JSON (FILE or `-` for stdin).
+    Import {
+        file: PathBuf,
+        #[arg(long)]
+        repo: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum CoverageCmd {
+    /// Import line coverage from LCOV or JSON (FILE or `-` for stdin).
+    Import {
+        file: PathBuf,
+        #[arg(long)]
+        repo: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum HistoryCmd {
+    /// Refresh git churn and co-change facts from local history.
+    Refresh {
+        #[arg(long)]
+        repo: Option<String>,
+        /// Only inspect the most recent N commits.
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+}
+
+#[derive(Subcommand)]
+enum FindingsCmd {
+    /// Import agent-checks JSON (or a raw finding list) from FILE or stdin (`-`) into the store.
+    Import {
+        /// Checker name, for example `agent-checks`.
+        source: String,
+        /// JSON file produced by `agent-checks check --format json`, or `-` for stdin.
+        file: PathBuf,
+        /// Repo name (workspace store).
+        #[arg(long)]
+        repo: Option<String>,
+    },
+    /// List imported external findings.
+    List {
+        #[arg(long)]
+        source: Option<String>,
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long)]
+        path: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -257,6 +427,17 @@ enum DesignCmd {
     },
 }
 
+fn read_input(file: &std::path::Path, what: &str) -> Result<String> {
+    if file.as_os_str() == "-" {
+        use std::io::Read;
+        let mut s = String::new();
+        std::io::stdin().read_to_string(&mut s)?;
+        Ok(s)
+    } else {
+        std::fs::read_to_string(file).with_context(|| format!("read {what} {}", file.display()))
+    }
+}
+
 fn cli_mentions(cli: &Cli) -> Vec<String> {
     let mut out = Vec::new();
     match &cli.cmd {
@@ -286,6 +467,40 @@ fn cli_mentions(cli: &Cli) -> Vec<String> {
                 },
         } => out.push(target.clone()),
         Cmd::Context { target } => out.extend(target.iter().cloned()),
+        Cmd::Correlate { target, repo, .. } => {
+            if let Some(t) = target {
+                out.push(t.clone());
+            }
+            if let Some(r) = repo {
+                out.push(r.clone());
+            }
+        }
+        Cmd::Bug { cmd } => match cmd {
+            BugCmd::Add { repo, path, .. } => {
+                if let Some(r) = repo {
+                    out.push(r.clone());
+                }
+                if let Some(p) = path {
+                    out.push(p.clone());
+                }
+            }
+            BugCmd::Show { id } => out.push(id.clone()),
+            BugCmd::Close { id, parts, .. } => {
+                out.push(id.clone());
+                out.extend(parts.iter().cloned());
+            }
+            _ => {}
+        },
+        Cmd::Group { cmd } => match cmd {
+            GroupCmd::Add { id, .. } | GroupCmd::Label { id, .. } | GroupCmd::Show { id } => {
+                out.push(id.clone())
+            }
+            GroupCmd::Create { title, .. } => out.push(title.clone()),
+            GroupCmd::List { .. } => {}
+        },
+        Cmd::Findings {
+            cmd: FindingsCmd::Import { repo: Some(r), .. } | FindingsCmd::List { repo: Some(r), .. },
+        } => out.push(r.clone()),
         Cmd::Design { cmd } => match cmd {
             DesignCmd::Find {
                 repo: Some(repo), ..
@@ -381,6 +596,118 @@ fn main() -> Result<()> {
         Cmd::Map { target } => brickyard::graph::map(&store, target.as_deref())?,
         Cmd::Rules => brickyard::codex::rules_text(),
         Cmd::Context { target } => brickyard::codex::context(&store, &target.join(" "))?,
+        Cmd::Bug { cmd } => match cmd {
+            BugCmd::Add {
+                title,
+                symptom,
+                repro,
+                stack,
+                repo,
+                path,
+                findings,
+            } => {
+                let stack_text = match stack.as_deref() {
+                    Some(p) if p.as_os_str() == "-" => {
+                        use std::io::Read;
+                        let mut s = String::new();
+                        std::io::stdin().read_to_string(&mut s)?;
+                        s
+                    }
+                    Some(p) => std::fs::read_to_string(p)
+                        .with_context(|| format!("read stack trace {}", p.display()))?,
+                    None => String::new(),
+                };
+                brickyard::triage::bug_add(
+                    &store,
+                    brickyard::triage::NewBug {
+                        title,
+                        symptom: symptom.unwrap_or_default(),
+                        repro: repro.unwrap_or_default(),
+                        stack: stack_text,
+                        repo,
+                        path,
+                        findings,
+                    },
+                )?
+            }
+            BugCmd::List { status } => brickyard::triage::bug_list(&store, status.as_deref())?,
+            BugCmd::Show { id } => brickyard::triage::bug_show(&store, &id)?,
+            BugCmd::Close { id, proof, parts } => {
+                brickyard::triage::bug_close(&store, &id, proof.as_deref(), &parts)?
+            }
+        },
+        Cmd::Correlate {
+            target,
+            repo,
+            stack,
+        } => {
+            let stack_text = match stack.as_deref() {
+                Some(p) if p.as_os_str() == "-" => {
+                    use std::io::Read;
+                    let mut s = String::new();
+                    std::io::stdin().read_to_string(&mut s)?;
+                    Some(s)
+                }
+                Some(p) => Some(
+                    std::fs::read_to_string(p)
+                        .with_context(|| format!("read stack trace {}", p.display()))?,
+                ),
+                None => None,
+            };
+            brickyard::triage::correlate(
+                &store,
+                &brickyard::triage::CorrelateOpts {
+                    target,
+                    repo,
+                    stack: stack_text,
+                    allow_file_inputs: true,
+                },
+            )?
+        }
+        Cmd::Findings { cmd } => match cmd {
+            FindingsCmd::Import { source, file, repo } => {
+                let raw = read_input(&file, "findings")?;
+                brickyard::triage::import_findings(&store, &source, repo.as_deref(), &raw)?
+            }
+            FindingsCmd::List { source, repo, path } => brickyard::triage::list_findings(
+                &store,
+                source.as_deref(),
+                repo.as_deref(),
+                path.as_deref(),
+            )?,
+        },
+        Cmd::Group { cmd } => match cmd {
+            GroupCmd::Create {
+                title,
+                bugs,
+                findings,
+            } => brickyard::triage::group_create(&store, &title, &bugs, &findings)?,
+            GroupCmd::Add { id, bugs, findings } => {
+                brickyard::triage::group_add(&store, &id, &bugs, &findings)?
+            }
+            GroupCmd::Label { id, status, proof } => {
+                brickyard::triage::group_label(&store, &id, &status, proof.as_deref())?
+            }
+            GroupCmd::Show { id } => brickyard::triage::group_show(&store, &id)?,
+            GroupCmd::List { status } => brickyard::triage::group_list(&store, status.as_deref())?,
+        },
+        Cmd::Tests { cmd } => match cmd {
+            TestsCmd::Import { file, repo } => {
+                let raw = read_input(&file, "test report")?;
+                brickyard::triage::import_test_failures(&store, repo.as_deref(), &raw)?
+            }
+        },
+        Cmd::Coverage { cmd } => match cmd {
+            CoverageCmd::Import { file, repo } => {
+                let raw = read_input(&file, "coverage report")?;
+                brickyard::triage::import_coverage(&store, repo.as_deref(), &raw)?
+            }
+        },
+        Cmd::History { cmd } => match cmd {
+            HistoryCmd::Refresh { repo, limit } => {
+                brickyard::triage::history_refresh(&store, repo.as_deref(), limit)?
+            }
+        },
         Cmd::Waive {
             finding,
             reason,
