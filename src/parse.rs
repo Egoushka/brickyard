@@ -1898,6 +1898,39 @@ mod tests {
     }
 
     #[test]
+    fn ts_import_type_queries_are_clean_syntax() {
+        for (lang, src) in [
+            (
+                Lang::TypeScript,
+                "const f = async (orig: any) => await orig<typeof import(\"../lib/stepup.ts\")>();\n",
+            ),
+            (
+                Lang::TypeScript,
+                "const d: (list: import(\"./x.ts\").AmAlert[]) => void = () => {};\n",
+            ),
+            (
+                Lang::Tsx,
+                "vi.mock(\"../lib/stepup.ts\", async (orig) => ({ ...(await orig<typeof import(\"../lib/stepup.ts\")>()), x: 1 }));\n",
+            ),
+        ] {
+            let errs = errors(lang, src.as_bytes());
+            assert!(errs.is_empty(), "{src}: {errs:?}");
+        }
+    }
+
+    #[test]
+    fn csharp_contextual_keywords_as_local_names_are_clean_syntax() {
+        let src = "namespace N;\npublic sealed class X {\n    void M() {\n        var with = new Foo();\n        var partial = true;\n        foreach (var file in files) { partial = false; }\n    }\n}\n";
+        let errs = errors(Lang::CSharp, src.as_bytes());
+        assert!(errs.is_empty(), "{errs:?}");
+        let parts = parse(Lang::CSharp, src.as_bytes());
+        assert_eq!(
+            parts.iter().map(|p| p.qname.as_str()).collect::<Vec<_>>(),
+            ["X", "X.M"]
+        );
+    }
+
+    #[test]
     fn syntax_errors_name_the_line_and_missing_or_unexpected_token() {
         let ok = errors(Lang::Rust, b"fn add(a: i32) -> i32 { a + 1 }\n");
         assert!(ok.is_empty(), "{ok:?}");

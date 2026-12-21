@@ -50,7 +50,7 @@ impl std::fmt::Display for Refresh {
 }
 
 /// Bumped when the tables change; an older store is only a cache, so it is dropped and rebuilt.
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 
 const CONN_PRAGMAS: &str = "PRAGMA synchronous=NORMAL;";
 const SCHEMA: &str = "
@@ -338,6 +338,11 @@ fn git_branch(dir: &Path) -> Option<String> {
 /// named `<repo>@<branch-or-dir>`; the main tree skips those directories so files are indexed once.
 fn with_worktrees(mut roots: Vec<Root>) -> Vec<Root> {
     let originals = roots.clone();
+    // Canonical paths of roots already known, so checking each worktree is O(1) instead of re-canonicalizing every root per candidate.
+    let mut known: std::collections::HashSet<PathBuf> = roots
+        .iter()
+        .filter_map(|r| r.path.canonicalize().ok())
+        .collect();
     for root in originals {
         let base_dir = root.path.join(".claude/worktrees");
         let Ok(base_meta) = std::fs::symlink_metadata(&base_dir) else {
@@ -384,10 +389,7 @@ fn with_worktrees(mut roots: Vec<Root>) -> Vec<Root> {
             root.name.clone()
         };
         for (dir, canon) in dirs {
-            if roots
-                .iter()
-                .any(|r| r.path.canonicalize().is_ok_and(|p| p == canon))
-            {
+            if !known.insert(canon.clone()) {
                 continue;
             }
             let label = git_branch(&canon).unwrap_or_else(|| {
@@ -755,95 +757,122 @@ impl Store {
             rows.collect::<rusqlite::Result<_>>()?
         };
         let known_repos = self.indexed_repos()?;
+        // Worktrees are metadata until targeted or already indexed; indexing hundreds of stale sessions
+        // on every workspace refresh is not a cache, it is a full duplicate copy of every checkout.
+        let active: Vec<&Root> = self
+            .roots
+            .iter()
+            .filter(|root| {
+                !(root.lazy
+                    && !self.activated.contains(&root.name)
+                    && !known_repos.contains(&root.name))
+            })
+            .collect();
+        type WalkOut = (
+            Vec<Key>,
+            Vec<(Key, PathBuf, Lang, i64, i64)>,
+            Vec<Manifest>,
+            Vec<crate::design::DesignFile>,
+            Vec<(String, String, String)>,
+        );
+        // Each root is an independent tree: walk them in parallel, then merge in root order.
+        let walked_roots: Vec<WalkOut> = active
+            .par_iter()
+            .map(|root| {
+                let mut seen: Vec<Key> = Vec::new();
+                let mut candidates = Vec::new();
+                let mut manifests: Vec<Manifest> = Vec::new();
+                let mut design_files: Vec<crate::design::DesignFile> = Vec::new();
+                let mut design_notes: Vec<(String, String, String)> = Vec::new();
+                // Indexed design/manifest rows also mean this lazy root was active; refresh them normally.
+                // A root nested inside this one is walked as its own repo, not twice.
+                let nested: Vec<PathBuf> = self
+                    .roots
+                    .iter()
+                    .filter(|o| o.path != root.path && o.path.starts_with(&root.path))
+                    .map(|o| o.path.clone())
+                    .chain(root.skip.iter().map(|s| {
+                        if s.is_absolute() {
+                            s.clone()
+                        } else {
+                            root.path.join(s)
+                        }
+                    }))
+                    .collect();
+                let walker = ignore::WalkBuilder::new(&root.path)
+                    .filter_entry(move |e| !nested.iter().any(|n| e.path() == n))
+                    .build();
+                for entry in walker.flatten() {
+                    if !entry.file_type().is_some_and(|t| t.is_file()) {
+                        continue;
+                    }
+                    let path = entry.path();
+                    let rel = path
+                        .strip_prefix(&root.path)
+                        .unwrap_or(path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let lang = Lang::from_path(&rel);
+                    let manifest = is_manifest(&rel);
+                    let design = crate::design::is_design_file(&rel);
+                    let unsupported_design = crate::design::is_unsupported_design_file(&rel);
+                    if lang.is_none() && !manifest && !design && !unsupported_design {
+                        continue;
+                    }
+                    let Ok(meta) = entry.metadata() else { continue };
+                    let mtime = meta
+                        .modified()
+                        .ok()
+                        .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_nanos() as i64);
+                    let size = meta.len() as i64;
+                    if manifest {
+                        manifests.push(Manifest {
+                            repo: root.name.clone(),
+                            rel: rel.clone(),
+                            mtime,
+                            size,
+                            abs: path.to_path_buf(),
+                        });
+                    }
+                    if design {
+                        design_files.push(crate::design::DesignFile {
+                            repo: root.name.clone(),
+                            rel: rel.clone(),
+                            mtime,
+                            size,
+                            abs: path.to_path_buf(),
+                        });
+                    }
+                    if unsupported_design {
+                        design_notes.push((
+                            root.name.clone(),
+                            rel.clone(),
+                            "unsupported design file (not parsed)".to_string(),
+                        ));
+                    }
+                    let Some(lang) = lang else { continue };
+                    let key = (root.name.clone(), rel);
+                    seen.push(key.clone());
+                    match known.get(&key) {
+                        Some((_, m, s, _)) if *m == mtime && *s == size => {}
+                        _ => candidates.push((key, path.to_path_buf(), lang, mtime, size)),
+                    }
+                }
+                (seen, candidates, manifests, design_files, design_notes)
+            })
+            .collect();
         let mut seen: Vec<Key> = Vec::new();
         let mut candidates = Vec::new();
         let mut manifests: Vec<Manifest> = Vec::new();
         let mut design_files: Vec<crate::design::DesignFile> = Vec::new();
         let mut design_notes: Vec<(String, String, String)> = Vec::new();
-        for root in &self.roots {
-            // Worktrees are metadata until targeted or already indexed; indexing hundreds of stale sessions
-            // on every workspace refresh is not a cache, it is a full duplicate copy of every checkout.
-            if root.lazy
-                && !self.activated.contains(&root.name)
-                && !known_repos.contains(&root.name)
-            {
-                continue;
-            }
-            // Indexed design/manifest rows also mean this lazy root was active; refresh them normally.
-            // A root nested inside this one is walked as its own repo, not twice.
-            let nested: Vec<PathBuf> = self
-                .roots
-                .iter()
-                .filter(|o| o.path != root.path && o.path.starts_with(&root.path))
-                .map(|o| o.path.clone())
-                .chain(root.skip.iter().map(|s| {
-                    if s.is_absolute() {
-                        s.clone()
-                    } else {
-                        root.path.join(s)
-                    }
-                }))
-                .collect();
-            let walker = ignore::WalkBuilder::new(&root.path)
-                .filter_entry(move |e| !nested.iter().any(|n| e.path() == n))
-                .build();
-            for entry in walker.flatten() {
-                if !entry.file_type().is_some_and(|t| t.is_file()) {
-                    continue;
-                }
-                let path = entry.path();
-                let rel = path
-                    .strip_prefix(&root.path)
-                    .unwrap_or(path)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                let lang = Lang::from_path(&rel);
-                let manifest = is_manifest(&rel);
-                let design = crate::design::is_design_file(&rel);
-                let unsupported_design = crate::design::is_unsupported_design_file(&rel);
-                if lang.is_none() && !manifest && !design && !unsupported_design {
-                    continue;
-                }
-                let Ok(meta) = entry.metadata() else { continue };
-                let mtime = meta
-                    .modified()
-                    .ok()
-                    .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_nanos() as i64);
-                let size = meta.len() as i64;
-                if manifest {
-                    manifests.push(Manifest {
-                        repo: root.name.clone(),
-                        rel: rel.clone(),
-                        mtime,
-                        size,
-                        abs: path.to_path_buf(),
-                    });
-                }
-                if design {
-                    design_files.push(crate::design::DesignFile {
-                        repo: root.name.clone(),
-                        rel: rel.clone(),
-                        mtime,
-                        size,
-                        abs: path.to_path_buf(),
-                    });
-                }
-                if unsupported_design {
-                    design_notes.push((
-                        root.name.clone(),
-                        rel.clone(),
-                        "unsupported design file (not parsed)".to_string(),
-                    ));
-                }
-                let Some(lang) = lang else { continue };
-                let key = (root.name.clone(), rel);
-                seen.push(key.clone());
-                match known.get(&key) {
-                    Some((_, m, s, _)) if *m == mtime && *s == size => {}
-                    _ => candidates.push((key, path.to_path_buf(), lang, mtime, size)),
-                }
-            }
+        for (s, c, m, d, n) in walked_roots {
+            seen.extend(s);
+            candidates.extend(c);
+            manifests.extend(m);
+            design_files.extend(d);
+            design_notes.extend(n);
         }
         let walked = seen.len();
         let parsed: Vec<(Parsed, f64)> = candidates
@@ -896,6 +925,7 @@ impl Store {
             })?;
             rows.collect::<rusqlite::Result<_>>()?
         };
+        let mut components_changed = false;
         for (p, ms) in &parsed {
             let key = (p.repo.clone(), p.rel.clone());
             let unchanged = known_now.get(&key).is_some_and(|(_, _, _, h)| *h == p.hash);
@@ -905,6 +935,9 @@ impl Store {
                     params![p.mtime, p.size, p.repo, p.rel],
                 )?;
                 continue;
+            }
+            if crate::design::is_component_source(&p.rel) {
+                components_changed = true;
             }
             out.reparsed += 1;
             out.max_file_ms = out.max_file_ms.max(*ms);
@@ -992,6 +1025,9 @@ impl Store {
         }
         for (key, (id, ..)) in &known_now {
             if !seen.contains(key) {
+                if crate::design::is_component_source(&key.1) {
+                    components_changed = true;
+                }
                 drop_file_parts(&tx, *id)?;
                 tx.execute("DELETE FROM files WHERE id=?1", [id])?;
                 out.removed += 1;
@@ -1004,7 +1040,13 @@ impl Store {
             .iter()
             .map(|r| (r.name.clone(), r.path.clone()))
             .collect();
-        crate::design::refresh(&mut self.conn, &roots, &design_files, &design_notes)?;
+        crate::design::refresh(
+            &mut self.conn,
+            &roots,
+            &design_files,
+            &design_notes,
+            components_changed,
+        )?;
         out.parts = self
             .conn
             .query_row("SELECT count(*) FROM parts", [], |r| r.get::<_, i64>(0))?
