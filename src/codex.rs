@@ -267,6 +267,35 @@ fn active_waiver(store: &Store, id: &str, now: i64) -> Result<Option<String>> {
         .optional()?)
 }
 
+/// Whether `rule` can produce a finding of `want` in any repo the scope can touch.
+fn rule_may_fire(
+    store: &Store,
+    scope: &Scope,
+    configs: &HashMap<String, EffectiveConfig>,
+    rule: &Rule,
+    want: Option<Severity>,
+) -> bool {
+    store.roots.iter().any(|root| {
+        if let Some(r) = &scope.repo
+            && r != &root.name
+        {
+            return false;
+        }
+        let cfg = configs.get(&root.name);
+        if cfg.is_some_and(|c| c.disabled.contains(rule.id)) {
+            return false;
+        }
+        match want {
+            None => true,
+            Some(sev) => {
+                cfg.and_then(|c| c.severity.get(rule.id).copied())
+                    .unwrap_or(rule.severity)
+                    == sev
+            }
+        }
+    })
+}
+
 /// Run the codex over a repo, path or the whole store. Findings are ordered by severity then by the
 /// facts that justified them. Waived findings stay in the list with their reason.
 pub fn audit(
@@ -276,7 +305,10 @@ pub fn audit(
 ) -> Result<Vec<Finding>> {
     let scope = Scope::parse(store, target);
     let configs = load_configs(store)?;
-    let rules: Vec<&Rule> = RULES.iter().collect();
+    let rules: Vec<&Rule> = RULES
+        .iter()
+        .filter(|r| rule_may_fire(store, &scope, &configs, r, severity))
+        .collect();
     let need_edges = rules.iter().any(|r| {
         matches!(
             r.check,

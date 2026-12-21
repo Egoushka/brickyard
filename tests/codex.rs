@@ -392,3 +392,28 @@ fn syntax_error_never_persists_or_prints_source_secrets() {
         "change refusal leaked source: {out}"
     );
 }
+
+#[test]
+fn severity_filter_keeps_rules_tightened_to_that_severity() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir.path().join("lib.py"),
+        "def add(a, b):\n    return a + b\n\ndef plus(a, b):\n    return a + b\n",
+    );
+    write(
+        &dir.path().join("codex.toml"),
+        "[rules.severity]\n\"reuse.duplicate-shape\" = \"invariant\"\n",
+    );
+    let store = open(dir.path());
+    let inv = codex::audit(&store, None, Some(Severity::Invariant)).unwrap();
+    assert!(
+        inv.iter()
+            .any(|f| f.rule == "reuse.duplicate-shape" && f.severity == Severity::Invariant),
+        "{inv:?}"
+    );
+    let pref = codex::audit(&store, None, Some(Severity::Preference)).unwrap();
+    assert!(
+        pref.iter().all(|f| f.rule != "reuse.duplicate-shape"),
+        "{pref:?}"
+    );
+}
