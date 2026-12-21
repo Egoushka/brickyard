@@ -175,6 +175,55 @@ fn run_in(dir: &Path, roots: &[&Path], args: &[&str]) -> std::process::Output {
 }
 
 #[test]
+fn tsx_component_edits_rebuild_design_components_and_rust_edits_keep_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    let comp = app.join("src/components/Widget.tsx");
+    write_file(&comp, "export function Widget() { return null; }\n");
+
+    let found = run_in(
+        dir.path(),
+        &[app.as_path()],
+        &["design", "find", "widget", "--kind", "component"],
+    );
+    assert!(found.status.success());
+    let text = String::from_utf8_lossy(&found.stdout);
+    assert!(
+        text.contains("src/components/Widget.tsx:1 component Widget"),
+        "{text}"
+    );
+
+    write_file(
+        &comp,
+        "export function Widget() { return 1; }\nexport function Gadget() { return 2; }\n",
+    );
+    let found = run_in(
+        dir.path(),
+        &[app.as_path()],
+        &["design", "find", "gadget", "--kind", "component"],
+    );
+    assert!(found.status.success());
+    let text = String::from_utf8_lossy(&found.stdout);
+    assert!(
+        text.contains("src/components/Widget.tsx:2 component Gadget"),
+        "{text}"
+    );
+
+    write_file(&app.join("src/lib.rs"), "fn helper() -> u8 { 1 }\n");
+    let found = run_in(
+        dir.path(),
+        &[app.as_path()],
+        &["design", "find", "gadget", "--kind", "component"],
+    );
+    assert!(found.status.success());
+    let text = String::from_utf8_lossy(&found.stdout);
+    assert!(
+        text.contains("src/components/Widget.tsx:2 component Gadget"),
+        "{text}"
+    );
+}
+
+#[test]
 fn d4_guard_refuses_a_copy_and_a_miss_receipt_passes() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path().join("app");

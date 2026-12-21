@@ -783,6 +783,16 @@ fn is_component_name(name: &str) -> bool {
     name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
 }
 
+/// File extensions code components are derived from (uppercase TS/JS functions and classes).
+pub(crate) fn is_component_source(path: &str) -> bool {
+    let leaf = path.rsplit('/').next().unwrap_or(path);
+    (leaf.ends_with(".tsx")
+        || leaf.ends_with(".jsx")
+        || leaf.ends_with(".ts")
+        || leaf.ends_with(".js"))
+        && !leaf.ends_with(".d.ts")
+}
+
 fn rebuild_code_components(tx: &Transaction) -> Result<()> {
     tx.execute("DELETE FROM design_parts WHERE origin='code'", [])?;
     let mut st = tx.prepare(
@@ -805,14 +815,8 @@ fn rebuild_code_components(tx: &Transaction) -> Result<()> {
     })?;
     for row in rows {
         let (repo, path, kind, name, qname, sig, doc, line, chash, shash) = row?;
-        let leaf = path.rsplit('/').next().unwrap_or(&path);
-        let code = (leaf.ends_with(".tsx")
-            || leaf.ends_with(".jsx")
-            || leaf.ends_with(".ts")
-            || leaf.ends_with(".js"))
-            && !leaf.ends_with(".d.ts");
         let callable = matches!(kind.as_str(), "fn" | "class");
-        if !code || !callable || !is_component_name(&name) {
+        if !is_component_source(&path) || !callable || !is_component_name(&name) {
             continue;
         }
         let part = Part {
@@ -833,7 +837,7 @@ fn rebuild_code_components(tx: &Transaction) -> Result<()> {
 }
 
 /// Update the design tables for the design files the walker saw. Incremental by file mtime, size and content hash;
-/// code components are re-derived from the code parts table on every refresh (uppercase TSX/JSX/TS/JS parts).
+/// code components are re-derived from the code parts table when a TS/JS file changed (uppercase TSX/JSX/TS/JS parts).
 /// `notes` are `(repo, path, note)` rows about design-looking files the parsers do not read.
 /// Token references a design file makes: `var(--name)` in CSS and `{token.name}` in markdown.
 fn collect_token_uses(rel: &str, text: &str) -> Vec<(String, i64)> {
@@ -1139,7 +1143,11 @@ fn ingest_evidence(tx: &Transaction, roots: &[(String, PathBuf)]) -> Result<()> 
 fn compute_facts(tx: &Transaction, roots: &[(String, PathBuf)]) -> Result<()> {
     tx.execute("UPDATE design_parts SET used_by=0, approved_by=0", [])?;
     let ref_counts: Vec<(String, i64)> = {
-        let mut st = tx.prepare("SELECT name, count(DISTINCT part_id) FROM refs GROUP BY name")?;
+        let mut st = tx.prepare(
+            "SELECT r.name, count(DISTINCT r.part_id) FROM refs r
+             JOIN (SELECT DISTINCT name FROM design_parts WHERE origin='code') d ON d.name=r.name
+             GROUP BY r.name",
+        )?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
@@ -1155,8 +1163,9 @@ fn compute_facts(tx: &Transaction, roots: &[(String, PathBuf)]) -> Result<()> {
         rows.collect::<rusqlite::Result<_>>()?
     };
     for (name, count) in token_counts {
+        // `+kind` keeps SQLite on the selective name index instead of scanning every token part.
         tx.execute(
-            "UPDATE design_parts SET used_by=?1 WHERE kind='token' AND name=?2",
+            "UPDATE design_parts SET used_by=?1 WHERE +kind='token' AND name=?2",
             params![count, name],
         )?;
     }
@@ -1181,6 +1190,7 @@ pub fn refresh(
     roots: &[(String, PathBuf)],
     files: &[DesignFile],
     notes: &[(String, String, String)],
+    components_changed: bool,
 ) -> Result<()> {
     type Key = (String, String);
     let known: HashMap<Key, (i64, i64, i64, String)> = {
@@ -1313,7 +1323,9 @@ pub fn refresh(
             tx.execute("DELETE FROM design_files WHERE id=?1", [id])?;
         }
     }
-    rebuild_code_components(&tx)?;
+    if components_changed {
+        rebuild_code_components(&tx)?;
+    }
     compute_facts(&tx, roots)?;
     tx.execute("DELETE FROM design_notes", [])?;
     for (repo, path, note) in notes {
