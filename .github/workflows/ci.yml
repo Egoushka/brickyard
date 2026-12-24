@@ -27,4 +27,4 @@ jobs:
       - name: A1 one-file re-index bench (10k files)
         run: cargo run --release --example reindex_bench
       - name: A2 find recall ratchet
-        run: eval/run.sh
+        run: cargo run --release -- --root . eval eval/labels.toml --baseline eval/baseline.json
