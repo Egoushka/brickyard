@@ -1,0 +1,669 @@
+# Structured taste ledger v1 (brickyard.taste.v1). Seed extracted from
+# skills/ui-design/references/taste.md without rewriting the original.
+# Schema and field meanings: workspace/taste/SCHEMA.md
+schema = "brickyard.taste.v1"
+title = "Yehor's taste ledger"
+source = "skills/ui-design/references/taste.md"
+preface = "A cross-project record of his verdicts. Append a line whenever he reacts to something specific. Quote him when you can. Newest entries go at the top of each section. Do not delete an entry: when he reverses one, add the reversal with its date."
+
+# Likes
+[[entry]]
+id = "like-2026-11-23-atlas-ink-themes"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-23"
+scope = "project"
+project = "wheelhouse"
+surface = "Atlas ink theme board"
+object = "scratch/ink-board"
+quotes = ["liked the most", "nice", "good vector", "meh"]
+verdict = '''2026-11-23, wheelhouse Atlas ink theme board (`scratch/ink-board`, six animated themes for the AI's hand on the map): **1 Chalk telestrator "liked the most"**, **5 Calligraphy brush "nice"**, **6 Diegetic HUD "good vector"** (a direction to grow, even though the research flagged it as nearest the generic sci-fi look). 2 Manim ink, 3 Cartographer, 4 War-room plotter: "meh", but keep them as switchable themes marked for polish. Principle: a hand-drawn, alive stroke wins over cold geometry and map furniture; offer themes, don't force one.'''
+source = "skills/ui-design/references/taste.md:7"
+
+[[entry]]
+id = "like-2026-11-20-atlas-proto-r4-vote"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-20"
+scope = "project"
+project = "wheelhouse"
+surface = "Atlas prototype round 4"
+object = "sandbox/atlas-proto-r4"
+quotes = ["I choose only visual", "not what I want; not ugly, but not handy, it's gross"]
+verdict = '''2026-11-20, wheelhouse Atlas prototype round 4 (`sandbox/atlas-proto-r4`: AI-composed fluid canvas, Ask/Change/Suggest/Do on any element, agents drawn live, anchors, sketch input, visual journal): vote **drawn over text on all 20 pairs** ("I choose only visual"), but the whole: **"not what I want; not ugly, but not handy, it's gross"**. Visual answers: yes. Rejected: a feature-packed demo surface with faked data that he can't use for a real job. Principle: fewer things, each one real and handy end to end; visual is the medium, not the product.'''
+source = "skills/ui-design/references/taste.md:8"
+
+[[entry]]
+id = "like-2026-11-20-atlas-proto-r4-whole"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-20"
+scope = "project"
+project = "wheelhouse"
+surface = "Atlas prototype round 4"
+object = "sandbox/atlas-proto-r4"
+quotes = ["I choose only visual", "not what I want; not ugly, but not handy, it's gross… not how I want to interact with it, you're still thinking in too much static stuff", "I loved the previous design (round 3) more"]
+verdict = '''2026-11-20, wheelhouse Atlas prototype round 4 (`sandbox/atlas-proto-r4`: AI-composed fluid canvas replacing the map, Ask/Change/Suggest/Do on any element, agents drawn live, anchors, sketch input, visual journal): vote **drawn over text on all 20 pairs** ("I choose only visual"), but the whole: **"not what I want; not ugly, but not handy, it's gross… not how I want to interact with it, you're still thinking in too much static stuff"**; **"I loved the previous design (round 3) more"**. Keep: round 3 as the base look and feel; AI-drawn visual answers. Rejected: a designer-made layout of chrome, strips and panels with the AI filling slots; a new canvas replacing what he liked.'''
+source = "skills/ui-design/references/taste.md:9"
+
+[[entry]]
+id = "like-2026-11-20-atlas-proto-r3"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-20"
+scope = "project"
+project = "wheelhouse"
+surface = "Atlas prototype round 3"
+object = "sandbox/atlas-proto-r3"
+quotes = ["that's better", "the map is still useless for me… it's all just the same", "the best way AI can speak to me", "show me basically anything"]
+verdict = '''2026-11-20, wheelhouse Atlas prototype round 3 (`sandbox/atlas-proto-r3`: arrival flow with decision card, RTS/Figma instruments, Orbit and Desk lenses, trackpad fix): **"that's better"**, but **"the map is still useless for me… it's all just the same"**. Wants: more kinds of elements, and above all the UI and its visualisations **dynamic, drawn by the AI in real time and efficiently**, "the best way AI can speak to me": a tech that lets AI "show me basically anything" and communicate visually. Principle: the surface is a canvas the AI composes per question, not a fixed map with fixed node shapes.'''
+source = "skills/ui-design/references/taste.md:10"
+
+[[entry]]
+id = "like-2026-11-20-atlas-proto-r2"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-20"
+scope = "project"
+project = "wheelhouse"
+surface = "Atlas prototype round 2"
+object = "sandbox/atlas-proto-r2"
+quotes = ["better, really nice thing, but the map is still not really usable", "awesome, lets me track things in real time", "not handy to really do smth", "too static"]
+verdict = '''2026-11-20, wheelhouse Atlas prototype round 2 (`sandbox/atlas-proto-r2`, living canvas field, template titles, event motion and sound, Ask/Idea/push-to-talk/lasso, Still/Calm/Lively dial): **"better, really nice thing, but the map is still not really usable"**. Liked: **events on the map** ("awesome, lets me track things in real time"); sound as a feature. Rejected: a map you can look at but not work in ("not handy to really do smth", "too static"); arriving with no idea what it needs from him or what to do; too few instruments to control the map; trackpad behaviour off platform norms; sounds a bit annoying by default; a selection box drawn offset from its row. Principle: a spatial view is a work surface with visible next actions and real tools, not a picture.'''
+source = "skills/ui-design/references/taste.md:11"
+
+[[entry]]
+id = "like-2026-11-20-atlas-proto-r1"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-20"
+scope = "project"
+project = "wheelhouse"
+surface = "Atlas prototype round 1"
+object = "sandbox/lab-proto-r1"
+quotes = ["a nice start", "perfect, pluggable"]
+verdict = '''2026-11-20, wheelhouse Lab/Atlas prototype round 1 (`sandbox/lab-proto-r1`, http://100.64.0.4:4379): **"a nice start"**. Liked: the map in the centre as the main thing that can still be moved away; Ask and Idea as differently coloured intent modes with purpose prompts; the ideas overall. Wants: node panel more functional, with views per type or custom ones; code "perfect, pluggable", hot-updatable.'''
+source = "skills/ui-design/references/taste.md:12"
+
+[[entry]]
+id = "like-2026-11-20-lab-arsenal"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-20"
+scope = "project"
+project = "wheelhouse"
+surface = "Lab arsenal"
+object = "scratch/wh-rethink/lab/ARSENAL.md"
+quotes = ["amazing love it", "something in between A and C", "look nicely, not just plain text"]
+verdict = '''2026-11-20, wheelhouse Lab arsenal (`scratch/wh-rethink/lab/ARSENAL.md`: real things as nodes with five verbs, discovered not registered, dense dockable map centre with semantic zoom and neighbourhood view, node panel with re-entry brief, folded agent threads, phone outline): **"amazing love it"**. Build approach: "something in between A and C" (owned nodes as files, plus a clean-slate Lab). Agent work must not be a token burden, only needed things automated, full control over what happens and why, and it must "look nicely, not just plain text".'''
+source = "skills/ui-design/references/taste.md:13"
+
+[[entry]]
+id = "like-2026-11-19-themes"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-19"
+scope = "project"
+project = "wheelhouse"
+surface = "themes"
+object = "UI contract item 6a, T7"
+verdict = '''2026-11-19, wheelhouse themes (UI contract item 6a, T7): **approved all three new looks to ship**: High contrast, one theme generated from three inputs (base, accent, contrast) with no overrides, and Paper sage (added as JSON only). Unlimited themes from files is wanted; Ash/Clay stays the default.'''
+source = "skills/ui-design/references/taste.md:14"
+
+[[entry]]
+id = "like-2026-11-19-muted-text"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-19"
+scope = "project"
+project = "wheelhouse"
+surface = "muted text"
+object = "judge round 1"
+verdict = '''2026-11-19, wheelhouse muted text (faint follow-up, judge round 1 found faint .74 reading like muted .77 in dark): **ruled option 1**: raise dark `--muted` from L .77 to .83 so the three text levels (text, muted, faint) separate again. Three legible levels beat a flat pair; over accepting the narrower gap or dimming surface-3.'''
+source = "skills/ui-design/references/taste.md:15"
+
+[[entry]]
+id = "like-2026-11-19-faint-text"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-19"
+scope = "project"
+project = "wheelhouse"
+surface = "faint text"
+object = "--faint"
+verdict = '''2026-11-19, wheelhouse faint text: **ruled** that `--faint` gets stronger (lighter in dark, darker in light) until every measured pair passes 4.5:1, with no exemptions kept. Hint text must be readable, not decorative.'''
+source = "skills/ui-design/references/taste.md:16"
+
+[[entry]]
+id = "like-2026-11-19-phone-start"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-19"
+scope = "project"
+project = "wheelhouse"
+surface = "phone Start"
+object = "UI contract item 3b"
+verdict = '''2026-11-19, wheelhouse phone Start (UI contract item 3b follow-up): **ruled** that the ported Today panels (Today in numbers, Context watch, Pinned note, Next actions, Waiting in chargehand, Active work) show on phone Start **below flows 2, 3 and 6**; those flows stay first and unchanged. Reachable beats hidden on phone, but the phone's first screen keeps its three flows.'''
+source = "skills/ui-design/references/taste.md:17"
+
+[[entry]]
+id = "like-2026-11-15-prototype-round-3"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-15"
+scope = "project"
+project = "wheelhouse"
+surface = "prototype round 3"
+object = "wheelhouse #136, 210de3c"
+quotes = ["amazing i love it - implement it all"]
+verdict = '''2026-11-15, wheelhouse prototype round 3 (wheelhouse #136, `210de3c`, Paradox-style shell: dockable dockview panels with saved layouts, a map centre of repo regions and outcome tiles with Timeline/Session views, a Talk dock that floats or collapses to a bar, a dense figures bar with nested tooltips, answer-in-place alert chips, a watchlist, three density levels, short motion, routes Start/Fleet/Asks/Access/Knowledge/Prompts/Flows/Analytics/Admin, 40 searchable settings in /admin): **"amazing i love it - implement it all"**. That includes both open calls at the recommended answer: session tabs at the top of the session panel with Talk first, and dockview-core as the panel engine.'''
+source = "skills/ui-design/references/taste.md:18"
+
+[[entry]]
+id = "like-2026-11-15-prototype-round-2"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-15"
+scope = "project"
+project = "wheelhouse"
+surface = "prototype round 2"
+object = "wheelhouse #136, e72cbc6"
+quotes = ["overall - i love it"]
+verdict = '''2026-11-15, wheelhouse prototype round 2 (wheelhouse #136, `e72cbc6`, V1 Switchboard: outcome tree left, conversation centre, details right, always-present composer with To chips): **"overall - i love it"**. Next he wants user flows defined first, then more rounds.'''
+source = "skills/ui-design/references/taste.md:19"
+
+[[entry]]
+id = "like-2026-11-15-clickable-prototype-hearth"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-15"
+scope = "project"
+project = "wheelhouse"
+surface = "clickable prototype"
+object = "wheelhouse #136"
+quotes = ["a good vector functionality wise", "basically same one as we have"]
+verdict = '''2026-11-15, wheelhouse clickable prototype (wheelhouse #136, Opus, three directions): **A Hearth is "a good vector functionality wise"** and looks nice, but reads as "basically same one as we have". Keep A's function set as the base for the next round.'''
+source = "skills/ui-design/references/taste.md:20"
+
+[[entry]]
+id = "like-2026-11-15-tin-home-board-round-2"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-15"
+scope = "project"
+project = "tin"
+surface = "Home board round 2"
+object = "tin PR #82"
+quotes = ["Leave now · 6 min"]
+verdict = '''2026-11-15, Tin Home board round 2 (tin PR #82): **picked b5 Living bento**: 05's pastel bento where tile sizes follow the hour (10:12 Needs you leads as the 2×2 tangerine tile; 12:30 a full-width teal "Leave now · 6 min" tile takes over and Needs you shrinks). Not picked: b1 bento by time, b2 warm dark river, b3 Now/Next/Later, b4 horizontal day strip, b6 bento at night.'''
+source = "skills/ui-design/references/taste.md:21"
+
+[[entry]]
+id = "like-2026-11-15-tin-home-style-board"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-15"
+scope = "project"
+project = "tin"
+surface = "Home style board"
+object = "tin PR #82"
+quotes = ["but they still was not quite what i want"]
+verdict = '''2026-11-15, Tin Home style board (tin PR #82, twelve full-Home tiles): **liked 05 Bento widgets and 11 Day river, "but they still was not quite what i want"**. Not picked: Swiss, Terminal, Morning paper, Brutalist, Instrument, Text only, Hardware, Receipt, Material expressive, and the current Night glass. Next round explores between bento (pastel, tiles sized by importance) and river (the day as one time axis with a now line).'''
+source = "skills/ui-design/references/taste.md:22"
+
+[[entry]]
+id = "like-2026-11-12-wheelhouse-layers"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-12"
+scope = "project"
+project = "wheelhouse"
+surface = "layers"
+object = "wheelhouse #25, 8198b47"
+quotes = ["yes", "what is the system doing"]
+verdict = '''2026-11-12, wheelhouse layers (wheelhouse #25, `8198b47`): **approved as merged** ("yes"): the System landing that answers "what is the system doing" first (summary line, Headroom beside Plan usage, then Pool and Scopes), the foldable Agents groups, and the System › Agents › chat breadcrumb, at 1440 and 390, dark and light.'''
+source = "skills/ui-design/references/taste.md:23"
+
+[[entry]]
+id = "like-2026-11-13-wheelhouse-session-tab-strip"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-13"
+scope = "project"
+project = "wheelhouse"
+surface = "session tab strip"
+object = "wheelhouse PR #43"
+quotes = ["approved", "views live in More", "…"]
+verdict = '''2026-11-13, wheelhouse session tab strip (wheelhouse PR #43): **approved** ("approved"): Session, Changes, Process, Preview and Agents as a visible tab row under the session header with the clay underline and keys 1-5, and a full-width per-session Agents tab with a running/waiting count. This reverses the earlier "views live in More" call: views a session has should be visible, not behind "…".'''
+source = "skills/ui-design/references/taste.md:24"
+
+[[entry]]
+id = "like-2026-11-15-wheelhouse-agents-sessions"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-15"
+scope = "project"
+project = "wheelhouse"
+surface = "Agents space Sessions lens"
+object = "wheelhouse #123, slice 7"
+quotes = ["go ahead"]
+verdict = '''2026-11-15, wheelhouse Agents space Sessions lens (wheelhouse #123, slice 7): **approved** ("go ahead" on the decisions list): a Subagents / Sessions segmented switch beside the search; Sessions rows reuse the Agents row grid and status dots; stall and older-preset flags are quiet bordered chips on a second line, only a two-hour ask takes the wait colour; no new colour, chart or fixed layer.'''
+source = "skills/ui-design/references/taste.md:25"
+
+[[entry]]
+id = "like-2026-11-11-gmail-signature-followup"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-11"
+scope = "project"
+project = "gmail"
+surface = "signature"
+object = "b-bold-minimal.html"
+quotes = ["smth like this, minimal"]
+verdict = '''2026-11-11, Gmail signature, follow-up: he edited it down in Gmail himself to **the tile plus the two chips, no text** ("smth like this, minimal"). Shipped as `b-bold-minimal.html`, with the chips stacked centred instead of pinned to the tile edges.'''
+source = "skills/ui-design/references/taste.md:26"
+
+[[entry]]
+id = "like-2026-11-11-gmail-signature"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-11"
+scope = "project"
+project = "gmail"
+surface = "signature"
+object = "workspace #1024"
+quotes = ["YH", "let's do dark with YH"]
+verdict = '''2026-11-11, Gmail signature (workspace #1024): picked **direction B, monogram**: the dark tile with an amber "YH" ring ("let's do dark with YH"), over the photo variants and over the calmer direction A. Host it on hrabovskyi.online.'''
+source = "skills/ui-design/references/taste.md:27"
+
+[[entry]]
+id = "like-2026-11-11-personal-website-mission-control-r2"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-11"
+scope = "project"
+project = "personal-website"
+surface = "mission-control round 2"
+object = "56f4e24"
+verdict = '''2026-11-11, personal-website mission-control round 2 (56f4e24): **liked overall**. The tuning pass that followed was judged against it and lost.'''
+source = "skills/ui-design/references/taste.md:28"
+
+[[entry]]
+id = "like-2026-11-11-personal-website-bold-kpi"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-11"
+scope = "project"
+project = "personal-website"
+surface = "mission-control KPI figures"
+object = "56f4e24"
+quotes = ["products 7", "nice"]
+verdict = '''2026-11-11, same (56f4e24): **bold KPI figures**. The figures at weight 600 (the "products 7" tile) were "nice"; the thin version lost it.'''
+source = "skills/ui-design/references/taste.md:29"
+
+[[entry]]
+id = "like-2026-11-11-personal-website-status-pills"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-11"
+scope = "project"
+project = "personal-website"
+surface = "status pills"
+object = "56f4e24"
+verdict = '''2026-11-11, same (56f4e24): status pills with height and padding (24 px chips with weight in the label).'''
+source = "skills/ui-design/references/taste.md:30"
+
+[[entry]]
+id = "like-2026-11-11-personal-website-window-direction"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-11"
+scope = "project"
+project = "personal-website"
+surface = "round 1"
+object = "Window direction"
+quotes = ["most adequate"]
+verdict = '''2026-11-11, personal-website round 1: the Window direction was "most adequate" of the round.'''
+source = "skills/ui-design/references/taste.md:31"
+
+[[entry]]
+id = "like-2026-11-11-personal-website-blocks-easter-egg"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-11"
+scope = "project"
+project = "personal-website"
+surface = "Blocks canvas"
+quotes = ["flying website"]
+verdict = '''2026-11-11, personal-website: the Blocks canvas is fun as a hidden "flying website" easter egg, not as the main UI.'''
+source = "skills/ui-design/references/taste.md:32"
+
+[[entry]]
+id = "like-2026-11-10-wheelhouse-redesign-mockups"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-10"
+scope = "project"
+project = "wheelhouse"
+surface = "REDESIGN.md mockups"
+object = "wheelhouse REDESIGN.md"
+quotes = ["that's fire"]
+verdict = '''2026-11-10, wheelhouse REDESIGN.md mockups: "that's fire". They were warm LOOK.md palette, layered disclosure, and blocks.'''
+source = "skills/ui-design/references/taste.md:33"
+
+[[entry]]
+id = "like-2026-11-02-tin-tunable-system"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-11-02"
+scope = "project"
+project = "tin"
+surface = "system"
+verdict = '''2026-11-02, Tin: a system he can tune, with values derived from a few constants and a live knobs card.'''
+source = "skills/ui-design/references/taste.md:34"
+
+# Dislikes
+[[entry]]
+id = "dislike-2026-11-20-atlas-proto-r1-details"
+kind = "dislike"
+precedence = "owner-verdict"
+date = "2026-11-20"
+scope = "project"
+project = "wheelhouse"
+surface = "Lab/Atlas prototype round 1"
+quotes = ["not clear enough", "idea good, style not", "it's a setting, not a panel", "not in a classic way, or at least not like that"]
+verdict = '''2026-11-20, wheelhouse Lab/Atlas prototype round 1: **an alert titled by its machine id** (`AiSpendPoolWillRunOut: plan_credits`) is "not clear enough", name and thing; **the uniform verb toolbar with highlighted shortcut badges** is ugly ("idea good, style not"); **a checkbox menu called a panel** ("it's a setting, not a panel"); **the classic chat box** ("not in a classic way, or at least not like that"); **stale model names** (Opus 4.7); **the map as a control panel**: he imagined Peter Parker's smart glasses or Tony Stark handling software with his hands, with real visualisations and animation, AI that speaks to him, and other AIs and software connected. Asked that feedback be applied widely and abstractly, not only where he pointed.'''
+source = "skills/ui-design/references/taste.md:38"
+
+[[entry]]
+id = "dislike-2026-11-15-prototype-round-2"
+kind = "dislike"
+precedence = "owner-verdict"
+date = "2026-11-15"
+scope = "project"
+project = "wheelhouse"
+surface = "prototype round 2"
+quotes = ["i don't like it", "i love customization", "i love complexity if it's proven", "not one pager then, but fuck it"]
+verdict = '''2026-11-15, wheelhouse prototype round 2: **too static, too big, and the centre column's role is unclear** ("i don't like it"). He wants to reshape everything he sees (resize, widen, rearrange: "i love customization"), animations, and density so he sees everything at once. Reference: **Paradox grand strategy UIs (Victoria 3, CK3, EU5)**, "i love complexity if it's proven". Every setting and behaviour must be tweakable (an admin route is fine), and several routes from a start page `/` are fine: "not one pager then, but fuck it", a system that controls everything.'''
+source = "skills/ui-design/references/taste.md:39"
+
+[[entry]]
+id = "dislike-2026-11-15-clickable-prototype"
+kind = "dislike"
+precedence = "owner-verdict"
+date = "2026-11-15"
+scope = "project"
+project = "wheelhouse"
+surface = "clickable prototype"
+object = "wheelhouse #136"
+quotes = ["trash", "like buying lego and constructing cactuses"]
+verdict = '''2026-11-15, wheelhouse clickable prototype (wheelhouse #136): **B Living bento and C Daylight tray are "trash"**. Across all three: **no place to talk to the agents**, and not all functionality is visible; the parts don't compose ("like buying lego and constructing cactuses"). Next round: one coherent workspace built on A's functions, with an always-present conversation surface for agents and every function reachable on screen.'''
+source = "skills/ui-design/references/taste.md:40"
+
+[[entry]]
+id = "dislike-2026-11-15-style-board"
+kind = "dislike"
+precedence = "owner-verdict"
+date = "2026-11-15"
+scope = "project"
+project = "wheelhouse"
+surface = "style board"
+object = "wheelhouse #129"
+quotes = ["all designs are not quite what i really want"]
+verdict = '''2026-11-15, wheelhouse style board (wheelhouse #129, twelve static directions: decision deck, outcome board, foreman, day river, command line, work map, cockpit, front page, bento, triage inbox, runway, current): **"all designs are not quite what i really want"**, and he wants **clickable mockups**, not static tiles. The board skipped the skill's plan, AI-default check and sloplint floor; next round is an Opus clickable prototype through the full ui-design process.'''
+source = "skills/ui-design/references/taste.md:41"
+
+[[entry]]
+id = "dislike-2026-11-15-refinement-safe"
+kind = "dislike"
+precedence = "owner-verdict"
+date = "2026-11-15"
+scope = "project"
+project = "wheelhouse"
+surface = "overall"
+quotes = ["i've asked to refine it and nothing changed yet, it still safe stuff"]
+verdict = '''2026-11-15, wheelhouse overall: "i've asked to refine it and nothing changed yet, it still safe stuff". Refinement passes that only follow DESIGN.md read as no change; he wants options that rethink layout and interaction, tin-style board first.'''
+source = "skills/ui-design/references/taste.md:42"
+
+[[entry]]
+id = "dislike-2026-11-11-mission-control-tuning-pass"
+kind = "dislike"
+precedence = "owner-verdict"
+date = "2026-11-11"
+scope = "project"
+project = "personal-website"
+surface = "mission-control tuning pass"
+object = "ccaaeb4"
+quotes = ["not better, worse in places", "bold was nice", "Open to partners", "ugly"]
+verdict = '''2026-11-11, personal-website mission-control tuning pass (ccaaeb4): rejected as **"not better, worse in places"**. Refinements must keep what he liked. Its three faults:
+  - **thin, underlined KPI figures**: the bold figures turned to weight 500 with an always-on underline ("bold was nice").
+  - **green left-border lines** on list items (the "Open to partners" list): "ugly".
+  - **status pills lacking height**: a 22 px chip with no vertical padding reads cramped.'''
+source = "skills/ui-design/references/taste.md:43-46"
+
+[[entry]]
+id = "dislike-2026-11-11-mission-control-partnering-button"
+kind = "dislike"
+precedence = "owner-verdict"
+date = "2026-11-11"
+scope = "project"
+project = "personal-website"
+surface = "mission-control round 2"
+object = "56f4e24"
+quotes = ["How partnering works"]
+verdict = '''2026-11-11, mission-control round 2 (56f4e24): the **heavy solid green "How partnering works" button**. Liked page, disliked that button.'''
+source = "skills/ui-design/references/taste.md:47"
+
+[[entry]]
+id = "dislike-2026-11-11-personal-website-round-1"
+kind = "dislike"
+precedence = "owner-verdict"
+date = "2026-11-11"
+scope = "project"
+project = "personal-website"
+surface = "round 1"
+object = "Ledger, Editorial"
+quotes = ["garbage"]
+verdict = '''2026-11-11, personal-website round 1 (Ledger, Editorial): **"garbage"**: too generic, static, CV-first.'''
+source = "skills/ui-design/references/taste.md:48"
+
+[[entry]]
+id = "dislike-2026-11-10-wheelhouse-typography"
+kind = "dislike"
+precedence = "owner-verdict"
+date = "2026-11-10"
+scope = "project"
+project = "wheelhouse"
+surface = "overall"
+quotes = ["pages should feel vital"]
+verdict = '''2026-11-10, wheelhouse: dull typography and flat hierarchy ("pages should feel vital"), empty pages, a heavy sidebar, and duplicated labels.'''
+source = "skills/ui-design/references/taste.md:49"
+
+[[entry]]
+id = "dislike-2026-11-02-tin-icons-directions"
+kind = "dislike"
+precedence = "owner-verdict"
+date = "2026-11-02"
+scope = "project"
+project = "tin"
+surface = "icons and directions"
+quotes = ["i don't like each"]
+verdict = '''2026-11-02, Tin: hand-drawn icons, and three directions that were variations inside one box ("i don't like each").'''
+source = "skills/ui-design/references/taste.md:50"
+
+[[entry]]
+id = "dislike-2026-11-01-tin-v1-buttons"
+kind = "dislike"
+precedence = "owner-verdict"
+date = "2026-11-01"
+scope = "project"
+project = "tin"
+surface = "v1"
+quotes = ["looks like a uni project"]
+verdict = '''2026-11-01, Tin v1: stock filled rounded buttons ("looks like a uni project").'''
+source = "skills/ui-design/references/taste.md:51"
+
+# Standing rules
+[[entry]]
+id = "rule-weight-for-emphasis"
+kind = "rule"
+precedence = "standing-rule"
+scope = "global"
+verdict = '''Use weight for emphasis. Numbers and names that matter are 600 or heavier. Body text is 400.'''
+source = "skills/ui-design/references/taste.md:55"
+
+[[entry]]
+id = "rule-linked-figure-weight"
+kind = "rule"
+precedence = "standing-rule"
+scope = "global"
+verdict = '''A linked figure keeps its weight; show its underline on hover and focus only, or as a faint dotted line.'''
+source = "skills/ui-design/references/taste.md:56"
+
+[[entry]]
+id = "rule-primary-actions"
+kind = "rule"
+precedence = "standing-rule"
+scope = "global"
+quotes = ["How partnering works"]
+verdict = '''Primary actions have a designed edge and a press state, never a stock flat rectangle, and they do not shout: a heavy, saturated accent block on a secondary call to action (such as "How partnering works") is too loud. Keep a full accent fill for the one action a region exists for.'''
+source = "skills/ui-design/references/taste.md:57"
+
+[[entry]]
+id = "rule-list-item-separation"
+kind = "rule"
+precedence = "standing-rule"
+scope = "global"
+verdict = '''Separate list items with space and type, not coloured rails.'''
+source = "skills/ui-design/references/taste.md:58"
+
+[[entry]]
+id = "rule-chip-height"
+kind = "rule"
+precedence = "standing-rule"
+scope = "global"
+verdict = '''Chips and badges get at least 4 px of vertical padding and a height of 24 px or more.'''
+source = "skills/ui-design/references/taste.md:59"
+
+[[entry]]
+id = "rule-personal-site-live-product"
+kind = "rule"
+precedence = "standing-rule"
+scope = "global"
+verdict = '''A personal site is a live product first, not a CV: generic, static, résumé-first layouts fail. Playful ideas (the Blocks canvas) live as easter eggs.'''
+source = "skills/ui-design/references/taste.md:60"
+
+[[entry]]
+id = "rule-2026-11-30-homepage-box-live-resources"
+kind = "rule"
+precedence = "owner-verdict"
+date = "2026-11-30"
+scope = "project"
+surface = "homepage /box"
+object = "/box live resources view"
+quotes = ["i love it"]
+verdict = '''2026-11-30 homepage /box live resources view (per-core heat strip, consumer share chart, memory treemap, pressure, 1 s live stream, 5 min/1 h/1 day history): "i love it". Keep: dense live charts showing who uses the box, not only totals; calm dark theme; history selector. Apply the same language to the next homepage slices.'''
+source = "skills/ui-design/references/taste.md:61"
+
+[[entry]]
+id = "rule-2026-12-08-ledger-map-of-work"
+kind = "rule"
+precedence = "owner-verdict"
+date = "2026-12-08"
+scope = "project"
+project = "wheelhouse"
+surface = "Ledger Mac app (map-of-work)"
+object = "wheelhouse mac/"
+quotes = ["man that design is fucking amazing / that's some next level. that's 100/10 / let's do it / but i wanna more controll"]
+verdict = '''2026-12-08 Ledger Mac app (wheelhouse `mac/`, native SwiftUI), map-of-work direction after Obsidian's graph: "man that design is fucking amazing / that's some next level. that's 100/10 / let's do it / but i wanna more controll". Keep exactly: near-black canvas, one constellation per goal with a serif goal name and a quiet count line, threads as ring hubs, single items as dust, state as shape not word, dim-everything-but-the-focus, one prompt box fixed on the page, right-hand card, sidebar lenses with muted counts, segmented Graph/Flow/List. Asked for on top: more control (which controls he did not say). Shots he saw: `/home/node/work/scratch/ledger-design/shots/e1.png` (overview), `f2.png` (goal focus), `e6.png` (thread focus). Rejected the day before: the first Ledger.app and Sonnet's dashboard designs for it.'''
+source = "skills/ui-design/references/taste.md:62"
+[[entry.media]]
+sha256 = "146004093f9315eedd1ded3398133355412a41bdbc1bcded5a58fb55d6f69fde"
+kind = "screenshot"
+label = "overview"
+source_path = "scratch/ledger-design/shots/e1.png"
+[[entry.media]]
+sha256 = "89b0ed70cd2b03686c373936a91d748a786f50c19690c301bc44208325dd85f1"
+kind = "screenshot"
+label = "goal focus"
+source_path = "scratch/ledger-design/shots/f2.png"
+[[entry.media]]
+sha256 = "855c4bd04140cb516d5d83dc4b46bb5bb80d8fdbe0b78f8018705408a7713306"
+kind = "screenshot"
+label = "thread focus"
+source_path = "scratch/ledger-design/shots/e6.png"
+
+[[entry]]
+id = "rule-2026-12-08-ledger-installed-item-focus"
+kind = "rule"
+precedence = "owner-verdict"
+date = "2026-12-08"
+scope = "project"
+project = "wheelhouse"
+surface = "Ledger Mac app (item focus)"
+object = "installed, 2560x1440"
+quotes = ["it's nice", "right window is too small and overall i don't see much info, i think we can utilize space more smartly"]
+verdict = '''2026-12-08, wheelhouse Ledger Mac app (installed, item focus at 2560x1440): "it's nice". Rejected: "right window is too small and overall i don't see much info, i think we can utilize space more smartly". Wants one chat, a shared canvas (him, AI, Kiwi), info in visual form, everything folded into this one app.'''
+source = "skills/ui-design/references/taste.md:64"
+
+[[entry]]
+id = "rule-2026-12-08-ledger-text-size"
+kind = "rule"
+precedence = "owner-verdict"
+date = "2026-12-08"
+scope = "project"
+project = "wheelhouse"
+surface = "Ledger Mac app"
+object = "installed, 2560x1440"
+quotes = ["it's all too small and not readable for me a bit / I should have possibility to increase zoom and other accessibility features"]
+verdict = '''2026-12-08, wheelhouse Ledger Mac app (installed, 2560x1440): "it's all too small and not readable for me a bit / I should have possibility to increase zoom and other accessibility features". Rejected: 11-12 pt body text with no way to enlarge. Keep: every app of his has a text-size control (keyboard and settings) that scales the whole surface, plus a contrast option.'''
+source = "skills/ui-design/references/taste.md:65"
+
+[[entry]]
+id = "rule-2026-12-08-ledger-motion-ai-actor"
+kind = "rule"
+precedence = "owner-verdict"
+date = "2026-12-08"
+scope = "project"
+project = "wheelhouse"
+surface = "Ledger Mac app"
+quotes = ["let's add animations and such stuff, so it should be fun and nice to watch. that way AI also could interact with me … AI could interact with each item on UI, basically it can even dismantle it"]
+verdict = '''2026-12-08, wheelhouse Ledger Mac app: "let's add animations and such stuff, so it should be fun and nice to watch. that way AI also could interact with me … AI could interact with each item on UI, basically it can even dismantle it" (stick figures fighting on the PC cartoon). Keep: motion and a visible AI actor are wanted in Ledger; this is specific to Ledger, JARVIS stays calm.'''
+source = "skills/ui-design/references/taste.md:66"
+
+[[entry]]
+id = "rule-2026-12-08-ledger-too-dense"
+kind = "rule"
+precedence = "owner-verdict"
+date = "2026-12-08"
+scope = "project"
+project = "wheelhouse"
+surface = "Ledger"
+object = "text-size and map layout work"
+quotes = ["it's too dense"]
+verdict = '''2026-12-08, wheelhouse Ledger: rejected: "it's too dense" (said during the text-size and map layout work; screen not named). Read as: too much packed into the window; wants more room between things.'''
+source = "skills/ui-design/references/taste.md:67"
+
+[[entry]]
+id = "rule-2026-12-08-ledger-conversation-canvas"
+kind = "rule"
+precedence = "owner-verdict"
+date = "2026-12-08"
+scope = "project"
+project = "wheelhouse"
+surface = "Ledger"
+quotes = ["it's small area of communication. i told you i wand whole canvas as plate to interact"]
+verdict = '''2026-12-08, wheelhouse Ledger: rejected the conversation as a small panel above the composer ("it's small area of communication. i told you i wand whole canvas as plate to interact"). The canvas itself is where talking and acting happen.'''
+source = "skills/ui-design/references/taste.md:68"
+
+[[entry]]
+id = "rule-2026-12-08-ledger-kiwi-character"
+kind = "rule"
+precedence = "owner-verdict"
+date = "2026-12-08"
+scope = "project"
+project = "wheelhouse"
+surface = "Ledger"
+quotes = ["kiwi itself is funny, i don't wanna it to be a bird, let's do smth more interesting i don't want to give you any reference"]
+verdict = '''2026-12-08, wheelhouse Ledger: rejected Kiwi drawn as a kiwi bird ("kiwi itself is funny, i don't wanna it to be a bird, let's do smth more interesting i don't want to give you any reference"). Keep: no literal animal for a named character; invent an original figure and show it, never ask him for a reference.'''
+source = "skills/ui-design/references/taste.md:69"
