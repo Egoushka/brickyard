@@ -85,6 +85,8 @@ one repo and `brickyard show repo:path:line` takes the same prefix.
   as evidence, not opaque scores. `brickyard group` records confirmed/rejected root causes without merging symptoms.
 - **Stays current.** Every command refreshes the index first; only changed files are reparsed. The index lives in
   `$XDG_STATE_HOME/brickyard/`, outside your working tree.
+- **Queries taste verdicts.** `brickyard taste find "muted text"`, `brickyard taste show ID` and `brickyard taste render`
+  read the authored seed in `workspace/taste/taste.toml` (schema `brickyard.taste.v1`, see `workspace/taste/SCHEMA.md`).
 - **Measures its own recall.** `brickyard eval` scores `find` on a labelled set and exits 1 below the baseline; CI runs
   it on every change.
 
