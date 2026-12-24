@@ -659,15 +659,7 @@ fn validate_proof_key(store: &Store, proof: &str, what: &str) -> Result<String> 
     } else {
         trimmed.to_string()
     };
-    if let Some((ok, command)) = store
-        .conn
-        .query_row(
-            "SELECT ok, command FROM proofs WHERE proof_key=?1",
-            [&normalized],
-            |r| Ok((r.get::<_, i64>(0)? != 0, r.get::<_, String>(1)?)),
-        )
-        .optional()?
-    {
+    if let Some((ok, command)) = proof::recorded(store, &normalized)? {
         if !ok {
             bail!("proof {normalized} failed for `{command}`; fix it before {what}");
         }

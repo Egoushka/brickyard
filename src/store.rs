@@ -169,6 +169,56 @@ CREATE TABLE IF NOT EXISTS file_cochange(
   PRIMARY KEY(repo, path_a, path_b));
 ";
 
+/// Tables and columns added without a `SCHEMA_VERSION` bump: a bump drops every table, here and in any older
+/// binary that opens the store. An older binary ignores these, and a rebuild leaves the tables alone.
+const ADDED_TABLES: &str = "
+CREATE TABLE IF NOT EXISTS proof_files(root TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
+  mtime INTEGER NOT NULL, ctime INTEGER NOT NULL, ino INTEGER NOT NULL, hash TEXT NOT NULL,
+  PRIMARY KEY(root, path)) WITHOUT ROWID;
+";
+const ADDED_TABLE_NAMES: [&str; 1] = ["proof_files"];
+const ADDED_PROOF_COLUMNS: [&str; 2] = ["tree_hash", "evidence_hash"];
+
+fn missing_additions(conn: &Connection) -> Result<(bool, Vec<&'static str>)> {
+    let has = |sql: &str, name: &str| conn.query_row(sql, [name], |r| r.get::<_, bool>(0));
+    let mut tables = false;
+    for t in ADDED_TABLE_NAMES {
+        tables |= !has(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            t,
+        )?;
+    }
+    let mut columns = Vec::new();
+    for c in ADDED_PROOF_COLUMNS {
+        if !has(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('proofs') WHERE name=?1)",
+            c,
+        )? {
+            columns.push(c);
+        }
+    }
+    Ok((tables, columns))
+}
+
+fn add_missing(conn: &Connection) -> Result<()> {
+    if missing_additions(conn)? == (false, Vec::new()) {
+        return Ok(());
+    }
+    // Another process may be adding the same; look again under the write lock.
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let (tables, columns) = missing_additions(&tx)?;
+    if tables {
+        tx.execute_batch(ADDED_TABLES)?;
+    }
+    for c in columns {
+        tx.execute_batch(&format!(
+            "ALTER TABLE proofs ADD COLUMN {c} TEXT NOT NULL DEFAULT ''"
+        ))?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// Default store location: `$XDG_STATE_HOME/brickyard/<hash of root>.db`.
 pub fn default_db(root: &Path) -> PathBuf {
     let base = std::env::var_os("XDG_STATE_HOME")
@@ -651,6 +701,7 @@ impl Store {
             conn.execute_batch("COMMIT;")
                 .context("commit schema init")?;
         }
+        add_missing(&conn).context("add proof tables")?;
         Ok(Store {
             root: first,
             roots,
