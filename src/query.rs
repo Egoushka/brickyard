@@ -5,20 +5,86 @@ use crate::store::Store;
 use anyhow::{Context, Result, bail};
 use rusqlite::params_from_iter;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fmt::Write;
 
-#[derive(Debug, Clone)]
+/// One code part. Serialized as is by every `--json` read command.
+#[derive(Debug, Clone, Serialize)]
 pub struct Hit {
     /// Repo name in a workspace store; empty in a per-root store.
     pub repo: String,
     pub path: String,
+    #[serde(rename = "line")]
     pub start_line: i64,
     pub end_line: i64,
     pub kind: String,
+    pub name: String,
     pub qname: String,
+    #[serde(rename = "language")]
+    pub lang: String,
+    #[serde(rename = "signature")]
     pub sig: String,
+    /// Only `find` ranks; it prints the score through `Ranked`.
+    #[serde(skip)]
     pub score: f64,
     pub bytes: i64,
+    #[serde(rename = "shape_hash")]
+    pub shash: String,
+    #[serde(rename = "content_hash")]
+    pub chash: String,
+}
+
+/// Columns `hit_row` reads, from `parts p JOIN files f`; callers append their own after these.
+const HIT_COLS: &str =
+    "f.repo, f.path, p.start_line, p.end_line, p.kind, p.name, p.qname, p.lang, p.sig,
+                p.end_byte - p.start_byte, p.shash, p.chash";
+const HIT_COLS_LEN: usize = 12;
+
+fn hit_row(r: &rusqlite::Row) -> rusqlite::Result<Hit> {
+    Ok(Hit {
+        repo: r.get(0)?,
+        path: r.get(1)?,
+        start_line: r.get(2)?,
+        end_line: r.get(3)?,
+        kind: r.get(4)?,
+        name: r.get(5)?,
+        qname: r.get(6)?,
+        lang: r.get(7)?,
+        sig: r.get(8)?,
+        score: 0.0,
+        bytes: r.get(9)?,
+        shash: r.get(10)?,
+        chash: r.get(11)?,
+    })
+}
+
+/// Every part of one repo by its row id.
+pub fn repo_hits(store: &Store, repo: &str) -> Result<HashMap<i64, Hit>> {
+    let mut st = store.conn.prepare(&format!(
+        "SELECT {HIT_COLS}, p.id FROM parts p JOIN files f ON f.id = p.file_id WHERE f.repo = ?1"
+    ))?;
+    let rows = st.query_map([repo], |r| Ok((r.get(HIT_COLS_LEN)?, hit_row(r)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// A part with its place in a result list, best first from 1.
+#[derive(Serialize)]
+pub struct Ranked<'a, T: Serialize> {
+    pub rank: usize,
+    pub score: f64,
+    #[serde(flatten)]
+    pub part: &'a T,
+}
+
+pub fn ranked(hits: &[Hit]) -> Vec<Ranked<'_, Hit>> {
+    hits.iter()
+        .enumerate()
+        .map(|(i, part)| Ranked {
+            rank: i + 1,
+            score: part.score,
+            part,
+        })
+        .collect()
 }
 
 impl Hit {
@@ -145,9 +211,8 @@ pub fn candidates(store: &Store, query: &str, opts: &FindOpts, n: usize) -> Resu
         .map(|w| format!("\"{w}\"*"))
         .collect::<Vec<_>>()
         .join(" OR ");
-    let mut sql = String::from(
-        "SELECT f.path, p.start_line, p.end_line, p.kind, p.qname, p.sig,
-                -bm25(parts_fts, 10.0, 3.0, 2.0, 1.0) AS s, p.end_byte - p.start_byte, f.repo
+    let mut sql = format!(
+        "SELECT {HIT_COLS}, -bm25(parts_fts, 10.0, 3.0, 2.0, 1.0) AS s
          FROM parts_fts JOIN parts p ON p.id = parts_fts.rowid JOIN files f ON f.id = p.file_id
          WHERE parts_fts MATCH ?1",
     );
@@ -168,15 +233,8 @@ pub fn candidates(store: &Store, query: &str, opts: &FindOpts, n: usize) -> Resu
     let mut st = store.conn.prepare(&sql)?;
     let rows = st.query_map(params_from_iter(args.iter()), |r| {
         Ok(Hit {
-            path: r.get(0)?,
-            start_line: r.get(1)?,
-            end_line: r.get(2)?,
-            kind: r.get(3)?,
-            qname: r.get(4)?,
-            sig: r.get(5)?,
-            score: r.get(6)?,
-            bytes: r.get(7)?,
-            repo: r.get(8)?,
+            score: r.get(HIT_COLS_LEN)?,
+            ..hit_row(r)?
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -202,40 +260,31 @@ pub fn lines(hits: &[Hit]) -> String {
     hits.iter().map(|h| h.line() + "\n").collect()
 }
 
-/// Source of one part, addressed by `path:line` or by (qualified) name.
-pub fn show(store: &Store, at: &str) -> Result<String> {
-    let base = "SELECT f.path, p.start_line, p.end_line, p.kind, p.qname, p.sig, 0.0,
-                       p.end_byte - p.start_byte, p.start_byte, p.end_byte, f.repo
-                FROM parts p JOIN files f ON f.id = p.file_id";
+/// One part answered by `show`: its source when it is the only match and the file still equals the index.
+#[derive(Serialize)]
+pub struct Shown {
+    #[serde(flatten)]
+    pub part: Hit,
+    /// The file changed after it was indexed, so no source is given.
+    pub stale: bool,
+    pub source: Option<String>,
+    pub open_findings: Vec<crate::codex::Finding>,
+}
+
+/// Parts at `path:line` or with a (qualified) name; source and findings only when exactly one matches.
+pub fn show_parts(store: &Store, at: &str) -> Result<Vec<Shown>> {
+    let base = format!(
+        "SELECT {HIT_COLS}, p.start_byte, p.end_byte FROM parts p JOIN files f ON f.id = p.file_id"
+    );
     // `repo:path:line` or `repo:name` names the repo; the prefix counts only when it is a repo of this store.
-    let (repo, at) = match at.split_once(':') {
-        Some((r, rest)) if !r.is_empty() && store.roots.iter().any(|x| x.name == r) => {
-            (Some(r.to_string()), rest)
-        }
-        _ => (None, at),
-    };
+    let (repo, at) = split_repo(store, at);
     let by_line = at
         .rsplit_once(':')
         .and_then(|(p, l)| l.parse::<i64>().ok().map(|l| (p, l)));
     let mut st;
     let rows: Vec<(Hit, i64, i64)> = {
-        let map = |r: &rusqlite::Row| {
-            Ok((
-                Hit {
-                    path: r.get(0)?,
-                    start_line: r.get(1)?,
-                    end_line: r.get(2)?,
-                    kind: r.get(3)?,
-                    qname: r.get(4)?,
-                    sig: r.get(5)?,
-                    score: r.get(6)?,
-                    bytes: r.get(7)?,
-                    repo: r.get(10)?,
-                },
-                r.get(8)?,
-                r.get(9)?,
-            ))
-        };
+        let map =
+            |r: &rusqlite::Row| Ok((hit_row(r)?, r.get(HIT_COLS_LEN)?, r.get(HIT_COLS_LEN + 1)?));
         match by_line {
             Some((path, line)) => {
                 st = store.conn.prepare(&format!(
@@ -260,9 +309,19 @@ pub fn show(store: &Store, at: &str) -> Result<String> {
             }
         }
     };
-    match rows.as_slice() {
-        [] => Ok(format!("no part at {at}\n")),
-        [(h, a, b)] => {
+    let only = rows.len() == 1;
+    rows.into_iter()
+        .map(|(part, a, b)| {
+            let mut shown = Shown {
+                part,
+                stale: false,
+                source: None,
+                open_findings: Vec::new(),
+            };
+            if !only {
+                return Ok(shown);
+            }
+            let h = &shown.part;
             let src = std::fs::read(store.abs(&h.repo, &h.path))
                 .with_context(|| format!("read {}", h.place()))?;
             let indexed: String = store.conn.query_row(
@@ -270,69 +329,85 @@ pub fn show(store: &Store, at: &str) -> Result<String> {
                 [&h.repo, &h.path],
                 |r| r.get(0),
             )?;
-            let span = src.get(*a as usize..*b as usize);
-            let (true, Some(span)) = (blake3::hash(&src).to_hex()[..32] == indexed, span) else {
-                return Ok(format!(
-                    "{} changed since the index; refresh and retry\n",
-                    h.place()
-                ));
-            };
-            let body = String::from_utf8_lossy(span);
-            let mut out = format!("{}:{}-{}\n{}\n", h.place(), h.start_line, h.end_line, body);
-            if let Ok(findings) = crate::codex::open_for_path(store, &h.repo, &h.path) {
-                crate::codex::append_findings(&mut out, &findings, "codex open findings");
+            match src.get(a as usize..b as usize) {
+                Some(span) if blake3::hash(&src).to_hex()[..32] == indexed => {
+                    let source = String::from_utf8_lossy(span).into_owned();
+                    shown.open_findings =
+                        crate::codex::open_for_path(store, &h.repo, &h.path).unwrap_or_default();
+                    shown.source = Some(source);
+                }
+                _ => shown.stale = true,
             }
-            Ok(out)
+            Ok(shown)
+        })
+        .collect()
+}
+
+fn split_repo<'a>(store: &Store, at: &'a str) -> (Option<String>, &'a str) {
+    match at.split_once(':') {
+        Some((r, rest)) if !r.is_empty() && store.roots.iter().any(|x| x.name == r) => {
+            (Some(r.to_string()), rest)
         }
-        many => Ok(format!(
-            "{} parts named {at}; show one by path:line\n{}",
-            many.len(),
-            many.iter()
-                .map(|(h, ..)| h.line() + "\n")
-                .collect::<String>()
-        )),
+        _ => (None, at),
     }
 }
 
+/// Source of one part, addressed by `path:line` or by (qualified) name.
+pub fn show(store: &Store, at: &str) -> Result<String> {
+    let shown = show_parts(store, at)?;
+    let at = split_repo(store, at).1;
+    Ok(match shown.as_slice() {
+        [] => format!("no part at {at}\n"),
+        [one] => {
+            let h = &one.part;
+            match &one.source {
+                Some(body) => {
+                    let mut out =
+                        format!("{}:{}-{}\n{}\n", h.place(), h.start_line, h.end_line, body);
+                    crate::codex::append_findings(
+                        &mut out,
+                        &one.open_findings,
+                        "codex open findings",
+                    );
+                    out
+                }
+                None => format!("{} changed since the index; refresh and retry\n", h.place()),
+            }
+        }
+        many => format!(
+            "{} parts named {at}; show one by path:line\n{}",
+            many.len(),
+            many.iter()
+                .map(|s| s.part.line() + "\n")
+                .collect::<String>()
+        ),
+    })
+}
+
+#[derive(Serialize)]
 pub struct DupGroup {
     pub dup_lines: i64,
+    pub shape_hash: String,
+    #[serde(rename = "parts")]
     pub members: Vec<Hit>,
 }
 
 /// Same-shape parts (renamed-identifier clones), most duplicated lines first.
 pub fn dups(store: &Store, all: bool) -> Result<Vec<DupGroup>> {
-    let mut st = store.conn.prepare(
-        "SELECT p.shash, f.path, p.start_line, p.end_line, p.kind, p.qname, p.sig, p.end_byte - p.start_byte, f.repo
-         FROM parts p JOIN files f ON f.id = p.file_id
+    let mut st = store.conn.prepare(&format!(
+        "SELECT {HIT_COLS} FROM parts p JOIN files f ON f.id = p.file_id
          WHERE p.shash IN (SELECT shash FROM parts GROUP BY shash HAVING count(*) > 1)
          ORDER BY p.shash, f.repo, f.path, p.start_line",
-    )?;
-    let rows = st.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            Hit {
-                path: r.get(1)?,
-                start_line: r.get(2)?,
-                end_line: r.get(3)?,
-                kind: r.get(4)?,
-                qname: r.get(5)?,
-                sig: r.get(6)?,
-                score: 0.0,
-                bytes: r.get(7)?,
-                repo: r.get(8)?,
-            },
-        ))
-    })?;
+    ))?;
     let mut groups: Vec<DupGroup> = Vec::new();
-    let mut last = String::new();
-    for row in rows {
-        let (shash, hit) = row?;
-        if shash != last || groups.is_empty() {
+    for hit in st.query_map([], hit_row)? {
+        let hit = hit?;
+        if groups.last().is_none_or(|g| g.shape_hash != hit.shash) {
             groups.push(DupGroup {
                 dup_lines: 0,
+                shape_hash: hit.shash.clone(),
                 members: Vec::new(),
             });
-            last = shash;
         }
         groups.last_mut().expect("pushed").members.push(hit);
     }

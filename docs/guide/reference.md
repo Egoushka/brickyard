@@ -39,6 +39,15 @@ brickyard index
 
 Re-indexes files that changed and prints one line, for example `walked 14 reparsed 14 removed 0 parts 108 in 98.8 ms`. It always refreshes, even with `--no-refresh`.
 
+### JSON output
+
+`find`, `show`, `dups`, `map`, `context`, `audit`, `proof` and `design stats|find|show|map|dups|verdict` take `--json`. Exit codes stay the same and errors stay on stderr.
+
+- A code part has `repo`, `path`, `line`, `end_line`, `kind`, `name`, `qname`, `language`, `signature`, `bytes`, `shape_hash` and `content_hash`. A design part has `level`, `value`, `doc`, `used_by` and `approved_by` instead of `end_line`, `language` and `bytes`.
+- `find` and `design find` print a list of parts with `rank` (from 1) and `score`; no match is `[]`.
+- `show` prints a list. `source` is set only when one part matches and its file is unchanged since the index (`stale` is `false`).
+- `dups` and `design dups` print groups with their `parts`; `map` prints one object per repo; `context` and `design stats` print one object; `design verdict` prints one object per repo.
+
 ### find
 
 ```bash

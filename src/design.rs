@@ -49,20 +49,49 @@ struct Rationale {
     verify: String,
 }
 
-/// A design hit returned by `design find`.
+/// One design part. Serialized as is by every `design --json` read command.
+#[derive(Clone, serde::Serialize)]
 pub struct Hit {
     pub repo: String,
     pub path: String,
     pub line: i64,
+    /// 1 tokens, 2 components, 3 patterns and rules.
+    pub level: i64,
     pub kind: String,
     pub name: String,
     pub qname: String,
     pub value: String,
+    #[serde(rename = "signature")]
     pub sig: String,
     pub doc: String,
+    #[serde(rename = "shape_hash")]
     pub shape: String,
+    #[serde(rename = "content_hash")]
+    pub chash: String,
     pub used_by: i64,
     pub approved_by: i64,
+}
+
+/// Columns of `design_parts` that `hit_row` reads.
+const HIT_COLS: &str = "repo, path, line, level, kind, name, qname, value, sig, doc, shape, chash, used_by, approved_by";
+
+fn hit_row(r: &rusqlite::Row) -> rusqlite::Result<Hit> {
+    Ok(Hit {
+        repo: r.get(0)?,
+        path: r.get(1)?,
+        line: r.get(2)?,
+        level: r.get(3)?,
+        kind: r.get(4)?,
+        name: r.get(5)?,
+        qname: r.get(6)?,
+        value: r.get(7)?,
+        sig: r.get(8)?,
+        doc: r.get(9)?,
+        shape: r.get(10)?,
+        chash: r.get(11)?,
+        used_by: r.get(12)?,
+        approved_by: r.get(13)?,
+    })
 }
 
 /// Directories never walked for design parts.
@@ -1358,11 +1387,76 @@ fn query_words(query: &str) -> Vec<String> {
         .collect()
 }
 
-struct PassInfo {
+#[derive(serde::Serialize)]
+pub struct PassInfo {
     id: String,
+    #[serde(skip)]
     at: i64,
+    #[serde(rename = "at")]
     at_text: String,
     kind: String,
+}
+
+/// An indexed file that changed after a passing shot.
+#[derive(serde::Serialize)]
+pub struct Changed {
+    path: String,
+    at: String,
+    hash: String,
+}
+
+impl Changed {
+    fn stale_text(&self, repo: &str) -> String {
+        format!(
+            "shot stale since {} ({} changed; hash {})",
+            self.at,
+            place(repo, &self.path),
+            self.hash
+        )
+    }
+}
+
+/// The latest passing ui-gate shot of a repo and whether anything changed after it.
+#[derive(serde::Serialize)]
+pub struct Shot {
+    /// `fresh`, `stale` or `unknown` (no passing shot).
+    state: &'static str,
+    pass: Option<PassInfo>,
+    changed: Option<Changed>,
+}
+
+impl Shot {
+    /// `changed_since` gives the (path, mtime ms, hash) that outdates a pass at the given time, if any.
+    fn new(
+        pass: Option<PassInfo>,
+        changed_since: impl FnOnce(i64) -> Result<Option<(String, i64, String)>>,
+    ) -> Result<Shot> {
+        let changed = match &pass {
+            Some(p) => changed_since(p.at)?.map(|(path, ms, hash)| Changed {
+                path,
+                at: format_iso_millis(ms),
+                hash,
+            }),
+            None => None,
+        };
+        let state = match (&pass, &changed) {
+            (None, _) => "unknown",
+            (_, Some(_)) => "stale",
+            _ => "fresh",
+        };
+        Ok(Shot {
+            state,
+            pass,
+            changed,
+        })
+    }
+
+    /// Any indexed design or code file of the repo counts as a change.
+    fn of_repo(store: &Store, repo: &str) -> Result<Shot> {
+        Shot::new(latest_pass(store, repo)?, |since| {
+            repo_changed_since(store, repo, since)
+        })
+    }
 }
 
 fn latest_pass(store: &Store, repo: &str) -> Result<Option<PassInfo>> {
@@ -1447,20 +1541,8 @@ fn surface_name(store: &Store, repo: &str) -> String {
         .unwrap_or_else(|| "(root)".to_string())
 }
 
-/// Fresh / stale / unknown for a repo: a passing shot is fresh when no indexed design or code file changed after it.
-fn surface_state(store: &Store, repo: &str) -> Result<(&'static str, Option<PassInfo>)> {
-    let Some(pass) = latest_pass(store, repo)? else {
-        return Ok(("unknown", None));
-    };
-    let changed = repo_changed_since(store, repo, pass.at)?;
-    if changed.is_some() {
-        Ok(("stale", Some(pass)))
-    } else {
-        Ok(("verified", Some(pass)))
-    }
-}
-
-fn surface_lines(store: &Store, out: &mut String) -> Result<()> {
+/// Latest shot per repo with design parts, or per root when there are none.
+fn surfaces(store: &Store) -> Result<Vec<(String, Shot)>> {
     let mut repos: Vec<String> = {
         let mut st = store
             .conn
@@ -1469,51 +1551,41 @@ fn surface_lines(store: &Store, out: &mut String) -> Result<()> {
         rows.collect::<rusqlite::Result<_>>()?
     };
     if repos.is_empty() {
-        for r in &store.roots {
-            repos.push(r.name.clone());
-        }
+        repos = store.roots.iter().map(|r| r.name.clone()).collect();
     }
-    let (mut verified, mut stale, mut unknown) = (0, 0, 0);
-    let mut lines = String::new();
-    for repo in repos {
-        let (state, pass) = surface_state(store, &repo)?;
-        match state {
-            "verified" => verified += 1,
-            "stale" => stale += 1,
-            _ => unknown += 1,
-        }
-        let name = surface_name(store, &repo);
-        match pass {
-            Some(p) if state == "stale" => {
-                let changed = repo_changed_since(store, &repo, p.at)?;
-                let detail = changed
-                    .map(|(path, ms, hash)| {
-                        format!(
-                            " shot stale since {} ({} changed; hash {hash})",
-                            format_iso_millis(ms),
-                            place(&repo, &path)
-                        )
-                    })
-                    .unwrap_or_default();
-                writeln!(lines, "  surface {name}: stale —{detail}")?;
-            }
-            Some(p) => {
-                writeln!(
-                    lines,
-                    "  surface {name}: verified — pass {} at {}",
-                    p.id, p.at_text
-                )?;
-            }
-            None => {
-                writeln!(lines, "  surface {name}: unknown — no passing ui-gate shot")?;
-            }
-        }
-    }
+    repos
+        .into_iter()
+        .map(|repo| {
+            let shot = Shot::of_repo(store, &repo)?;
+            Ok((repo, shot))
+        })
+        .collect()
+}
+
+fn surface_lines(store: &Store, out: &mut String) -> Result<()> {
+    let all = surfaces(store)?;
+    let count = |state: &str| all.iter().filter(|(_, s)| s.state == state).count();
     writeln!(
         out,
-        "surfaces: verified={verified} stale={stale} unknown={unknown}"
+        "surfaces: verified={} stale={} unknown={}",
+        count("fresh"),
+        count("stale"),
+        count("unknown")
     )?;
-    out.push_str(&lines);
+    for (repo, shot) in &all {
+        let name = surface_name(store, repo);
+        match (&shot.pass, &shot.changed) {
+            (Some(_), Some(c)) => {
+                writeln!(out, "  surface {name}: stale — {}", c.stale_text(repo))?
+            }
+            (Some(p), None) => writeln!(
+                out,
+                "  surface {name}: verified — pass {} at {}",
+                p.id, p.at_text
+            )?,
+            (None, _) => writeln!(out, "  surface {name}: unknown — no passing ui-gate shot")?,
+        }
+    }
     Ok(())
 }
 
@@ -1596,6 +1668,52 @@ pub fn rationale(store: &Store, query: Option<&str>, kind: Option<&str>) -> Resu
         writeln!(out, "no {k} matches \"{q}\"")?;
     }
     Ok(out)
+}
+
+/// `stats` as data.
+pub fn stats_json(store: &Store) -> Result<serde_json::Value> {
+    use serde_json::{Value, json};
+    // Rows of a query as objects, one key per selected column.
+    let rows = |sql: &str| -> Result<Vec<Value>> {
+        let mut st = store.conn.prepare(sql)?;
+        let names: Vec<String> = st.column_names().map(str::to_string).collect();
+        let mapped = st.query_map([], |r| {
+            let mut o = serde_json::Map::new();
+            for (i, name) in names.iter().enumerate() {
+                let v = match r.get_ref(i)? {
+                    rusqlite::types::ValueRef::Integer(n) => json!(n),
+                    rusqlite::types::ValueRef::Text(t) => json!(String::from_utf8_lossy(t)),
+                    _ => Value::Null,
+                };
+                o.insert(name.clone(), v);
+            }
+            Ok(Value::Object(o))
+        })?;
+        Ok(mapped.collect::<rusqlite::Result<_>>()?)
+    };
+    let one = |sql: &str| -> Result<Value> { Ok(rows(sql)?.pop().unwrap_or(Value::Null)) };
+    let surfaces: Vec<Value> = surfaces(store)?
+        .into_iter()
+        .map(|(repo, shot)| json!({"name": surface_name(store, &repo), "repo": repo, "shot": shot}))
+        .collect();
+    Ok(json!({
+        "facts": one("SELECT count(*) AS parts, coalesce(sum(used_by > 0),0) AS used,
+                             coalesce(sum(approved_by > 0),0) AS approved FROM design_parts")?,
+        "by_kind": rows("SELECT kind, count(*) AS parts FROM design_parts GROUP BY kind ORDER BY kind")?,
+        "by_level": rows("SELECT level, count(*) AS parts FROM design_parts GROUP BY level ORDER BY level")?,
+        "rationale": one("SELECT coalesce(sum(kind='value'),0) AS \"values\", coalesce(sum(kind='decision'),0) AS decisions,
+                                 coalesce(sum(kind='evidence'),0) AS evidence FROM design_rationale")?,
+        "evidence": one("SELECT coalesce(sum(kind='record'),0) AS records, coalesce(sum(kind='verdict'),0) AS verdicts,
+                                count(DISTINCT CASE WHEN id<>'' THEN id END) AS shots,
+                                coalesce(sum(pass=1),0) AS pass, coalesce(sum(pass=0),0) AS fail FROM design_evidence")?,
+        "surfaces": surfaces,
+        "taken": rows("SELECT repo, path, source_repo, source_path, source_chash AS source_content_hash, part
+                       FROM design_taken ORDER BY repo, path")?,
+        "miss_receipts": one("SELECT count(*) AS n FROM design_misses")?["n"],
+        "paths": rows("SELECT repo, path, count(*) AS parts FROM design_parts GROUP BY repo, path ORDER BY repo, path")?,
+        "files": rows("SELECT repo, path, kind FROM design_files ORDER BY repo, path")?,
+        "notes": rows("SELECT repo, path, note FROM design_notes ORDER BY repo, path, note")?,
+    }))
 }
 
 pub fn stats(store: &Store) -> Result<String> {
@@ -1749,26 +1867,11 @@ pub fn find(
     if words.is_empty() {
         return Ok((Vec::new(), "no match\n".into()));
     }
-    let mut st = store.conn.prepare(
-        "SELECT repo, path, line, kind, name, qname, value, sig, doc, shape, used_by, approved_by
+    let mut st = store.conn.prepare(&format!(
+        "SELECT {HIT_COLS}
          FROM design_parts ORDER BY level, repo, path, line",
-    )?;
-    let mapped = st.query_map([], |r| {
-        Ok(Hit {
-            repo: r.get(0)?,
-            path: r.get(1)?,
-            line: r.get(2)?,
-            kind: r.get(3)?,
-            name: r.get(4)?,
-            qname: r.get(5)?,
-            value: r.get(6)?,
-            sig: r.get(7)?,
-            doc: r.get(8)?,
-            shape: r.get(9)?,
-            used_by: r.get(10)?,
-            approved_by: r.get(11)?,
-        })
-    })?;
+    ))?;
+    let mapped = st.query_map([], hit_row)?;
     let mut rows: Vec<Hit> = Vec::new();
     for hit in mapped {
         let hit = hit?;
@@ -1832,6 +1935,28 @@ pub fn find(
     Ok((rows, out))
 }
 
+/// `find` as data, with the text score the order starts from.
+pub fn find_json(
+    store: &Store,
+    query: &str,
+    kind: Option<&str>,
+    repo: Option<&str>,
+    limit: Option<usize>,
+) -> Result<serde_json::Value> {
+    let (hits, _) = find(store, query, kind, repo, limit)?;
+    let words = query_words(query);
+    let ranked: Vec<_> = hits
+        .iter()
+        .enumerate()
+        .map(|(i, part)| crate::query::Ranked {
+            rank: i + 1,
+            score: text_score(part, &words) as f64,
+            part,
+        })
+        .collect();
+    Ok(serde_json::to_value(ranked)?)
+}
+
 fn text_score(h: &Hit, words: &[String]) -> i64 {
     let name = h.name.to_ascii_lowercase();
     let qname = h.qname.to_ascii_lowercase();
@@ -1879,42 +2004,89 @@ fn facts_suffix(h: &Hit) -> String {
     format!("  [{}]", parts.join(" "))
 }
 
-pub fn show(store: &Store, at: &str) -> Result<String> {
-    let needle = at.trim();
-    let mut st = store.conn.prepare(
-        "SELECT repo, path, line, kind, name, qname, value, sig, doc, shape, used_by, approved_by
+fn named(store: &Store, needle: &str) -> Result<Vec<Hit>> {
+    let mut st = store.conn.prepare(&format!(
+        "SELECT {HIT_COLS}
          FROM design_parts
          WHERE lower(name)=lower(?1) OR lower(qname)=lower(?1)
          ORDER BY level, repo, path, line LIMIT 20",
-    )?;
-    let rows: Vec<Hit> = st
-        .query_map([needle], |r| {
-            Ok(Hit {
-                repo: r.get(0)?,
-                path: r.get(1)?,
-                line: r.get(2)?,
-                kind: r.get(3)?,
-                name: r.get(4)?,
-                qname: r.get(5)?,
-                value: r.get(6)?,
-                sig: r.get(7)?,
-                doc: r.get(8)?,
-                shape: r.get(9)?,
-                used_by: r.get(10)?,
-                approved_by: r.get(11)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    if rows.is_empty() {
-        return Ok(format!("no design part matches {needle}\n"));
-    }
-    let mut out = String::new();
-    for h in &rows {
-        let copies: i64 = store.conn.query_row(
+    ))?;
+    let rows = st.query_map([needle], hit_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// A design part with the facts `show` adds to it.
+#[derive(serde::Serialize)]
+pub struct Shown {
+    #[serde(flatten)]
+    pub part: Hit,
+    /// Parts of this kind with this shape, itself included.
+    pub copies: i64,
+    pub shot: Shot,
+    pub taken_from: Option<Taken>,
+}
+
+#[derive(serde::Serialize)]
+pub struct Taken {
+    pub repo: String,
+    pub path: String,
+    pub content_hash: String,
+    pub part: String,
+    pub rules: String,
+    pub evidence: String,
+    pub at: String,
+}
+
+pub fn show_parts(store: &Store, at: &str) -> Result<Vec<Shown>> {
+    let mut out = Vec::new();
+    for part in named(store, at.trim())? {
+        let copies = store.conn.query_row(
             "SELECT count(*) FROM design_parts WHERE kind=?1 AND shape=?2",
-            params![h.kind, h.shape],
+            params![part.kind, part.shape],
             |r| r.get(0),
         )?;
+        let changed = file_mtime_hash(store, &part.repo, &part.path)?
+            .map(|(ms, hash)| (part.path.clone(), ms, hash));
+        let shot = Shot::new(latest_pass(store, &part.repo)?, |since| {
+            Ok(changed.filter(|(_, ms, _)| *ms > since))
+        })?;
+        let taken_from = store
+            .conn
+            .query_row(
+                "SELECT source_repo, source_path, source_chash, part, rules, evidence, at
+                 FROM design_taken WHERE repo=?1 AND path=?2",
+                params![part.repo, part.path],
+                |r| {
+                    Ok(Taken {
+                        repo: r.get(0)?,
+                        path: r.get(1)?,
+                        content_hash: r.get(2)?,
+                        part: r.get(3)?,
+                        rules: r.get(4)?,
+                        evidence: r.get(5)?,
+                        at: format_iso_millis(r.get(6)?),
+                    })
+                },
+            )
+            .optional()?;
+        out.push(Shown {
+            part,
+            copies,
+            shot,
+            taken_from,
+        });
+    }
+    Ok(out)
+}
+
+pub fn show(store: &Store, at: &str) -> Result<String> {
+    let rows = show_parts(store, at)?;
+    if rows.is_empty() {
+        return Ok(format!("no design part matches {}\n", at.trim()));
+    }
+    let mut out = String::new();
+    for s in &rows {
+        let h = &s.part;
         writeln!(
             out,
             "{} {}  {}:{}",
@@ -1943,92 +2115,52 @@ pub fn show(store: &Store, at: &str) -> Result<String> {
             "  facts: used_by={} approved_by={}",
             h.used_by, h.approved_by
         )?;
-        writeln!(out, "  shape: {} ({copies} copies)", h.shape)?;
-        let changed = file_mtime_hash(store, &h.repo, &h.path)?;
-        match latest_pass(store, &h.repo)? {
-            Some(pass) => {
-                let stale = changed
-                    .as_ref()
-                    .filter(|(ms, _)| *ms > pass.at)
-                    .map(|(ms, hash)| (*ms, hash.clone()));
-                if let Some((ms, hash)) = stale {
-                    writeln!(
-                        out,
-                        "  shot stale since {} ({} changed; hash {hash})",
-                        format_iso_millis(ms),
-                        place(&h.repo, &h.path)
-                    )?;
-                } else {
-                    writeln!(out, "  shot: pass {} at {} (fresh)", pass.id, pass.at_text)?;
-                }
+        writeln!(out, "  shape: {} ({} copies)", h.shape, s.copies)?;
+        match (&s.shot.pass, &s.shot.changed) {
+            (Some(_), Some(c)) => writeln!(out, "  {}", c.stale_text(&h.repo))?,
+            (Some(pass), None) => {
+                writeln!(out, "  shot: pass {} at {} (fresh)", pass.id, pass.at_text)?
             }
-            None => writeln!(out, "  shot: none (unknown)")?,
+            (None, _) => writeln!(out, "  shot: none (unknown)")?,
         }
-        if let Some((srepo, spath, chash, part, rules, evidence, at)) = store
-            .conn
-            .query_row(
-                "SELECT source_repo, source_path, source_chash, part, rules, evidence, at
-                 FROM design_taken WHERE repo=?1 AND path=?2",
-                params![h.repo, h.path],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, String>(4)?,
-                        r.get::<_, String>(5)?,
-                        r.get::<_, i64>(6)?,
-                    ))
-                },
-            )
-            .optional()?
-        {
+        if let Some(t) = &s.taken_from {
             writeln!(
                 out,
-                "  taken_from: {} @ {chash} (part {part}, {})",
-                place(&srepo, &spath),
-                format_iso_millis(at)
+                "  taken_from: {} @ {} (part {}, {})",
+                place(&t.repo, &t.path),
+                t.content_hash,
+                t.part,
+                t.at
             )?;
-            if !rules.is_empty() {
-                writeln!(out, "  taken_rules: {rules}")?;
+            if !t.rules.is_empty() {
+                writeln!(out, "  taken_rules: {}", t.rules)?;
             }
-            if !evidence.is_empty() {
-                writeln!(out, "  taken_evidence: {evidence}")?;
+            if !t.evidence.is_empty() {
+                writeln!(out, "  taken_evidence: {}", t.evidence)?;
             }
         }
     }
     Ok(out)
 }
 
+/// Design parts under a repo or path prefix, by level.
+pub fn map_parts(store: &Store, target: Option<&str>) -> Result<Vec<Hit>> {
+    let mut st = store.conn.prepare(&format!(
+        "SELECT {HIT_COLS} FROM design_parts ORDER BY level, repo, path, line"
+    ))?;
+    let mut rows: Vec<Hit> = st
+        .query_map([], hit_row)?
+        .collect::<rusqlite::Result<_>>()?;
+    if let Some(t) = target {
+        rows.retain(|h| {
+            h.repo == t || h.path.starts_with(t) || place(&h.repo, &h.path).starts_with(t)
+        });
+    }
+    Ok(rows)
+}
+
 pub fn map(store: &Store, target: Option<&str>) -> Result<String> {
-    let mut st = store.conn.prepare(
-        "SELECT repo, path, line, level, kind, name, qname, value, sig, doc, shape FROM design_parts ORDER BY level, repo, path, line",
-    )?;
-    let all = st
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, i64>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, String>(6)?,
-                r.get::<_, String>(7)?,
-                r.get::<_, String>(8)?,
-                r.get::<_, String>(9)?,
-                r.get::<_, String>(10)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let rows: Vec<_> = all
-        .into_iter()
-        .filter(|(repo, path, _, _, _, _, _, _, _, _, _)| match target {
-            None => true,
-            Some(t) => repo == t || path.starts_with(t) || place(repo, path).starts_with(t),
-        })
-        .collect();
+    let rows = map_parts(store, target)?;
     if rows.is_empty() {
         return Ok(match target {
             Some(t) => format!("no design parts for {t}\n"),
@@ -2037,8 +2169,8 @@ pub fn map(store: &Store, target: Option<&str>) -> Result<String> {
     }
     let mut out = String::new();
     let mut repos: BTreeMap<String, usize> = BTreeMap::new();
-    for (repo, ..) in &rows {
-        *repos.entry(repo.clone()).or_default() += 1;
+    for h in &rows {
+        *repos.entry(h.repo.clone()).or_default() += 1;
     }
     if let Some(t) = target {
         writeln!(out, "design map {t}: {} parts", rows.len())?;
@@ -2056,13 +2188,13 @@ pub fn map(store: &Store, target: Option<&str>) -> Result<String> {
         (2, "components"),
         (3, "patterns and rules"),
     ] {
-        let group: Vec<_> = rows.iter().filter(|r| r.3 == level).collect();
+        let group: Vec<_> = rows.iter().filter(|h| h.level == level).collect();
         if group.is_empty() {
             continue;
         }
         writeln!(out, "{label} ({}):", group.len())?;
-        for (repo, path, line, _, kind, name, _, value, sig, _, _) in group {
-            let text = collapse(if !sig.is_empty() { sig } else { value });
+        for h in group {
+            let text = collapse(if !h.sig.is_empty() { &h.sig } else { &h.value });
             let text = if text.chars().count() > 80 {
                 format!("{}…", text.chars().take(79).collect::<String>())
             } else {
@@ -2071,10 +2203,10 @@ pub fn map(store: &Store, target: Option<&str>) -> Result<String> {
             writeln!(
                 out,
                 "  {} {}  {}:{}  {}",
-                kind,
-                name,
-                place(repo, path),
-                line,
+                h.kind,
+                h.name,
+                place(&h.repo, &h.path),
+                h.line,
                 text
             )?;
         }
@@ -2097,27 +2229,12 @@ fn duplicate_groups(
     filter: Option<&str>,
     kind: Option<&str>,
 ) -> Result<Vec<(String, Vec<Hit>)>> {
-    let mut st = store.conn.prepare(
-        "SELECT repo, path, line, kind, name, qname, value, sig, doc, shape, used_by, approved_by
+    let mut st = store.conn.prepare(&format!(
+        "SELECT {HIT_COLS}
          FROM design_parts ORDER BY repo, path, line",
-    )?;
+    ))?;
     let rows: Vec<Hit> = st
-        .query_map([], |r| {
-            Ok(Hit {
-                repo: r.get(0)?,
-                path: r.get(1)?,
-                line: r.get(2)?,
-                kind: r.get(3)?,
-                name: r.get(4)?,
-                qname: r.get(5)?,
-                value: r.get(6)?,
-                sig: r.get(7)?,
-                doc: r.get(8)?,
-                shape: r.get(9)?,
-                used_by: r.get(10)?,
-                approved_by: r.get(11)?,
-            })
-        })?
+        .query_map([], hit_row)?
         .collect::<rusqlite::Result<_>>()?;
     let words = filter.map(query_words).unwrap_or_default();
     let matches = |h: &Hit| -> bool {
@@ -2170,6 +2287,14 @@ fn duplicate_groups(
         .collect();
     out.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
     Ok(out)
+}
+
+/// `dups` as data.
+pub fn dups_json(store: &Store, kind: Option<&str>) -> Result<serde_json::Value> {
+    Ok(duplicate_groups(store, None, kind)?
+        .into_iter()
+        .map(|(key, parts)| serde_json::json!({"key": key, "parts": parts}))
+        .collect())
 }
 
 pub fn dups(store: &Store, kind: Option<&str>) -> Result<String> {
@@ -2302,27 +2427,12 @@ pub fn guard(
         ));
     }
     let all: Vec<Hit> = {
-        let mut st = store.conn.prepare(
-            "SELECT repo, path, line, kind, name, qname, value, sig, doc, shape, used_by, approved_by
+        let mut st = store.conn.prepare(&format!(
+            "SELECT {HIT_COLS}
              FROM design_parts WHERE kind IN ('token','component','pattern')
              ORDER BY level, repo, path, line",
-        )?;
-        let rows = st.query_map([], |r| {
-            Ok(Hit {
-                repo: r.get(0)?,
-                path: r.get(1)?,
-                line: r.get(2)?,
-                kind: r.get(3)?,
-                name: r.get(4)?,
-                qname: r.get(5)?,
-                value: r.get(6)?,
-                sig: r.get(7)?,
-                doc: r.get(8)?,
-                shape: r.get(9)?,
-                used_by: r.get(10)?,
-                approved_by: r.get(11)?,
-            })
-        })?;
+        ))?;
+        let rows = st.query_map([], hit_row)?;
         rows.collect::<rusqlite::Result<_>>()?
     };
     let mut ok = String::new();
@@ -3181,6 +3291,74 @@ pub fn verdict(store: &Store, target: Option<&str>, all: bool) -> Result<String>
         out,
         "evidence: records={records} verdicts={verdicts} shots={shots} pass={passed} fail={failed}"
     )?;
+    for v in verdicts_of(store, target, all)? {
+        let name = &v.name;
+        writeln!(out, "repo {name}: pass={} fail={}", v.pass, v.fail)?;
+        match (&v.shot.pass, &v.shot.changed) {
+            (Some(pass), changed) => {
+                writeln!(
+                    out,
+                    "  latest pass: {} at {} ({})",
+                    pass.id, pass.at_text, pass.kind
+                )?;
+                match changed {
+                    Some(c) => writeln!(out, "  {}", c.stale_text(&v.repo))?,
+                    None => writeln!(out, "  shot: fresh")?,
+                }
+            }
+            (None, _) => writeln!(out, "  shot: none (unknown)")?,
+        }
+        for e in &v.evidence {
+            let status = if e.pass { "pass" } else { "fail" };
+            let (id, at, file) = (&e.id, &e.at, &e.file);
+            if e.kind == "record" {
+                writeln!(
+                    out,
+                    "  {status} record {id} {at} repo={name} feature={} model={} file={file}",
+                    e.feature, e.model
+                )?;
+            } else {
+                let w: String = e.words.chars().take(60).collect();
+                writeln!(
+                    out,
+                    "  {status} verdict {id} {at} label={} project={} app={} words=\"{w}\" file={file}",
+                    e.label, e.project, e.app
+                )?;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// One ui-gate record or owner verdict.
+#[derive(serde::Serialize)]
+pub struct Evidence {
+    id: String,
+    kind: String,
+    at: String,
+    pass: bool,
+    feature: String,
+    file: String,
+    words: String,
+    label: String,
+    app: String,
+    project: String,
+    model: String,
+}
+
+/// Evidence of one repo, newest first.
+#[derive(serde::Serialize)]
+pub struct RepoVerdict {
+    repo: String,
+    /// Repo name, or the directory name of an unnamed root.
+    name: String,
+    pass: i64,
+    fail: i64,
+    shot: Shot,
+    evidence: Vec<Evidence>,
+}
+
+pub fn verdicts_of(store: &Store, target: Option<&str>, all: bool) -> Result<Vec<RepoVerdict>> {
     let targets: Vec<String> = if let Some(t) = target {
         let repo = if store
             .roots
@@ -3208,87 +3386,43 @@ pub fn verdict(store: &Store, target: Option<&str>, all: bool) -> Result<String>
         repos.retain(|r| !r.is_empty() || store.roots.iter().any(|root| root.name == *r));
         repos
     };
+    let limit = if all || target.is_some() { 1000 } else { 3 };
+    let mut out = Vec::new();
     for repo in targets {
-        let (npass, nfail): (i64, i64) = store.conn.query_row(
+        let (pass, fail) = store.conn.query_row(
             "SELECT coalesce(sum(pass=1),0), coalesce(sum(pass=0),0) FROM design_evidence WHERE repo=?1",
             params![repo],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let name = surface_name(store, &repo);
-        writeln!(out, "repo {name}: pass={npass} fail={nfail}")?;
-        match latest_pass(store, &repo)? {
-            Some(pass) => {
-                writeln!(
-                    out,
-                    "  latest pass: {} at {} ({})",
-                    pass.id, pass.at_text, pass.kind
-                )?;
-                if let Some((path, ms, hash)) = repo_changed_since(store, &repo, pass.at)? {
-                    writeln!(
-                        out,
-                        "  shot stale since {} ({} changed; hash {hash})",
-                        format_iso_millis(ms),
-                        place(&repo, &path)
-                    )?;
-                } else {
-                    writeln!(out, "  shot: fresh")?;
-                }
-            }
-            None => writeln!(out, "  shot: none (unknown)")?,
-        }
-        let limit = if all || target.is_some() { 1000 } else { 3 };
-        type EvidenceListRow = (
-            String,
-            String,
-            String,
-            i64,
-            String,
-            String,
-            String,
-            String,
-            String,
-            String,
-            String,
-            String,
-        );
-        let rows: Vec<EvidenceListRow> = {
-            let mut st = store.conn.prepare(
-                "SELECT id, kind, at_text, pass, feature, file, words, label, app, project, model, dir
-                 FROM design_evidence WHERE repo=?1 ORDER BY at DESC, at_text DESC LIMIT ?2",
-            )?;
-            let mapped = st.query_map(params![repo, limit], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                    r.get(8)?,
-                    r.get(9)?,
-                    r.get(10)?,
-                    r.get(11)?,
-                ))
-            })?;
-            mapped.collect::<rusqlite::Result<_>>()?
-        };
-        for (id, kind, at, pass, feature, file, words, label, app, project, model, _dir) in rows {
-            let status = if pass == 1 { "pass" } else { "fail" };
-            if kind == "record" {
-                writeln!(
-                    out,
-                    "  {status} record {id} {at} repo={name} feature={feature} model={model} file={file}"
-                )?;
-            } else {
-                let w: String = words.chars().take(60).collect();
-                writeln!(
-                    out,
-                    "  {status} verdict {id} {at} label={label} project={project} app={app} words=\"{w}\" file={file}"
-                )?;
-            }
-        }
+        let mut st = store.conn.prepare(
+            "SELECT id, kind, at_text, pass, feature, file, words, label, app, project, model
+             FROM design_evidence WHERE repo=?1 ORDER BY at DESC, at_text DESC LIMIT ?2",
+        )?;
+        let evidence = st
+            .query_map(params![repo, limit], |r| {
+                Ok(Evidence {
+                    id: r.get(0)?,
+                    kind: r.get(1)?,
+                    at: r.get(2)?,
+                    pass: r.get::<_, i64>(3)? == 1,
+                    feature: r.get(4)?,
+                    file: r.get(5)?,
+                    words: r.get(6)?,
+                    label: r.get(7)?,
+                    app: r.get(8)?,
+                    project: r.get(9)?,
+                    model: r.get(10)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        out.push(RepoVerdict {
+            name: surface_name(store, &repo),
+            pass,
+            fail,
+            shot: Shot::of_repo(store, &repo)?,
+            evidence,
+            repo,
+        });
     }
     Ok(out)
 }

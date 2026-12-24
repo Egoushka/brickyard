@@ -1270,21 +1270,95 @@ fn is_known_path(store: &Store, target: &str) -> bool {
         .is_ok_and(|n| n != 0)
 }
 
-/// Small task/path pack: matching parts, relevant or top open findings, and one next step.
-pub fn context(store: &Store, target: &str) -> Result<String> {
+/// Which open findings a context pack carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FindingsFrom {
+    /// Files under the path target.
+    Scope,
+    /// Files the task matched.
+    Matched,
+    /// No matched file has any, so the top open ones of the store.
+    Top,
+}
+
+/// Small task/path pack: matching parts, relevant or top open findings.
+pub struct ContextPack {
+    pub target: String,
+    /// The target reads as a path rather than a task.
+    pub is_path: bool,
+    pub parts: Vec<query::Hit>,
+    pub findings: Vec<Finding>,
+    pub findings_from: FindingsFrom,
+    pub open_total: usize,
+    /// First open finding of the store, relevant or not.
+    top: Option<Finding>,
+}
+
+impl ContextPack {
+    pub fn json(&self) -> serde_json::Value {
+        let rules: Vec<_> = RULES
+            .iter()
+            .map(|r| serde_json::json!({"id": r.id, "severity": r.severity}))
+            .collect();
+        serde_json::json!({
+            "target": self.target,
+            "kind": if self.is_path { "path" } else { "task" },
+            "rules": rules,
+            "parts": query::ranked(&self.parts),
+            "findings_from": self.findings_from,
+            "findings": self.findings,
+            "open_total": self.open_total,
+        })
+    }
+}
+
+pub fn context_pack(store: &Store, target: &str) -> Result<ContextPack> {
     let target = target.trim();
     if target.is_empty() {
         bail!("context needs a task or path");
     }
-    let looks_path = target.contains('/')
+    let is_path = target.contains('/')
         || target.contains(':')
         || store
             .roots
             .iter()
             .any(|r| !r.name.is_empty() && r.name == target)
         || is_known_path(store, target);
-    let all = audit(store, None, None)?;
-    let open: Vec<&Finding> = all.iter().filter(|f| f.waived.is_none()).collect();
+    let mut open = audit(store, None, None)?;
+    open.retain(|f| f.waived.is_none());
+    let open_total = open.len();
+    let top = open.first().cloned();
+    let (parts, findings, findings_from) = if is_path {
+        let scope = Scope::parse(store, Some(target));
+        open.retain(|f| scope.matches(&f.repo, &f.path));
+        (Vec::new(), open, FindingsFrom::Scope)
+    } else {
+        let hits = query::find(store, target, &query::FindOpts::default())?;
+        let on_match = |f: &Finding| hits.iter().any(|h| h.repo == f.repo && h.path == f.path);
+        if open.iter().any(on_match) {
+            open.retain(on_match);
+            (hits, open, FindingsFrom::Matched)
+        } else {
+            open.truncate(hits.len().max(1));
+            (hits, open, FindingsFrom::Top)
+        }
+    };
+    Ok(ContextPack {
+        target: target.to_string(),
+        is_path,
+        parts,
+        findings,
+        findings_from,
+        open_total,
+        top,
+    })
+}
+
+/// The pack as text, ending in one next step.
+pub fn context(store: &Store, target: &str) -> Result<String> {
+    let pack = context_pack(store, target)?;
+    let (target, shown, open) = (&pack.target, &pack.findings, pack.open_total);
     let mut out = String::new();
     let rules = RULES
         .iter()
@@ -1292,66 +1366,48 @@ pub fn context(store: &Store, target: &str) -> Result<String> {
         .collect::<Vec<_>>()
         .join(", ");
     let _ = writeln!(out, "codex rules: {} — {rules}", RULES.len());
-    let shown: Vec<&Finding>;
-    if looks_path {
-        let scope = Scope::parse(store, Some(target));
-        shown = open
+    if pack.is_path {
+        let _ = writeln!(
+            out,
+            "context: path {target}; {} open finding(s) in scope, {open} open total",
+            shown.len(),
+        );
+    } else if pack.parts.is_empty() {
+        let _ = writeln!(out, "context: task {target:?}; no part matches");
+    } else {
+        let files: HashSet<(&str, &str)> = pack
+            .parts
             .iter()
-            .copied()
-            .filter(|f| scope.matches(&f.repo, &f.path))
+            .map(|h| (h.repo.as_str(), h.path.as_str()))
             .collect();
         let _ = writeln!(
             out,
-            "context: path {target}; {} open finding(s) in scope, {} open total",
-            shown.len(),
-            open.len()
+            "context: task {target:?}; {} part(s) in {} file(s)",
+            pack.parts.len(),
+            files.len()
         );
-    } else {
-        let hits = query::find(store, target, &query::FindOpts::default())?;
-        let files: HashSet<(String, String)> = hits
-            .iter()
-            .map(|h| (h.repo.clone(), h.path.clone()))
-            .collect();
-        let matched: Vec<&Finding> = open
-            .iter()
-            .copied()
-            .filter(|f| files.contains(&(f.repo.clone(), f.path.clone())))
-            .collect();
-        if hits.is_empty() {
-            let _ = writeln!(out, "context: task {target:?}; no part matches");
-        } else {
-            let _ = writeln!(
-                out,
-                "context: task {target:?}; {} part(s) in {} file(s)",
-                hits.len(),
-                files.len()
-            );
-            for h in &hits {
-                let _ = writeln!(out, "  {}", h.line());
-            }
-        }
-        if matched.is_empty() {
-            let n = hits.len().max(1);
-            shown = open.iter().copied().take(n).collect();
-            if !shown.is_empty() {
-                let _ = writeln!(
-                    out,
-                    "top open findings ({} of {} open; none matched the task files):",
-                    shown.len(),
-                    open.len()
-                );
-            }
-        } else {
-            shown = matched;
-            let _ = writeln!(
-                out,
-                "open findings on matched files ({} of {} open):",
-                shown.len(),
-                open.len()
-            );
+        for h in &pack.parts {
+            let _ = writeln!(out, "  {}", h.line());
         }
     }
-    for f in &shown {
+    match pack.findings_from {
+        FindingsFrom::Top if !shown.is_empty() => {
+            let _ = writeln!(
+                out,
+                "top open findings ({} of {open} open; none matched the task files):",
+                shown.len(),
+            );
+        }
+        FindingsFrom::Matched => {
+            let _ = writeln!(
+                out,
+                "open findings on matched files ({} of {open} open):",
+                shown.len(),
+            );
+        }
+        _ => {}
+    }
+    for f in shown {
         let _ = writeln!(out, "  {}", finding_line(f));
     }
     if let Some(first) = shown.first() {
@@ -1360,14 +1416,14 @@ pub fn context(store: &Store, target: &str) -> Result<String> {
             "next: fix it or record a waiver: brickyard waive {} --reason \"...\"",
             first.id
         );
-    } else if open.is_empty() {
-        let _ = writeln!(out, "no open findings");
-    } else if let Some(first) = open.first() {
+    } else if let Some(first) = &pack.top {
         let _ = writeln!(
             out,
             "next: brickyard audit (top open: {} {})",
             first.id, first.rule
         );
+    } else {
+        let _ = writeln!(out, "no open findings");
     }
     Ok(out)
 }

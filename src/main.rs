@@ -40,19 +40,35 @@ enum Cmd {
         /// Exact result count; default cuts at the largest score drop.
         #[arg(long)]
         limit: Option<usize>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
     },
     /// Print one part's source, by path:line or name.
-    Show { at: String },
+    Show {
+        at: String,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Same-shape parts, most duplicated lines first.
     Dups {
         #[arg(long)]
         all: bool,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
     },
     /// Files and parts per language.
     Stats,
     /// Levels of a repo: modules, units, and the imports, calls and tests edges, each exact or by-name.
     /// Target: a repo name, `repo:path/prefix` or a path prefix; none lists the repos of a workspace store.
-    Map { target: Option<String> },
+    Map {
+        target: Option<String>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Recall of find on a labelled set; exits 1 below the baseline.
     Eval {
         labels: PathBuf,
@@ -80,7 +96,12 @@ enum Cmd {
         json: bool,
     },
     /// Compact task or path context: rules, matching parts and relevant open findings.
-    Context { target: Vec<String> },
+    Context {
+        target: Vec<String>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Add, list, show or close a bug record linked to paths, findings and proofs.
     Bug {
         #[command(subcommand)]
@@ -357,7 +378,11 @@ enum CampaignCmd {
 #[derive(Subcommand)]
 enum DesignCmd {
     /// Design parts, files and notes in the store.
-    Stats,
+    Stats {
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Find design parts by name, value or text.
     Find {
         words: Vec<String>,
@@ -367,18 +392,32 @@ enum DesignCmd {
         repo: Option<String>,
         #[arg(long)]
         limit: Option<usize>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
     },
     /// Print one design part by name.
     Show {
         #[arg(allow_hyphen_values = true)]
         at: String,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
     },
     /// Design parts by level: tokens, components, patterns and rules.
-    Map { target: Option<String> },
+    Map {
+        target: Option<String>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Same-shape design parts (same token name or component shape); CSS classes only with --kind class.
     Dups {
         #[arg(long)]
         kind: Option<String>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
     },
     /// Same-shape design parts matching a query.
     Same {
@@ -424,6 +463,9 @@ enum DesignCmd {
         /// List every evidence line, not just the latest few.
         #[arg(long)]
         all: bool,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -438,6 +480,10 @@ fn read_input(file: &std::path::Path, what: &str) -> Result<String> {
     }
 }
 
+fn pretty(v: &impl serde::Serialize) -> Result<String> {
+    Ok(serde_json::to_string_pretty(v)? + "\n")
+}
+
 fn cli_mentions(cli: &Cli) -> Vec<String> {
     let mut out = Vec::new();
     match &cli.cmd {
@@ -447,9 +493,10 @@ fn cli_mentions(cli: &Cli) -> Vec<String> {
         | Cmd::Proof {
             repo: Some(repo), ..
         } => out.push(repo.clone()),
-        Cmd::Show { at } => out.push(at.clone()),
+        Cmd::Show { at, .. } => out.push(at.clone()),
         Cmd::Map {
             target: Some(target),
+            ..
         }
         | Cmd::Audit {
             target: Some(target),
@@ -466,7 +513,7 @@ fn cli_mentions(cli: &Cli) -> Vec<String> {
                     ..
                 },
         } => out.push(target.clone()),
-        Cmd::Context { target } => out.extend(target.iter().cloned()),
+        Cmd::Context { target, .. } => out.extend(target.iter().cloned()),
         Cmd::Correlate { target, repo, .. } => {
             if let Some(t) = target {
                 out.push(t.clone());
@@ -505,9 +552,10 @@ fn cli_mentions(cli: &Cli) -> Vec<String> {
             DesignCmd::Find {
                 repo: Some(repo), ..
             } => out.push(repo.clone()),
-            DesignCmd::Show { at } => out.push(at.clone()),
+            DesignCmd::Show { at, .. } => out.push(at.clone()),
             DesignCmd::Map {
                 target: Some(target),
+                ..
             } => out.push(target.clone()),
             DesignCmd::Verdict {
                 target: Some(target),
@@ -558,6 +606,7 @@ fn main() -> Result<()> {
             lang,
             repo,
             limit,
+            json,
         } => {
             let opts = query::FindOpts {
                 kind,
@@ -565,10 +614,17 @@ fn main() -> Result<()> {
                 repo,
                 limit,
             };
-            query::lines(&query::find(&store, &words.join(" "), &opts)?)
+            let hits = query::find(&store, &words.join(" "), &opts)?;
+            if json {
+                pretty(&query::ranked(&hits))?
+            } else {
+                query::lines(&hits)
+            }
         }
-        Cmd::Show { at } => query::show(&store, &at)?,
-        Cmd::Dups { all } => query::dup_lines(&query::dups(&store, all)?),
+        Cmd::Show { at, json: true } => pretty(&query::show_parts(&store, &at)?)?,
+        Cmd::Show { at, .. } => query::show(&store, &at)?,
+        Cmd::Dups { all, json: true } => pretty(&query::dups(&store, all)?)?,
+        Cmd::Dups { all, .. } => query::dup_lines(&query::dups(&store, all)?),
         Cmd::Stats => query::stats(&store)?,
         Cmd::Change { file, dry_run } => {
             use std::io::Read;
@@ -593,9 +649,15 @@ fn main() -> Result<()> {
             }
             return Ok(());
         }
-        Cmd::Map { target } => brickyard::graph::map(&store, target.as_deref())?,
+        Cmd::Map { target, json: true } => {
+            pretty(&brickyard::graph::map_json(&store, target.as_deref())?)?
+        }
+        Cmd::Map { target, .. } => brickyard::graph::map(&store, target.as_deref())?,
         Cmd::Rules => brickyard::codex::rules_text(),
-        Cmd::Context { target } => brickyard::codex::context(&store, &target.join(" "))?,
+        Cmd::Context { target, json: true } => {
+            pretty(&brickyard::codex::context_pack(&store, &target.join(" "))?.json())?
+        }
+        Cmd::Context { target, .. } => brickyard::codex::context(&store, &target.join(" "))?,
         Cmd::Bug { cmd } => match cmd {
             BugCmd::Add {
                 title,
@@ -824,25 +886,36 @@ fn main() -> Result<()> {
             return Ok(());
         }
         Cmd::Design { cmd } => match cmd {
-            DesignCmd::Stats => brickyard::design::stats(&store)?,
+            DesignCmd::Stats { json: true } => pretty(&brickyard::design::stats_json(&store)?)?,
+            DesignCmd::Stats { .. } => brickyard::design::stats(&store)?,
             DesignCmd::Find {
                 words,
                 kind,
                 repo,
                 limit,
+                json,
             } => {
-                let (_, out) = brickyard::design::find(
-                    &store,
-                    &words.join(" "),
-                    kind.as_deref(),
-                    repo.as_deref(),
-                    limit,
-                )?;
-                out
+                let (q, kind, repo) = (words.join(" "), kind.as_deref(), repo.as_deref());
+                if json {
+                    pretty(&brickyard::design::find_json(
+                        &store, &q, kind, repo, limit,
+                    )?)?
+                } else {
+                    brickyard::design::find(&store, &q, kind, repo, limit)?.1
+                }
             }
-            DesignCmd::Show { at } => brickyard::design::show(&store, &at)?,
-            DesignCmd::Map { target } => brickyard::design::map(&store, target.as_deref())?,
-            DesignCmd::Dups { kind } => brickyard::design::dups(&store, kind.as_deref())?,
+            DesignCmd::Show { at, json: true } => {
+                pretty(&brickyard::design::show_parts(&store, &at)?)?
+            }
+            DesignCmd::Show { at, .. } => brickyard::design::show(&store, &at)?,
+            DesignCmd::Map { target, json: true } => {
+                pretty(&brickyard::design::map_parts(&store, target.as_deref())?)?
+            }
+            DesignCmd::Map { target, .. } => brickyard::design::map(&store, target.as_deref())?,
+            DesignCmd::Dups { kind, json: true } => {
+                pretty(&brickyard::design::dups_json(&store, kind.as_deref())?)?
+            }
+            DesignCmd::Dups { kind, .. } => brickyard::design::dups(&store, kind.as_deref())?,
             DesignCmd::Same { words, kind } => {
                 brickyard::design::same(&store, &words.join(" "), kind.as_deref())?
             }
@@ -870,8 +943,13 @@ fn main() -> Result<()> {
                     kind.as_deref(),
                 )?
             }
-            DesignCmd::Verdict { target, all } => {
-                brickyard::design::verdict(&store, target.as_deref(), all)?
+            DesignCmd::Verdict { target, all, json } => {
+                let target = target.as_deref();
+                if json {
+                    pretty(&brickyard::design::verdicts_of(&store, target, all)?)?
+                } else {
+                    brickyard::design::verdict(&store, target, all)?
+                }
             }
         },
         Cmd::Eval {

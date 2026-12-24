@@ -10,10 +10,11 @@
 
 use crate::store::Store;
 use anyhow::Result;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub struct Edge {
     pub kind: &'static str,
     pub from: String,
@@ -27,6 +28,7 @@ struct File {
 }
 
 struct Part {
+    id: i64,
     file: usize,
     kind: String,
     name: String,
@@ -106,6 +108,7 @@ impl Repo {
             let Some(&file) = at.get(&fid) else { continue };
             by_id.insert(id, parts.len());
             parts.push(Part {
+                id,
                 file,
                 kind,
                 name,
@@ -661,36 +664,27 @@ fn edges_of(r: &Repo) -> Vec<Edge> {
 /// `map`: modules, units and edges of one repo (or a path prefix of it); a workspace store without a target
 /// lists its repos.
 pub fn map(store: &Store, target: Option<&str>) -> Result<String> {
-    let single = store.roots.len() == 1 && store.roots[0].name.is_empty();
-    let (repos, prefix): (Vec<String>, String) = match target {
-        None if single => (vec![String::new()], String::new()),
-        None => return repo_list(store),
-        Some(t) => {
-            let (head, tail) = t.split_once(':').unwrap_or((t, ""));
-            if let Some(r) = store
-                .roots
-                .iter()
-                .find(|r| r.name == head && !head.is_empty())
-            {
-                (vec![r.name.clone()], tail.trim_matches('/').to_string())
-            } else {
-                let all = store.roots.iter().map(|r| r.name.clone()).collect();
-                (all, t.trim_matches('/').to_string())
-            }
-        }
-    };
     let mut out = String::new();
+    let Some((repos, prefix)) = map_scope(store, target) else {
+        for c in repo_counts(store)? {
+            writeln!(
+                out,
+                "repo {} files {} parts {} modules {}",
+                c.repo, c.files, c.parts, c.module_count
+            )?;
+        }
+        return Ok(out);
+    };
     for repo in repos {
         let r = Repo::load(store, &repo)?;
-        let mut body = String::new();
-        render(&r, &prefix, &mut body)?;
-        if body.is_empty() {
+        let modules = outline(&r, &prefix);
+        if modules.is_empty() {
             continue;
         }
         if !repo.is_empty() {
             writeln!(out, "repo {repo}")?;
         }
-        out.push_str(&body);
+        render(&r, &modules, &mut out)?;
     }
     if out.is_empty() {
         return Ok(format!("nothing under {}\n", target.unwrap_or(".")));
@@ -698,9 +692,97 @@ pub fn map(store: &Store, target: Option<&str>) -> Result<String> {
     Ok(out)
 }
 
-fn repo_list(store: &Store) -> Result<String> {
+/// `map` as data: one object per repo, with modules and edges when a target or a single root is mapped,
+/// counts only when it lists the repos of a workspace store.
+pub fn map_json(store: &Store, target: Option<&str>) -> Result<Vec<Value>> {
+    let Some((repos, prefix)) = map_scope(store, target) else {
+        return repo_counts(store)?
+            .iter()
+            .map(|c| Ok(serde_json::to_value(c)?))
+            .collect();
+    };
+    let mut out = Vec::new();
+    for repo in repos {
+        let r = Repo::load(store, &repo)?;
+        let modules = outline(&r, &prefix);
+        if modules.is_empty() {
+            continue;
+        }
+        let hits = crate::query::repo_hits(store, &repo)?;
+        let units = |m: &OutModule| -> Vec<Value> {
+            m.units
+                .iter()
+                .map(|u| {
+                    let holders: Vec<Value> = u
+                        .holders
+                        .iter()
+                        .map(|h| {
+                            json!({"depth": h.depth, "parts": h.holds, "part": hits.get(&r.parts[h.part].id)})
+                        })
+                        .collect();
+                    json!({"path": r.files[u.file].path, "parts": u.parts, "lines": u.lines, "units": holders})
+                })
+                .collect()
+        };
+        let mods: Vec<Value> = modules
+            .iter()
+            .map(|m| {
+                let known = m.module.map(|i| &r.modules[i]);
+                json!({
+                    "name": known.map(|k| &k.name),
+                    "kind": known.map(|k| &k.kind),
+                    "dir": known.map(|k| &k.dir),
+                    "files": m.units.len(),
+                    "parts": m.parts,
+                    "units": units(m),
+                })
+            })
+            .collect();
+        out.push(json!({
+            "repo": repo,
+            "files": modules.iter().map(|m| m.units.len()).sum::<usize>(),
+            "parts": modules.iter().map(|m| m.parts).sum::<usize>(),
+            "module_count": modules.iter().filter(|m| m.module.is_some()).count(),
+            "modules": mods,
+            "edges": shown_edges(&r, &modules),
+        }));
+    }
+    Ok(out)
+}
+
+/// Repos and path prefix a map target names; none means "list the repos of this workspace store".
+fn map_scope(store: &Store, target: Option<&str>) -> Option<(Vec<String>, String)> {
+    let single = store.roots.len() == 1 && store.roots[0].name.is_empty();
+    match target {
+        None if single => Some((vec![String::new()], String::new())),
+        None => None,
+        Some(t) => {
+            let (head, tail) = t.split_once(':').unwrap_or((t, ""));
+            if let Some(r) = store
+                .roots
+                .iter()
+                .find(|r| r.name == head && !head.is_empty())
+            {
+                Some((vec![r.name.clone()], tail.trim_matches('/').to_string()))
+            } else {
+                let all = store.roots.iter().map(|r| r.name.clone()).collect();
+                Some((all, t.trim_matches('/').to_string()))
+            }
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+struct RepoCount {
+    repo: String,
+    files: i64,
+    parts: i64,
+    module_count: i64,
+}
+
+fn repo_counts(store: &Store) -> Result<Vec<RepoCount>> {
     let indexed = store.indexed_repos()?;
-    let mut out = String::new();
+    let mut out = Vec::new();
     for root in &store.roots {
         if root.lazy && !store.is_activated(&root.name) && !indexed.contains(&root.name) {
             continue;
@@ -708,16 +790,14 @@ fn repo_list(store: &Store) -> Result<String> {
         let count = |sql: &str| -> Result<i64> {
             Ok(store.conn.query_row(sql, [&root.name], |r| r.get(0))?)
         };
-        let files = count("SELECT count(*) FROM files WHERE repo = ?1")?;
-        let parts = count(
-            "SELECT count(*) FROM parts p JOIN files f ON f.id = p.file_id WHERE f.repo = ?1",
-        )?;
-        let modules = count("SELECT count(*) FROM modules WHERE repo = ?1")?;
-        writeln!(
-            out,
-            "repo {} files {files} parts {parts} modules {modules}",
-            root.name
-        )?;
+        out.push(RepoCount {
+            repo: root.name.clone(),
+            files: count("SELECT count(*) FROM files WHERE repo = ?1")?,
+            parts: count(
+                "SELECT count(*) FROM parts p JOIN files f ON f.id = p.file_id WHERE f.repo = ?1",
+            )?,
+            module_count: count("SELECT count(*) FROM modules WHERE repo = ?1")?,
+        });
     }
     Ok(out)
 }
@@ -726,7 +806,29 @@ fn in_scope(path: &str, prefix: &str) -> bool {
     prefix.is_empty() || path == prefix || path.starts_with(&format!("{prefix}/"))
 }
 
-fn render(r: &Repo, prefix: &str, out: &mut String) -> Result<()> {
+/// Files with parts, grouped by module; indexes point into the `Repo` it came from.
+struct OutModule {
+    module: Option<usize>,
+    parts: usize,
+    units: Vec<OutUnit>,
+}
+
+struct OutUnit {
+    file: usize,
+    parts: usize,
+    lines: i64,
+    holders: Vec<Holder>,
+}
+
+/// A part that is itself a unit: other parts sit inside its span.
+struct Holder {
+    part: usize,
+    /// Enclosing units.
+    depth: usize,
+    holds: usize,
+}
+
+fn outline(r: &Repo, prefix: &str) -> Vec<OutModule> {
     // Parts per file, in source order (outer before inner).
     let mut per_file: Vec<Vec<usize>> = vec![Vec::new(); r.files.len()];
     for (i, p) in r.parts.iter().enumerate() {
@@ -739,74 +841,104 @@ fn render(r: &Repo, prefix: &str, out: &mut String) -> Result<()> {
         }
         by_module.entry(r.module_of(&f.path)).or_default().push(i);
     }
-    for (m, files) in &by_module {
-        let parts: usize = files.iter().map(|&f| per_file[f].len()).sum();
-        match m {
-            Some(m) => {
-                let m = &r.modules[*m];
-                let dir = if m.dir.is_empty() { "." } else { &m.dir };
+    by_module
+        .into_iter()
+        .map(|(module, files)| OutModule {
+            module,
+            parts: files.iter().map(|&f| per_file[f].len()).sum(),
+            units: files
+                .into_iter()
+                .map(|file| {
+                    let ps = &per_file[file];
+                    OutUnit {
+                        file,
+                        parts: ps.len(),
+                        lines: ps.iter().map(|&p| r.parts[p].end).max().unwrap_or(0),
+                        holders: holders(r, ps),
+                    }
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn holders(r: &Repo, ps: &[usize]) -> Vec<Holder> {
+    let mut out = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    for (k, &p) in ps.iter().enumerate() {
+        let part = &r.parts[p];
+        while open
+            .last()
+            .is_some_and(|&o| !(r.parts[o].sb <= part.sb && part.eb <= r.parts[o].eb))
+        {
+            open.pop();
+        }
+        let holds = ps[k + 1..]
+            .iter()
+            .take_while(|&&q| part.sb <= r.parts[q].sb && r.parts[q].eb <= part.eb)
+            .count();
+        if holds > 0 {
+            out.push(Holder {
+                part: p,
+                depth: open.len(),
+                holds,
+            });
+            open.push(p);
+        }
+    }
+    out
+}
+
+/// Edges that start in a file of the outline.
+fn shown_edges(r: &Repo, modules: &[OutModule]) -> Vec<Edge> {
+    let shown: HashSet<&str> = modules
+        .iter()
+        .flat_map(|m| &m.units)
+        .map(|u| r.files[u.file].path.as_str())
+        .collect();
+    edges_of(r)
+        .into_iter()
+        .filter(|e| shown.contains(e.from.split("::").next().unwrap_or(&e.from)))
+        .collect()
+}
+
+fn render(r: &Repo, modules: &[OutModule], out: &mut String) -> Result<()> {
+    for m in modules {
+        let files = m.units.len();
+        match m.module.map(|i| &r.modules[i]) {
+            Some(k) => {
+                let dir = if k.dir.is_empty() { "." } else { &k.dir };
                 writeln!(
                     out,
-                    "module {} {} {}  files {}, parts {}",
-                    m.name,
-                    m.kind,
-                    dir,
-                    files.len(),
-                    parts
+                    "module {} {} {}  files {files}, parts {}",
+                    k.name, k.kind, dir, m.parts
                 )?;
             }
-            None => writeln!(out, "module (none)  files {}, parts {}", files.len(), parts)?,
+            None => writeln!(out, "module (none)  files {files}, parts {}", m.parts)?,
         }
-        for &f in files {
-            let ps = &per_file[f];
-            let lines = ps.iter().map(|&p| r.parts[p].end).max().unwrap_or(0);
+        for u in &m.units {
             writeln!(
                 out,
                 "  unit {}  parts {}, lines {}",
-                r.files[f].path,
-                ps.len(),
-                lines
+                r.files[u.file].path, u.parts, u.lines
             )?;
-            // A part is a unit when another part sits inside its span; depth = enclosing units.
-            let mut open: Vec<usize> = Vec::new();
-            for (k, &p) in ps.iter().enumerate() {
-                let part = &r.parts[p];
-                while open
-                    .last()
-                    .is_some_and(|&o| !(r.parts[o].sb <= part.sb && part.eb <= r.parts[o].eb))
-                {
-                    open.pop();
-                }
-                let holds = ps[k + 1..]
-                    .iter()
-                    .take_while(|&&q| part.sb <= r.parts[q].sb && r.parts[q].eb <= part.eb)
-                    .count();
-                if holds > 0 {
-                    writeln!(
-                        out,
-                        "  {}unit {} {} {}-{}  parts {}",
-                        "  ".repeat(open.len() + 1),
-                        part.qname,
-                        part.kind,
-                        part.start,
-                        part.end,
-                        holds
-                    )?;
-                    open.push(p);
-                }
+            for h in &u.holders {
+                let part = &r.parts[h.part];
+                writeln!(
+                    out,
+                    "  {}unit {} {} {}-{}  parts {}",
+                    "  ".repeat(h.depth + 1),
+                    part.qname,
+                    part.kind,
+                    part.start,
+                    part.end,
+                    h.holds
+                )?;
             }
         }
     }
-    let shown: HashSet<&str> = by_module
-        .values()
-        .flatten()
-        .map(|&f| r.files[f].path.as_str())
-        .collect();
-    for e in edges_of(r) {
-        let file = e.from.split("::").next().unwrap_or(&e.from);
-        if shown.contains(file) {
-            writeln!(out, "{} {} -> {} [{}]", e.kind, e.from, e.to, e.how)?;
-        }
+    for e in shown_edges(r, modules) {
+        writeln!(out, "{} {} -> {} [{}]", e.kind, e.from, e.to, e.how)?;
     }
     Ok(())
 }

@@ -1,0 +1,120 @@
+$ find retry with backoff
+billing.py:4-13 fn retry_with_backoff  def retry_with_backoff(call, attempts):
+$ find zzqqxx
+no match
+$ show retry_with_backoff
+billing.py:4-13
+def retry_with_backoff(call, attempts):
+    """Call again after a growing pause until it succeeds."""
+    delay = 0.1
+    for _ in range(attempts):
+        try:
+            return call()
+        except OSError:
+            time.sleep(delay)
+            delay *= 2
+    return call()
+  codex open findings (1):
+    134f85414d20 [preference] reuse.duplicate-shape@v1 billing.py:16-18: fn invoice_total has the same shape as 1 other part(s) — 2 parts share shape; e.g. billing.py:21-23; brickyard dups | next: reuse one copy (brickyard show) or pass a receipt if they genuinely differ
+$ show zzqqxx
+no part at zzqqxx
+$ dups --all
+3 duplicated lines, 2 parts
+  billing.py:16-18 fn invoice_total  def invoice_total(lines, tax_rate):
+  billing.py:21-23 fn sum_order_lines  def sum_order_lines(items, vat):
+$ map
+module (none)  files 5, parts 17
+  unit Mailer.cs  parts 3, lines 10
+    unit Mailer class 4-10  parts 2
+  unit billing.py  parts 5, lines 28
+    unit Ledger class 26-28  parts 1
+  unit dom.js  parts 1, lines 8
+  unit session.ts  parts 5, lines 18
+    unit RateLimiter class 14-18  parts 1
+  unit storage.go  parts 3, lines 12
+$ map zzqqxx
+nothing under zzqqxx
+$ context retry with backoff
+codex rules: 7 — validity.syntax [invariant], reuse.duplicate-shape [preference], proof.untested-callers [preference], structure.import-cycle [policy], structure.layer-direction [policy], structure.boundary [policy], structure.entry-point [policy]
+context: task "retry with backoff"; 1 part(s) in 1 file(s)
+  billing.py:4-13 fn retry_with_backoff  def retry_with_backoff(call, attempts):
+open findings on matched files (1 of 1 open):
+  134f85414d20 [preference] reuse.duplicate-shape@v1 billing.py:16-18: fn invoice_total has the same shape as 1 other part(s) — 2 parts share shape; e.g. billing.py:21-23; brickyard dups | next: reuse one copy (brickyard show) or pass a receipt if they genuinely differ
+next: fix it or record a waiver: brickyard waive 134f85414d20 --reason "..."
+$ context billing.py
+codex rules: 7 — validity.syntax [invariant], reuse.duplicate-shape [preference], proof.untested-callers [preference], structure.import-cycle [policy], structure.layer-direction [policy], structure.boundary [policy], structure.entry-point [policy]
+context: path billing.py; 1 open finding(s) in scope, 1 open total
+  134f85414d20 [preference] reuse.duplicate-shape@v1 billing.py:16-18: fn invoice_total has the same shape as 1 other part(s) — 2 parts share shape; e.g. billing.py:21-23; brickyard dups | next: reuse one copy (brickyard show) or pass a receipt if they genuinely differ
+next: fix it or record a waiver: brickyard waive 134f85414d20 --reason "..."
+$ design find button
+DESIGN.md:11 component components.button-primary.backgroundColor  {colors.live}
+DESIGN.md:11 component components.button-primary.rounded  {rounded.s}
+$ design find zzqqxx
+no match
+$ design show components.button-primary.backgroundColor
+component components.button-primary.backgroundColor  DESIGN.md:11
+  value: {colors.live}
+  facts: used_by=0 approved_by=0
+  shape: {colors.live} (1 copies)
+  shot: none (unknown)
+$ design map
+design map: 27 parts
+tokens (13):
+  token colors.ink  DESIGN.md:5  #090c0b
+  token colors.live  DESIGN.md:6  #7bd9d0
+  token typography.label.fontSize  DESIGN.md:8  12px
+  token typography.label.fontWeight  DESIGN.md:8  600
+  token rounded.s  DESIGN.md:9  8px
+  token ---  DESIGN.md:23  ---
+  token --canvas  DESIGN.md:24  oklch(0.18 0.02 250)
+  token --gap  DESIGN.md:25  8px
+  token ---  DESIGN.md:35  --- | --- | ---
+  token --canvas  DESIGN.md:36  perceptual | Deep chart slate keeps bright data legible without glare | contras…
+  token --beacon  DESIGN.md:37  semantic | Amber only marks something the owner must decide | audit of role tok…
+  token --gap  styles.css:2  8px
+  token --pad  styles.css:3  12px
+components (8):
+  component Field  App.tsx:1  function Field()
+  component components.button-primary.backgroundColor  DESIGN.md:11  {colors.live}
+  component components.button-primary.rounded  DESIGN.md:11  {rounded.s}
+  class .field  other.css:1  .field
+  class .field  styles.css:6  .field, .panel
+  class .panel  styles.css:6  .field, .panel
+  class .field  styles.css:8  .field
+  class .other  styles.css:10  .other
+patterns and rules (6):
+  pattern Fixture design  DESIGN.md:14  
+  pattern Overview  DESIGN.md:16  
+  pattern Tokens  DESIGN.md:20  
+  pattern Values  DESIGN.md:27  
+  pattern Decision rationale  DESIGN.md:32  
+  pattern External verification  DESIGN.md:39  
+$ design dups
+token:--gap (2):
+  token --gap  DESIGN.md:25  8px
+  token --gap  styles.css:2  8px
+$ design stats
+design parts: 27
+by kind: class=5 component=3 pattern=6 token=13
+by level: 1=13 2=8 3=6
+facts: used=1 approved=0
+rationale: values=2 decisions=2 evidence=1
+evidence: records=0 verdicts=0 shots=0 pass=0 fail=0
+surfaces: verified=0 stale=0 unknown=1
+  surface design: unknown — no passing ui-gate shot
+taken: 0 (miss receipts: 0)
+paths:
+  App.tsx 1
+  DESIGN.md 19
+  other.css 1
+  styles.css 6
+files: 3
+  DESIGN.md [markdown]
+  other.css [css]
+  styles.css [css]
+notes:
+  notes.scss: unsupported design file (not parsed)
+$ design verdict
+evidence: records=0 verdicts=0 shots=0 pass=0 fail=0
+repo design: pass=0 fail=0
+  shot: none (unknown)
