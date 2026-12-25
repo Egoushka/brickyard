@@ -118,6 +118,10 @@ pub struct FindOpts {
     pub limit: Option<usize>,
     /// The repo the caller works in: its parts rank higher, the others stay in the answer.
     pub here: Option<String>,
+    /// Only these repos; empty means all.
+    pub repos: Vec<String>,
+    /// Take this many of each repo's best matches instead of the best of all, so that no repo crowds out another.
+    pub per_repo: Option<usize>,
 }
 
 /// Measured on 60 questions written without seeing the code (decisions.md, 2026-12-25).
@@ -205,28 +209,11 @@ pub fn largest_drop(values: &[f64]) -> usize {
 
 /// Ranked candidates before the cut.
 pub fn candidates(store: &Store, query: &str, opts: &FindOpts, n: usize) -> Result<Vec<Hit>> {
-    let words: Vec<String> = split_words(query)
-        .into_iter()
-        .filter(|w| !STOP.contains(&w.as_str()))
-        .collect();
-    if words.is_empty() {
-        bail!("no searchable words in {query:?}");
-    }
+    let words = searchable(query)?;
     // Reordering looks at the full depth, since the best part of this repo can sit below `n`; not beyond it.
     let pool = n.max(depth(store)?);
-    // Both forms: a whole word counts more than the start of a longer one, and neither hides the other.
-    let fts = words
-        .iter()
-        .map(|w| format!("\"{w}\" OR \"{w}\"*"))
-        .collect::<Vec<_>>()
-        .join(" OR ");
-    // `parts_words` takes over once a refresh has filled it.
-    let (table, rank) = if crate::words::ready(&store.conn)? {
-        ("parts_words", "parts_words, 10.0, 3.0, 2.0, 1.0, 1.0")
-    } else {
-        ("parts_fts", "parts_fts, 10.0, 3.0, 2.0, 1.0")
-    };
-    let mut hits = matching(store, table, rank, fts, opts, pool)?;
+    let (table, rank) = word_index(store)?;
+    let mut hits = matching(store, table, rank, fts(&words), opts, pool)?;
     let wants_tests = words.iter().any(|w| w == "test" || w == "tests");
     for h in &mut hits {
         if opts
@@ -245,20 +232,52 @@ pub fn candidates(store: &Store, query: &str, opts: &FindOpts, n: usize) -> Resu
     Ok(hits)
 }
 
-fn matching(
-    store: &Store,
-    table: &str,
-    rank: &str,
-    fts: String,
-    opts: &FindOpts,
-    n: usize,
-) -> Result<Vec<Hit>> {
+fn searchable(query: &str) -> Result<Vec<String>> {
+    let words: Vec<String> = split_words(query)
+        .into_iter()
+        .filter(|w| !STOP.contains(&w.as_str()))
+        .collect();
+    if words.is_empty() {
+        bail!("no searchable words in {query:?}");
+    }
+    Ok(words)
+}
+
+/// Both forms: a whole word counts more than the start of a longer one, and neither hides the other.
+fn fts(words: &[String]) -> String {
+    let forms: Vec<String> = words
+        .iter()
+        .map(|w| format!("\"{w}\" OR \"{w}\"*"))
+        .collect();
+    forms.join(" OR ")
+}
+
+/// The table searched and its ranking: `parts_words` takes over once a refresh has filled it.
+fn word_index(store: &Store) -> Result<(&'static str, &'static str)> {
+    Ok(if crate::words::ready(&store.conn)? {
+        ("parts_words", "parts_words, 10.0, 3.0, 2.0, 1.0, 1.0")
+    } else {
+        ("parts_fts", "parts_fts, 10.0, 3.0, 2.0, 1.0")
+    })
+}
+
+/// How many parts match `query` under `opts`, whatever a search then leaves out.
+pub(crate) fn match_count(store: &Store, query: &str, opts: &FindOpts) -> Result<usize> {
+    let (table, _) = word_index(store)?;
     let mut sql = format!(
-        "SELECT {HIT_COLS}, -bm25({rank}) AS s
-         FROM {table} JOIN parts p ON p.id = {table}.rowid JOIN files f ON f.id = p.file_id
-         WHERE {table} MATCH ?1",
+        "SELECT count(*) FROM {table} JOIN parts p ON p.id = {table}.rowid JOIN files f ON f.id = p.file_id
+         WHERE {table} MATCH ?1"
     );
-    let mut args: Vec<String> = vec![fts];
+    let mut args: Vec<String> = vec![fts(&searchable(query)?)];
+    filters(opts, &mut sql, &mut args)?;
+    let n: i64 = store
+        .conn
+        .query_row(&sql, params_from_iter(args.iter()), |r| r.get(0))?;
+    Ok(n.max(0) as usize)
+}
+
+/// The conditions `opts` puts on the part `p` and its file `f`.
+fn filters(opts: &FindOpts, sql: &mut String, args: &mut Vec<String>) -> std::fmt::Result {
     if let Some(k) = &opts.kind {
         args.push(k.clone());
         write!(sql, " AND p.kind = ?{}", args.len())?;
@@ -271,7 +290,52 @@ fn matching(
         args.push(r.clone());
         write!(sql, " AND f.repo = ?{}", args.len())?;
     }
-    write!(sql, " ORDER BY s DESC LIMIT {}", n.min(i64::MAX as usize))?;
+    if !opts.repos.is_empty() {
+        let holes: Vec<String> = opts
+            .repos
+            .iter()
+            .map(|r| {
+                args.push(r.clone());
+                format!("?{}", args.len())
+            })
+            .collect();
+        write!(sql, " AND f.repo IN ({})", holes.join(","))?;
+    }
+    Ok(())
+}
+
+fn matching(
+    store: &Store,
+    table: &str,
+    rank: &str,
+    fts: String,
+    opts: &FindOpts,
+    n: usize,
+) -> Result<Vec<Hit>> {
+    let joined = format!(
+        "FROM {table} JOIN parts p ON p.id = {table}.rowid JOIN files f ON f.id = p.file_id"
+    );
+    let mut sql = match opts.per_repo {
+        None => format!("SELECT {HIT_COLS}, -bm25({rank}) AS s {joined} WHERE {table} MATCH ?1"),
+        // `bm25` cannot be read by a window function, so the scores are taken first.
+        Some(_) => format!(
+            "WITH m AS MATERIALIZED (SELECT rowid AS id, -bm25({rank}) AS s FROM {table}
+                                     WHERE {table} MATCH ?1),
+             t AS (SELECT m.id, m.s, row_number() OVER (PARTITION BY f.repo ORDER BY m.s DESC) AS turn
+                   FROM m JOIN parts p ON p.id = m.id JOIN files f ON f.id = p.file_id WHERE 1"
+        ),
+    };
+    let mut args: Vec<String> = vec![fts];
+    filters(opts, &mut sql, &mut args)?;
+    match opts.per_repo {
+        None => write!(sql, " ORDER BY s DESC LIMIT {}", n.min(i64::MAX as usize))?,
+        Some(k) => write!(
+            sql,
+            ") SELECT {HIT_COLS}, t.s FROM t JOIN parts p ON p.id = t.id JOIN files f ON f.id = p.file_id
+             WHERE t.turn <= {} ORDER BY t.s DESC",
+            k.min(i64::MAX as usize)
+        )?,
+    }
     let mut st = store.conn.prepare(&sql)?;
     let rows = st.query_map(params_from_iter(args.iter()), |r| {
         Ok(Hit {

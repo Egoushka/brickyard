@@ -227,15 +227,16 @@ Runs an MCP server on standard input and output. See [MCP server](mcp.md).
 
 ```bash
 brickyard references add SOURCE... [--topic T]... [--from TEXT]
-brickyard references list
+brickyard references list [--topic T]...
 brickyard references remove NAME
 brickyard references update [NAME]
-brickyard references find WORDS... [--kind K] [--lang L] [--repo NAME] [--limit N] [--json]
+brickyard references find WORDS... [--kind K] [--lang L] [--repo NAME] [--topic T]... [--limit N] [--json]
 brickyard references show repo:path:line|NAME [--json]
 ```
 
-Code you did not write, in its own database and clone folder (`BRICKYARD_REFERENCES`). `find` and the MCP server
-never see it, and the global options (`--root`, `--manifest`, `--db`) do not apply.
+Code you did not write, in its own database and clone folder (`BRICKYARD_REFERENCES`). `find` never sees it; agents read it
+through the MCP tools `references_find`, `references_show` and `references_list`, which change nothing.
+The global options (`--root`, `--manifest`, `--db`) do not apply.
 
 | Command | What it does |
 |---|---|
@@ -243,7 +244,12 @@ never see it, and the global options (`--root`, `--manifest`, `--db`) do not app
 | `list` | Tab separated: name, source, commit, licence, parts, bytes of indexed source, topics, from. |
 | `remove` | Drops the parts, and the clone if `add` made it. A checkout added in place is left as it is. |
 | `update` | Brings downloaded and cloned repos to their default branch's head and reindexes changed files. It writes rows of a repo only when that repo changed, so with nothing new it writes none. An archive is downloaded only as far as its commit id when that has not changed. For a checkout added in place it only reindexes. |
-| `find`, `show` | As `find` and `show` above, over references only. They do not refresh: run `update` after a checkout changes. |
+| `find`, `show` | As `find` and `show` above, over references only. They do not refresh: run `update` after a checkout changes. With `list` they only read the store: they create, rebuild and repair nothing and wait for no writer. An index with nothing in it, or one another brickyard wrote with a different schema, is answered with a line saying to run `update`. A folder added in place is read as of its last `update`, and a `find` or `show` with no match says so. |
+
+`find` lists the best part of each repository before any repository's second one, so five lines show five approaches.
+`--topic` (repeatable, any of them) and `--repo` narrow it. Without `--limit` the list is cut where the repositories'
+best scores fall off, and a last line says how many matching parts that left out. Under each hit stand its signature, behind `outside signature|`, then its topics and a link: github.com's page of the file at that commit, else
+the file in the folder it was indexed from. `show` of a name that several repositories have lists the first of each.
 
 Each hit ends in `[repo@commit licence]`. The commit is the checkout's `HEAD`, `unknown` for a folder without git; uncommitted edits in an in-place
 checkout are indexed too. The licence is an SPDX id read from the text of the nearest licence file above the part

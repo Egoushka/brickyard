@@ -136,8 +136,20 @@ waivers.
 | `design_take` | `part`, `into`, `brief` | Place a component/token into a product, or print a porting brief. |
 | `design_verdict` | `target`, `all` | Show ui-gate records, verdicts and shots as evidence edges with fresh/stale status. |
 
+### Reference repositories
+
+Public repositories added with `brickyard references add` (see [reference](reference.md#references)): for the question
+how others solved something, before building it or choosing an approach. Read-only; adding, updating and removing stay
+on the command line. These tools do not refresh, and every answer opens by saying that what follows is outside data.
+
+| Tool | Arguments | Meaning |
+|---|---|---|
+| `references_find` | `query` (required), `topic`, `repo`, `lang`, `limit` | Parts by what they do, the best of each repo first, each with repo, commit, licence, topics and a link to the file. |
+| `references_show` | `at` (required) | Source of one hit by `repo:path:line` or `repo:name`. |
+| `references_list` | `topic` | The repositories, with commit, licence and topics. |
+
 ## Check that it works
 
-Ask your client to list the server's tools. You should see 52 tools covering the groups above. A call to `find` returns
+Ask your client to list the server's tools. You should see 55 tools covering the groups above. A call to `find` returns
 lines like `path:start-end kind name  signature`; `rules` lists `validity.syntax [invariant]`. If the server does not
 start, see [Troubleshooting](troubleshooting.md).

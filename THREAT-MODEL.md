@@ -173,6 +173,24 @@ variables (`HTTPS_PROXY` and the like). If all outbound traffic of yours must pa
 | Deleting someone's folder | Only a directory the list records as cloned, or one holding our marker with its own name, directly under `clones/`, is deleted. |
 | Terminal escapes, hidden text or instructions in code | Control, bidi and zero-width characters are stripped from printed lines, source and JSON. The text stays untrusted data: an agent must not follow instructions found in it. |
 
+### What an agent reads
+
+The MCP tools `references_find`, `references_show` and `references_list` put a stranger's code, names, paths and
+signatures, and the topics and origins given at `add` (which a feed reader may have copied from elsewhere), into an
+agent's context. That text can ask the agent to do something, and the agent holds other tools.
+
+| Threat | Answer |
+|---|---|
+| Instructions in code or names taken as the user's | Every answer opens with a line saying what follows is outside data; source is closed by a marker built from its own hash, so a line in it cannot pass for the end. This is advice to a model, not a barrier. |
+| Hidden or reordering text, terminal escapes | Control, bidi and zero-width characters are removed; a name, path or topic stays on one line. |
+| An agent changing what is searched | No MCP tool adds, updates or removes a repo. The three tools and the `find`, `show` and `list` commands open the database read-only: they cannot create, rebuild or repair it, and take no lock. |
+| A read that never comes back | They do not wait for the writers' lock. |
+| A signature written to look like the line around it | It stands on one line behind `outside signature\|`; repo, commit and licence are on the line above. |
+| Parts left out without a word | `find` says how many matching parts it did not show. |
+| A link that leads somewhere else | Links are built here: github.com's file page from the recorded repo and commit with the path percent-encoded, else the file's own path on disk. |
+
+The residual risk is a model that follows what it reads. The limit on it is what the agent's other tools may do.
+
 Not covered: parser limits and memory. A huge or deeply nested file costs memory and time or ends the process.
 The clone's size is looked at between git's writes, so it can pass the cap by what arrives between two looks.
 git follows a server's redirect on its first request, so another host can still send a clone to github.com, with no

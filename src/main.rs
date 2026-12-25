@@ -276,7 +276,11 @@ enum ReferencesCmd {
         from: Option<String>,
     },
     /// Name, source, commit, licence, parts, source bytes, topics and origin of each repo.
-    List,
+    List {
+        /// Only repos with this topic; repeat for several.
+        #[arg(long = "topic")]
+        topics: Vec<String>,
+    },
     /// Drop a repo's parts, and its clone when `add` made one.
     Remove { name: String },
     /// Fetch the clones and reindex changed files; all repos without a name.
@@ -291,6 +295,9 @@ enum ReferencesCmd {
         /// Only this repo.
         #[arg(long)]
         repo: Option<String>,
+        /// Only repos with this topic; repeat for several.
+        #[arg(long = "topic")]
+        topics: Vec<String>,
         /// Exact result count; default cuts at the largest score drop.
         #[arg(long)]
         limit: Option<usize>,
@@ -308,7 +315,21 @@ enum ReferencesCmd {
 }
 
 fn references(cmd: &ReferencesCmd) -> Result<()> {
-    let mut refs = References::open(&brickyard::references::default_dir())?;
+    let dir = brickyard::references::default_dir();
+    // The commands that only read never write or wait; the others open the store to change it.
+    if matches!(
+        cmd,
+        ReferencesCmd::List { .. } | ReferencesCmd::Find { .. } | ReferencesCmd::Show { .. }
+    ) {
+        return match References::read(&dir)? {
+            Some(refs) => read_references(&refs, cmd),
+            None => {
+                println!("no reference repos; add one with `brickyard references add`");
+                Ok(())
+            }
+        };
+    }
+    let mut refs = References::open(&dir)?;
     let report = |r: brickyard::references::Report| {
         print!("{}", r.text);
         if r.failed {
@@ -323,12 +344,22 @@ fn references(cmd: &ReferencesCmd) -> Result<()> {
         } => report(refs.add(sources, topics, from.as_deref())?),
         ReferencesCmd::Remove { name } => report(refs.remove(name)?),
         ReferencesCmd::Update { name } => report(refs.update(name.as_deref())?),
-        ReferencesCmd::List => print!("{}", refs.list()?),
+        ReferencesCmd::List { .. } | ReferencesCmd::Find { .. } | ReferencesCmd::Show { .. } => {}
+    }
+    Ok(())
+}
+
+fn read_references(refs: &References, cmd: &ReferencesCmd) -> Result<()> {
+    match cmd {
+        ReferencesCmd::Add { .. } | ReferencesCmd::Remove { .. } | ReferencesCmd::Update { .. } => {
+        }
+        ReferencesCmd::List { topics } => print!("{}", refs.list(topics)?),
         ReferencesCmd::Find {
             words,
             kind,
             lang,
             repo,
+            topics,
             limit,
             json,
         } => {
@@ -337,9 +368,9 @@ fn references(cmd: &ReferencesCmd) -> Result<()> {
                 lang: lang.clone(),
                 repo: repo.clone(),
                 limit: *limit,
-                here: None,
+                ..Default::default()
             };
-            print!("{}", refs.find(&words.join(" "), &opts, *json)?);
+            print!("{}", refs.find(&words.join(" "), &opts, topics, *json)?);
         }
         ReferencesCmd::Show { at, json } => print!("{}", refs.show(at, *json)?),
     }
@@ -860,6 +891,7 @@ fn main() -> Result<()> {
                 repo,
                 limit,
                 here: store.repo_at(&here).map(str::to_string),
+                ..Default::default()
             };
             let hits = query::find(&store, &words.join(" "), &opts)?;
             if json {

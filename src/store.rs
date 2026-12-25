@@ -3,7 +3,7 @@
 use crate::parse::{self, Lang, Part};
 use anyhow::{Context, Result};
 use rayon::prelude::*;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
@@ -723,6 +723,28 @@ fn known_files(conn: &Connection, only: Option<&BTreeSet<String>>) -> rusqlite::
 }
 
 impl Store {
+    /// A store of other people's code opened for reading and nothing else: not created, rebuilt or added to, and no
+    /// lock taken. `Err` holds the schema version of one this binary cannot read.
+    pub(crate) fn read_only(db: &Path) -> Result<std::result::Result<Store, i64>> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(db, flags)?;
+        conn.busy_timeout(LOCK_WAIT)?;
+        let have: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        Ok(match have {
+            SCHEMA_VERSION => Ok(Store {
+                root: PathBuf::new(),
+                roots: Vec::new(),
+                conn,
+                code_only: true,
+                refused: Vec::new(),
+                activated: std::collections::HashSet::new(),
+            }),
+            other => Err(other),
+        })
+    }
+
+    pub(crate) const SCHEMA: i64 = SCHEMA_VERSION;
+
     pub fn open(root: &Path, db: Option<&Path>) -> Result<Store> {
         let root = root
             .canonicalize()
@@ -785,7 +807,8 @@ impl Store {
                      DROP TABLE IF EXISTS file_cochange; DROP TABLE IF EXISTS file_history;
                      DROP TABLE IF EXISTS external_findings;
                      DROP TABLE IF EXISTS design_misses; DROP TABLE IF EXISTS design_taken; DROP TABLE IF EXISTS design_evidence;
-                     DROP TABLE IF EXISTS design_token_uses; DROP TABLE IF EXISTS design_rationale; DROP TABLE IF EXISTS design_notes; DROP TABLE IF EXISTS design_parts; DROP TABLE IF EXISTS design_files;",
+                     DROP TABLE IF EXISTS design_token_uses; DROP TABLE IF EXISTS design_rationale; DROP TABLE IF EXISTS design_notes; DROP TABLE IF EXISTS design_parts; DROP TABLE IF EXISTS design_files;
+                     DROP TABLE IF EXISTS reference_empty;",
                 )?;
                 conn.execute_batch(SCHEMA)?;
                 conn.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION};"))?;

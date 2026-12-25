@@ -1,6 +1,7 @@
 //! MCP server on stdio: the same verbs and text output as the CLI.
 
 use crate::query::{self, FindOpts};
+use crate::references::References;
 use crate::store::Store;
 use rmcp::{
     ServerHandler, ServiceExt,
@@ -68,6 +69,21 @@ pub struct TextArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ReferencesFindArgs {
+    /// What the code does, in plain words ("retry with jitter", "encrypt a file with a password").
+    query: String,
+    /// Only repos with this topic (references_list shows them).
+    topic: Option<String>,
+    /// Only this repo.
+    repo: Option<String>,
+    /// Only this language: rust, python, typescript, javascript, go, csharp.
+    lang: Option<String>,
+    /// Exact number of results; omit to cut at the largest score drop.
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CallersArgs {
     /// A part name, `path:line`, or a module (file name, stem or path).
     name: String,
@@ -75,6 +91,34 @@ pub struct CallersArgs {
     repo: Option<String>,
     /// Print every caller.
     all: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReferencesShowArgs {
+    /// `repo:path:line` from a references_find result, or `repo:name`.
+    at: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReferencesListArgs {
+    /// Only repos with this topic.
+    topic: Option<String>,
+}
+
+/// One read of the store of reference repos; it is never created here.
+fn references(f: impl FnOnce(&References) -> anyhow::Result<String>) -> String {
+    References::read(&crate::references::default_dir())
+        .and_then(|refs| match refs {
+            Some(refs) => f(&refs),
+            None => Ok(
+                "no reference repos; add one with `brickyard references add` on the command line\n"
+                    .into(),
+            ),
+        })
+        // The outermost message alone, which says what to do: the chain under it is for a person at a terminal.
+        .unwrap_or_else(|e| format!("error: {e}\n"))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -622,6 +666,56 @@ impl Server {
     }
 
     #[tool(
+        description = "Search public repos we did not write, to see how others solved a problem. Use before building something new or choosing an approach, not for our own code (that is find). The best hit of each repo comes first, with commit, licence, topics and a link.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn references_find(&self, Parameters(a): Parameters<ReferencesFindArgs>) -> String {
+        references(|r| {
+            let opts = FindOpts {
+                lang: a.lang,
+                repo: a.repo,
+                limit: a.limit,
+                ..Default::default()
+            };
+            r.find(&a.query, &opts, &Vec::from_iter(a.topic), false)
+        })
+    }
+
+    #[tool(
+        description = "Source of one hit from references_find, with its licence. Read for ideas when the licence is copyleft or unknown.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn references_show(&self, Parameters(a): Parameters<ReferencesShowArgs>) -> String {
+        references(|r| r.show(&a.at, false))
+    }
+
+    #[tool(
+        description = "The repos references_find searches, with topics, commit and licence.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn references_list(&self, Parameters(a): Parameters<ReferencesListArgs>) -> String {
+        references(|r| {
+            let table = r.list(&Vec::from_iter(a.topic))?;
+            Ok(format!("{}\n{table}", crate::references::OUTSIDE))
+        })
+    }
+
+    #[tool(
         description = "Find existing code parts (functions, methods, types) by what they do. Call this before writing a new function. In query, say what the part should do and add the words its code probably uses (likely function name parts, synonyms of the main verb and noun). One line per part: [repo:]path:lines kind name signature; the repo prefix appears when several repos are indexed. Search every repo of the owner before writing, reuse over rewrite.",
         annotations(
             read_only_hint = true,
@@ -640,6 +734,7 @@ impl Server {
                 repo: a.repo,
                 limit: a.limit,
                 here: here.and_then(|d| s.repo_at(&d).map(str::to_string)),
+                ..Default::default()
             };
             Ok(query::lines(&query::find(s, &a.query, &opts)?))
         })
@@ -1536,7 +1631,7 @@ impl Server {
 impl ServerHandler for Server {
     fn get_info(&self) -> InitializeResult {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "brickyard: a database of code parts across the owner's repos. Before writing a function, call find with what it should do plus the words its code probably uses; reuse a hit via show. Before grepping or reading a file in ranges: show <path> outlines a file and show takes several names at once, text searches literals under the part around them, callers lists who uses a name and which tests import a module; inside a linked git worktree these and map read the worktree. Call rules and audit or context before changing code. Change code through edit, add, replace, rename, delete and move, not hand edits: they refuse syntax errors, duplicate-shaped parts and unsafe renames/deletes, and answer with changed parts, callers, tests, refreshed index and remaining codex findings. Use claim/claims/release before parallel work and ledger to see what others changed. Plan and apply mechanical campaigns with campaign_plan/campaign_apply (per-tree rollback, proven/unproven labels); prove with proof and file only new high-impact findings with notify. Record bugs with bug_add and investigate them with correlate; import diff-check findings from agent-checks with findings_import instead of duplicating its rules. Group shared root causes with group_create/group_label, import failing tests, coverage and git history with tests_import/coverage_import/history_refresh. Waive a finding only with a recorded reason; invariants must be fixed.",
+            "brickyard: a database of code parts across the owner's repos. Before writing a function, call find with what it should do plus the words its code probably uses; reuse a hit via show. Before grepping or reading a file in ranges: show <path> outlines a file and show takes several names at once, text searches literals under the part around them, callers lists who uses a name and which tests import a module; inside a linked git worktree these and map read the worktree. Before building something new or choosing an approach, call references_find to see how public repos did it. Call rules and audit or context before changing code. Change code through edit, add, replace, rename, delete and move, not hand edits: they refuse syntax errors, duplicate-shaped parts and unsafe renames/deletes, and answer with changed parts, callers, tests, refreshed index and remaining codex findings. Use claim/claims/release before parallel work and ledger to see what others changed. Plan and apply mechanical campaigns with campaign_plan/campaign_apply (per-tree rollback, proven/unproven labels); prove with proof and file only new high-impact findings with notify. Record bugs with bug_add and investigate them with correlate; import diff-check findings from agent-checks with findings_import instead of duplicating its rules. Group shared root causes with group_create/group_label, import failing tests, coverage and git history with tests_import/coverage_import/history_refresh. Waive a finding only with a recorded reason; invariants must be fixed.",
         )
     }
 }
