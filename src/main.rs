@@ -47,6 +47,23 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Lines holding any of the literals, under the part around each: one call for a chain of greps.
+    Text {
+        /// Each argument is one literal; give alternatives as separate arguments.
+        #[arg(required = true)]
+        literals: Vec<String>,
+        /// Only this repo; without it the current directory's repo answers when it has a match.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Only this file, directory or file name.
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(short, long)]
+        ignore_case: bool,
+        /// Print every matching line.
+        #[arg(long)]
+        all: bool,
+    },
     /// Print a part's source (by path:line or name) or a file's outline (by path); several targets at once.
     Show {
         #[arg(required = true)]
@@ -630,6 +647,7 @@ fn cli_mentions(cli: &Cli) -> Vec<String> {
             repo: Some(repo), ..
         } => out.push(repo.clone()),
         Cmd::Show { at, .. } => out.extend(at.iter().cloned()),
+        Cmd::Text { repo, path, .. } => out.extend(repo.iter().chain(path).cloned()),
         Cmd::Map {
             target: Some(target),
             ..
@@ -803,6 +821,23 @@ fn main() -> Result<()> {
                 query::lines(&hits)
             }
         }
+        Cmd::Text {
+            literals,
+            repo,
+            path,
+            ignore_case,
+            all,
+        } => brickyard::text::search(
+            &store,
+            &brickyard::text::Search {
+                literals,
+                repo,
+                path,
+                ignore_case,
+                all,
+            },
+            std::env::current_dir().ok().as_deref(),
+        )?,
         Cmd::Show { at, json: true, .. } => pretty(&brickyard::lookup::show_parts(&store, &at)?)?,
         Cmd::Show { at, findings, .. } => brickyard::lookup::show(&store, &at, findings)?,
         Cmd::Dups { all, json: true } => pretty(&query::dups(&store, all)?)?,

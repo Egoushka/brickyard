@@ -296,3 +296,71 @@ fn constants_of_every_language_are_the_module_level_ones() {
         ]
     );
 }
+
+#[test]
+fn text_finds_literals_inside_parts_and_outside_them_with_their_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |rel: &str, text: &str| {
+        std::fs::create_dir_all(dir.path().join(rel).parent().unwrap()).unwrap();
+        std::fs::write(dir.path().join(rel), text).unwrap();
+    };
+    write(
+        "src/a.py",
+        "KEY = \"no such key\"\n\n\nclass Store:\n    def read(self, k):\n        raise KeyError(\"no such key\")\n        # subworldRevisionX\n",
+    );
+    write(
+        "tests/test_a.py",
+        "def test_read():\n    assert \"no such key\"\n",
+    );
+    write("package.json", "{\n  \"name\": \"worldRevision\"\n}\n");
+    // Enough parts that the derived depth covers every match below.
+    let filler: String = (0..40)
+        .map(|i| format!("def f{i}():\n    pass\n"))
+        .collect();
+    write("src/filler.py", &filler);
+    let s = open(dir.path());
+    let ask = |literals: &[&str], ignore_case: bool| {
+        brickyard::text::search(
+            &s,
+            &brickyard::text::Search {
+                literals: literals.iter().map(|l| l.to_string()).collect(),
+                ignore_case,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap()
+    };
+    // Infixes count, non-test files come first and every line sits under the part around it.
+    assert_eq!(
+        ask(&["no such key", "worldRevision"], false),
+        "5 matching lines for \"no such key\", \"worldRevision\"\nsrc/a.py\n  outside parts\n    1: KEY = \"no such key\"\n  5-7 fn Store.read\n    6: raise KeyError(\"no such key\")\n    7: # subworldRevisionX\npackage.json\n  outside parts\n    2: \"name\": \"worldRevision\"\ntests/test_a.py\n  1-2 fn test_read\n    2: assert \"no such key\"\n"
+    );
+    assert!(ask(&["NO SUCH"], false).starts_with("no match"));
+    assert!(ask(&["NO SUCH"], true).contains("6: raise KeyError"));
+}
+
+#[test]
+fn text_cuts_each_literal_on_its_own_and_says_how_much_it_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let many: String = (0..40)
+        .map(|i| format!("    x = {i}  # common\n"))
+        .collect();
+    std::fs::write(
+        dir.path().join("a.py"),
+        format!("def f():\n{many}    return 1  # rare\n"),
+    )
+    .unwrap();
+    let s = open(dir.path());
+    let q = |all| brickyard::text::Search {
+        literals: vec!["common".into(), "rare".into()],
+        all,
+        ..Default::default()
+    };
+    // One part in the store, so one line per literal is derived.
+    let cut = brickyard::text::search(&s, &q(false), None).unwrap();
+    assert!(cut.contains("# common") && cut.contains("# rare"), "{cut}");
+    assert!(cut.contains("left out: 39 matching lines"), "{cut}");
+    let all = brickyard::text::search(&s, &q(true), None).unwrap();
+    assert_eq!(all.matches("# common").count(), 40);
+}

@@ -14,5 +14,6 @@ pub mod query;
 pub mod references;
 pub mod store;
 pub mod taste;
+pub mod text;
 pub mod triage;
 pub mod words;

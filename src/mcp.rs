@@ -51,6 +51,20 @@ pub struct FindArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct TextArgs {
+    /// Literal strings; a line holding any of them matches.
+    literals: Vec<String>,
+    /// Only this repo.
+    repo: Option<String>,
+    /// Only this file, directory or file name.
+    path: Option<String>,
+    ignore_case: Option<bool>,
+    /// Print every matching line.
+    all: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ShowArgs {
     /// `[repo:]path:line` from a find result, a part's (qualified) name, or a file path for its outline.
     at: String,
@@ -1224,6 +1238,29 @@ impl Server {
     )]
     async fn campaign_resume(&self, Parameters(a): Parameters<CampaignNameArgs>) -> String {
         self.with(|s| crate::campaign::resume(s, &a.name))
+    }
+
+    #[tool(
+        description = "Search the current content of indexed files (source, package manifests, design files) for literal strings, several alternatives at once; each match comes with its line number and the part around it. Use instead of grep for error messages, literals and config keys; search by what code does with find.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn text(&self, Parameters(a): Parameters<TextArgs>) -> String {
+        let q = crate::text::Search {
+            literals: a.literals,
+            repo: a.repo,
+            path: a.path,
+            ignore_case: a.ignore_case.unwrap_or(false),
+            all: a.all.unwrap_or(false),
+        };
+        let mentions: Vec<&str> = q.repo.iter().chain(&q.path).map(String::as_str).collect();
+        self.with_mentions(&mentions, |s| {
+            crate::text::search(s, &q, std::env::current_dir().ok().as_deref())
+        })
     }
 
     #[tool(

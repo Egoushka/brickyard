@@ -100,6 +100,7 @@ fn a3_initialize_list_and_call_find() {
             "rules",
             "show",
             "tests_import",
+            "text",
             "waive"
         ]
     );
@@ -128,6 +129,7 @@ fn a3_initialize_list_and_call_find() {
         "map",
         "rules",
         "show",
+        "text",
     ];
     let destructive = [
         "campaign_apply",
