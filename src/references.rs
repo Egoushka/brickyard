@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS reference_licences(name TEXT NOT NULL, dir TEXT NOT N
   PRIMARY KEY(name, dir));
 CREATE TABLE IF NOT EXISTS reference_file_licences(name TEXT NOT NULL, path TEXT NOT NULL, licence TEXT NOT NULL,
   PRIMARY KEY(name, path));
+-- Repos whose parts or licences may not match the disk: marked before a change, cleared once indexed.
+CREATE TABLE IF NOT EXISTS reference_pending(name TEXT PRIMARY KEY);
 ";
 
 /// In every tree we put under `clones/`: its name and commit. A folder without it, or with another name in it,
@@ -287,65 +289,90 @@ impl References {
         Ok(())
     }
 
-    /// Bring parts, commits and licences in line with what is on disk, and say what was left out.
-    fn reindex(&mut self, out: &mut Report) -> Result<Refresh> {
+    /// Bring parts, commits and licences in line with what is on disk and say what was left out. All repos without
+    /// `asked`; with it those, any a dead run left unfinished, any whose folder is gone and every folder added in
+    /// place. A clone that is still there changes through `update` alone, so it is not looked into. Needs the lock.
+    fn reindex(&mut self, asked: Option<&[String]>, out: &mut Report) -> Result<Refresh> {
         self.load_roots()?;
-        let stats = self.store.refresh()?;
-        let mut symlinks_or_errors = Vec::new();
-        for repo in self.repos()? {
-            if !repo.path.is_dir() {
-                let _ = writeln!(
-                    out.text,
-                    "{}: {} is gone, its parts are dropped",
-                    repo.name,
-                    repo.path.display()
-                );
-                continue;
+        let repos = self.repos()?;
+        let pending: BTreeSet<String> = self
+            .store
+            .conn
+            .prepare("SELECT name FROM reference_pending")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut scope = pending.clone();
+        match asked {
+            Some(names) => {
+                scope.extend(names.iter().cloned());
+                // A user's own folder changes without telling us, and no stat short of a walk shows a licence
+                // edited where it is or added further down.
+                let unsure = repos.iter().filter(|r| !r.cloned || !r.path.is_dir());
+                scope.extend(unsure.map(|r| r.name.clone()));
             }
+            None => {
+                scope.extend(repos.iter().map(|r| r.name.clone()));
+                scope.extend(self.store.indexed_repos()?);
+            }
+        }
+        let (stats, changed) = self.store.refresh_in(Some(&scope))?;
+        let mut symlinks_or_errors = Vec::new();
+        for name in &scope {
+            let repo = repos.iter().find(|r| &r.name == name);
+            let Some(repo) = repo.filter(|r| r.path.is_dir()) else {
+                if let Some(gone) = repo {
+                    let _ = writeln!(
+                        out.text,
+                        "{name}: {} is gone, its parts are dropped",
+                        gone.path.display()
+                    );
+                }
+                self.store
+                    .conn
+                    .execute("DELETE FROM reference_pending WHERE name=?1", [name])?;
+                continue;
+            };
             let commit = if repo.is_archive() {
                 repo.commit.clone()
             } else {
                 head(&repo.path).unwrap_or_else(|_| UNKNOWN.into())
             };
             let scan = scan(&repo.path, &self.dir);
-            let declared = self.declared(&repo)?;
+            // Headers are read again only for a repo that changed, was asked for by name or was left unfinished.
+            let declared = (changed.contains(name)
+                || pending.contains(name)
+                || asked.is_some_and(|names| names.contains(name)))
+            .then(|| self.declared(repo))
+            .transpose()?;
             let tx = self.store.conn.unchecked_transaction()?;
             tx.execute(
-                "UPDATE reference_repos SET commit_id=?2 WHERE name=?1",
-                params![repo.name, commit],
+                "UPDATE reference_repos SET commit_id=?2 WHERE name=?1 AND commit_id<>?2",
+                params![name, commit],
             )?;
-            tx.execute("DELETE FROM reference_licences WHERE name=?1", [&repo.name])?;
-            for (dir, licence) in &scan.licences {
-                tx.execute(
-                    "INSERT INTO reference_licences(name, dir, licence) VALUES(?1,?2,?3)",
-                    params![repo.name, dir, licence],
-                )?;
+            replace_licences(&tx, "reference_licences", "dir", name, &scan.licences)?;
+            if let Some(declared) = declared {
+                replace_licences(&tx, "reference_file_licences", "path", name, &declared)?;
             }
-            tx.execute(
-                "DELETE FROM reference_file_licences WHERE name=?1",
-                [&repo.name],
-            )?;
-            for (path, licence) in &declared {
-                tx.execute(
-                    "INSERT INTO reference_file_licences(name, path, licence) VALUES(?1,?2,?3)",
-                    params![repo.name, path, licence],
-                )?;
-            }
+            tx.execute("DELETE FROM reference_pending WHERE name=?1", [name])?;
             tx.commit()?;
             if scan.symlinks + scan.errors > 0 {
                 symlinks_or_errors.push(format!(
-                    "{}: skipped {} symlinks (not followed), {} unreadable entries",
-                    repo.name, scan.symlinks, scan.errors
+                    "{name}: skipped {} symlinks (not followed), {} unreadable entries",
+                    scan.symlinks, scan.errors
                 ));
             }
         }
         for line in symlinks_or_errors {
             let _ = writeln!(out.text, "{line}");
         }
-        let files: i64 = self
+        let mut st = self
             .store
             .conn
-            .query_row("SELECT count(*) FROM files", [], |r| r.get(0))?;
+            .prepare("SELECT count(*) FROM files WHERE repo=?1")?;
+        let mut files = 0;
+        for name in &scope {
+            files += st.query_row([name], |r| r.get::<_, i64>(0))?;
+        }
         let unread = stats.walked.saturating_sub(files as usize);
         if unread > 0 {
             let _ = writeln!(
@@ -356,8 +383,14 @@ impl References {
         Ok(stats)
     }
 
-    /// `learned_from` and `topics` say where a repo came from and what it is for. Adding a repo that is already
-    /// here keeps its one entry: the topics merge, and `learned_from` is filled only while empty.
+    fn mark(&self, name: &str) -> Result<()> {
+        self.store.conn.execute(
+            "INSERT OR IGNORE INTO reference_pending(name) VALUES(?1)",
+            [name],
+        )?;
+        Ok(())
+    }
+
     /// The licences indexed files declare in their own headers.
     fn declared(&self, repo: &Repo) -> Result<Vec<(String, String)>> {
         let mut st = self
@@ -382,6 +415,8 @@ impl References {
         Ok(out)
     }
 
+    /// `learned_from` and `topics` say where a repo came from and what it is for. Adding a repo that is already
+    /// here keeps its one entry: the topics merge, and `learned_from` is filled only while empty.
     pub fn add(
         &mut self,
         sources: &[String],
@@ -419,7 +454,7 @@ impl References {
         }
         // Also when nothing is new: an earlier add may have stopped between cloning and indexing.
         if !names.is_empty() {
-            let stats = self.reindex(&mut out)?;
+            let stats = self.reindex(Some(&names), &mut out)?;
             out.text.push_str(&self.table(Some(&names))?);
             let _ = writeln!(out.text, "{stats}");
         }
@@ -463,6 +498,7 @@ impl References {
                 && !r.path.is_dir()
             {
                 let commit = built.commit.clone();
+                self.mark(&r.name)?;
                 self.install(built, &r.name)?;
                 self.set_commit(&r.name, &commit)?;
             }
@@ -491,6 +527,8 @@ impl References {
                 (clones.join(&name), true)
             }
         };
+        // Before the row: a mark with no repo costs one look, a repo with no mark would stay empty.
+        self.mark(&name)?;
         self.store.conn.execute(
             "INSERT INTO reference_repos(name, source, path, cloned, commit_id, learned_from)
              VALUES(?1,?2,?3,?4,?5,'')",
@@ -577,6 +615,7 @@ impl References {
         let _lock = self.lock()?;
         let repo = self.repo(name)?;
         let mut out = Report::default();
+        self.mark(name)?;
         self.store
             .conn
             .execute("DELETE FROM reference_repos WHERE name=?1", [name])?;
@@ -589,7 +628,7 @@ impl References {
                 .conn
                 .execute(&format!("DELETE FROM {table} WHERE name=?1"), [name])?;
         }
-        self.reindex(&mut out)?;
+        self.reindex(Some(&[name.to_string()]), &mut out)?;
         // Only a directory this command cloned, and only where it clones to.
         let ours = repo.cloned
             && repo.path.parent() == Some(self.dir.join("clones").as_path())
@@ -634,6 +673,7 @@ impl References {
                 continue;
             }
             let commit = tree.commit.clone();
+            self.mark(&repo.name)?;
             if let Err(e) = self
                 .install(tree, &repo.name)
                 .and_then(|_| self.set_commit(&repo.name, &commit))
@@ -641,7 +681,8 @@ impl References {
                 out.fail(&repo.name, e);
             }
         }
-        let stats = self.reindex(&mut out)?;
+        let asked: Vec<String> = before.iter().map(|r| r.name.clone()).collect();
+        let stats = self.reindex(name.map(|_| asked.as_slice()), &mut out)?;
         let after = self.repos()?;
         for before in &before {
             let Some(now) = after.iter().find(|r| r.name == before.name) else {
@@ -744,7 +785,10 @@ impl References {
                 .query_row("SELECT NOT EXISTS(SELECT 1 FROM files)", [], |r| r.get(0))?;
         if empty && !self.store.roots.is_empty() {
             let _lock = self.lock()?;
-            self.reindex(out)?;
+            for repo in self.repos()? {
+                self.mark(&repo.name)?;
+            }
+            self.reindex(None, out)?;
         }
         Ok(())
     }
@@ -1268,6 +1312,31 @@ struct Scan {
     licences: Vec<(String, String)>,
     symlinks: usize,
     errors: usize,
+}
+
+/// Make `table`'s rows of `name` equal to `rows`, writing only when they differ.
+fn replace_licences(
+    tx: &Connection,
+    table: &str,
+    key: &str,
+    name: &str,
+    rows: &[(String, String)],
+) -> Result<()> {
+    let have: BTreeSet<(String, String)> = tx
+        .prepare(&format!("SELECT {key}, licence FROM {table} WHERE name=?1"))?
+        .query_map([name], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if have == rows.iter().cloned().collect() {
+        return Ok(());
+    }
+    tx.execute(&format!("DELETE FROM {table} WHERE name=?1"), [name])?;
+    let mut st = tx.prepare(&format!(
+        "INSERT INTO {table}(name, {key}, licence) VALUES(?1,?2,?3)"
+    ))?;
+    for (at, licence) in rows {
+        st.execute(params![name, at, licence])?;
+    }
+    Ok(())
 }
 
 /// The same walk the index does, for the licence files and for what the walk leaves out.

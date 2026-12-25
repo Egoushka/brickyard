@@ -4,7 +4,7 @@ use crate::parse::{self, Lang, Part};
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use rusqlite::{Connection, params};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
 
@@ -563,10 +563,33 @@ fn module_of(rel: &str, text: &str) -> Option<(String, &'static str)> {
 }
 
 /// Rebuild the module table when the set of manifests (or one of them) changed since the last refresh.
-fn rebuild_modules(tx: &rusqlite::Transaction, seen: &[Manifest]) -> Result<()> {
+fn rebuild_modules(
+    tx: &rusqlite::Transaction,
+    seen: &[Manifest],
+    only: Option<&BTreeSet<String>>,
+) -> Result<()> {
+    match only {
+        None => rebuild_modules_of(tx, seen, None),
+        Some(repos) => repos
+            .iter()
+            .try_for_each(|repo| rebuild_modules_of(tx, seen, Some(repo))),
+    }
+}
+
+/// The modules of one repo, or of all without a name, rewritten when a manifest changed.
+fn rebuild_modules_of(
+    tx: &rusqlite::Transaction,
+    seen: &[Manifest],
+    repo: Option<&str>,
+) -> Result<()> {
+    let seen: Vec<&Manifest> = seen
+        .iter()
+        .filter(|m| repo.is_none_or(|r| m.repo == r))
+        .collect();
     let mut have: Vec<(String, String, i64, i64)> = {
-        let mut st = tx.prepare("SELECT repo, path, mtime, size FROM manifests")?;
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        let mut st = tx
+            .prepare("SELECT repo, path, mtime, size FROM manifests WHERE ?1 IS NULL OR repo=?1")?;
+        st.query_map([repo], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<_>>()?
     };
     let mut now: Vec<(String, String, i64, i64)> = seen
@@ -578,8 +601,8 @@ fn rebuild_modules(tx: &rusqlite::Transaction, seen: &[Manifest]) -> Result<()> 
     if have == now {
         return Ok(());
     }
-    tx.execute("DELETE FROM manifests", [])?;
-    tx.execute("DELETE FROM modules", [])?;
+    tx.execute("DELETE FROM manifests WHERE ?1 IS NULL OR repo=?1", [repo])?;
+    tx.execute("DELETE FROM modules WHERE ?1 IS NULL OR repo=?1", [repo])?;
     for m in seen {
         tx.execute(
             "INSERT INTO manifests(repo, path, mtime, size) VALUES(?1,?2,?3,?4)",
@@ -672,6 +695,31 @@ pub(crate) fn could_not_read<'a>(paths: impl Iterator<Item = (&'a str, &'a str)>
     }
     let named: Vec<String> = named.into_iter().collect();
     format!("could not be read: {}\n", named.join(", "))
+}
+
+type FileRows = HashMap<(String, String), (i64, i64, i64, String)>;
+
+/// What the index holds of each file, of the repos in `only` when given.
+fn known_files(conn: &Connection, only: Option<&BTreeSet<String>>) -> rusqlite::Result<FileRows> {
+    let all = "SELECT repo, path, id, mtime, size, hash FROM files";
+    let row = |r: &rusqlite::Row| {
+        Ok((
+            (r.get(0)?, r.get(1)?),
+            (r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?),
+        ))
+    };
+    let Some(repos) = only else {
+        return conn.prepare(all)?.query_map([], row)?.collect();
+    };
+    let mut st = conn.prepare(&format!("{all} WHERE repo=?1"))?;
+    let mut out = FileRows::new();
+    for repo in repos {
+        for file in st.query_map([repo], row)? {
+            let (key, value) = file?;
+            out.insert(key, value);
+        }
+    }
+    Ok(out)
 }
 
 impl Store {
@@ -881,20 +929,19 @@ impl Store {
 
     /// Bring the store in line with the files on disk; only changed files are reparsed.
     pub fn refresh(&mut self) -> Result<Refresh> {
+        Ok(self.refresh_in(None)?.0)
+    }
+
+    /// `refresh` for the repos in `only`: no row of another is read or written, and one of them with no root loses
+    /// its rows. Design files are indexed by a whole refresh alone. Also names the repos whose files changed.
+    pub(crate) fn refresh_in(
+        &mut self,
+        only: Option<&BTreeSet<String>>,
+    ) -> Result<(Refresh, BTreeSet<String>)> {
         let t0 = Instant::now();
         type Key = (String, String);
-        let known: HashMap<Key, (i64, i64, i64, String)> = {
-            let mut st = self
-                .conn
-                .prepare("SELECT repo, path, id, mtime, size, hash FROM files")?;
-            let rows = st.query_map([], |r| {
-                Ok((
-                    (r.get(0)?, r.get(1)?),
-                    (r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?),
-                ))
-            })?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
+        let mut changed = BTreeSet::new();
+        let known = known_files(&self.conn, only)?;
         let known_repos = self.indexed_repos()?;
         // Worktrees are metadata until targeted or already indexed; indexing hundreds of stale sessions
         // on every workspace refresh is not a cache, it is a full duplicate copy of every checkout.
@@ -902,9 +949,10 @@ impl Store {
             .roots
             .iter()
             .filter(|root| {
-                !(root.lazy
-                    && !self.activated.contains(&root.name)
-                    && !known_repos.contains(&root.name))
+                only.is_none_or(|o| o.contains(&root.name))
+                    && !(root.lazy
+                        && !self.activated.contains(&root.name)
+                        && !known_repos.contains(&root.name))
             })
             .collect();
         type WalkOut = (
@@ -1095,16 +1143,7 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let known_now: HashMap<Key, (i64, i64, i64, String)> = {
-            let mut st = tx.prepare("SELECT repo, path, id, mtime, size, hash FROM files")?;
-            let rows = st.query_map([], |r| {
-                Ok((
-                    (r.get(0)?, r.get(1)?),
-                    (r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?),
-                ))
-            })?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
+        let known_now = known_files(&tx, only)?;
         let mut components_changed = false;
         for (p, ms) in &parsed {
             let key = (p.repo.clone(), p.rel.clone());
@@ -1120,6 +1159,7 @@ impl Store {
                 components_changed = true;
             }
             out.reparsed += 1;
+            changed.insert(p.repo.clone());
             out.max_file_ms = out.max_file_ms.max(*ms);
             if let Some((id, ..)) = known_now.get(&key) {
                 drop_file_parts(&tx, *id)?;
@@ -1205,10 +1245,11 @@ impl Store {
                 }
                 drop_file_parts(&tx, *id)?;
                 tx.execute("DELETE FROM files WHERE id=?1", [id])?;
+                changed.insert(key.0.clone());
                 out.removed += 1;
             }
         }
-        rebuild_modules(&tx, &manifests)?;
+        rebuild_modules(&tx, &manifests, only)?;
         tx.commit()?;
         let roots: Vec<(String, PathBuf)> = self
             .roots
@@ -1221,7 +1262,7 @@ impl Store {
         {
             return Err(e);
         }
-        if !self.code_only {
+        if !self.code_only && only.is_none() {
             crate::design::refresh(
                 &mut self.conn,
                 &roots,
@@ -1230,12 +1271,24 @@ impl Store {
                 components_changed,
             )?;
         }
-        out.parts = self
-            .conn
-            .query_row("SELECT count(*) FROM parts", [], |r| r.get::<_, i64>(0))?
-            as usize;
+        out.parts = match only {
+            None => self
+                .conn
+                .query_row("SELECT count(*) FROM parts", [], |r| r.get::<_, i64>(0))?
+                as usize,
+            Some(repos) => {
+                let mut st = self.conn.prepare(
+                    "SELECT count(*) FROM parts p JOIN files f ON f.id=p.file_id WHERE f.repo=?1",
+                )?;
+                let mut parts = 0;
+                for repo in repos {
+                    parts += st.query_row([repo], |r| r.get::<_, i64>(0))?;
+                }
+                parts as usize
+            }
+        };
         out.ms = t0.elapsed().as_secs_f64() * 1e3;
-        Ok(out)
+        Ok((out, changed))
     }
 }
 

@@ -1212,3 +1212,230 @@ fn an_archive_entry_named_like_the_marker_does_not_break_or_fool_it() {
         );
     }
 }
+
+/// Every insert, update and delete of a row that belongs to a repo, by repo name, from here on.
+fn watch(f: &Fixture) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(f.path("store/references.db")).unwrap();
+    db.execute_batch("CREATE TABLE written(at TEXT, repo TEXT)")
+        .unwrap();
+    for (table, repo) in [
+        ("files", "repo"),
+        ("manifests", "repo"),
+        ("modules", "repo"),
+        ("reference_repos", "name"),
+        ("reference_licences", "name"),
+        ("reference_file_licences", "name"),
+    ] {
+        for (when, row) in [("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")] {
+            db.execute_batch(&format!(
+                "CREATE TRIGGER w_{table}_{when} AFTER {when} ON {table} BEGIN
+                   INSERT INTO written VALUES('{table}', {row}.{repo}); END"
+            ))
+            .unwrap();
+        }
+    }
+    db
+}
+
+/// The rows written since the last call, as `table repo`.
+fn written(db: &rusqlite::Connection) -> Vec<String> {
+    let mut st = db
+        .prepare("SELECT DISTINCT at || ' ' || repo FROM written ORDER BY 1")
+        .unwrap();
+    let rows = st.query_map([], |r| r.get(0)).unwrap();
+    let rows = rows.collect::<Result<_, _>>().unwrap();
+    db.execute("DELETE FROM written", []).unwrap();
+    rows
+}
+
+fn kit(f: &Fixture, name: &str) {
+    f.write(&format!("{name}/LICENSE"), MIT);
+    f.write(
+        &format!("{name}/Cargo.toml"),
+        &format!("[package]\nname = \"{name}\"\n"),
+    );
+    f.write(
+        &format!("{name}/src/{name}.py"),
+        &format!("# SPDX-License-Identifier: Apache-2.0\ndef {name}_part(x):\n    return x\n"),
+    );
+    f.commit(name);
+}
+
+#[test]
+fn a_change_to_one_repo_writes_no_row_of_another() {
+    let f = Fixture::new();
+    kit(&f, "one");
+    kit(&f, "two");
+    f.ok(&["references", "add", "one"]);
+    let db = watch(&f);
+
+    f.ok(&["references", "add", "two"]);
+    let rows = written(&db);
+    assert!(rows.iter().any(|r| r == "files two"), "{rows:?}");
+    assert!(rows.iter().all(|r| r.ends_with(" two")), "{rows:?}");
+
+    // Nothing changed on disk: nothing is written.
+    f.ok(&["references", "update"]);
+    f.ok(&["references", "update", "one"]);
+    assert_eq!(written(&db), Vec::<String>::new());
+
+    f.write("two/src/more.py", "def more(x):\n    return x\n");
+    f.ok(&["references", "update"]);
+    let rows = written(&db);
+    assert!(rows.iter().any(|r| r == "files two"), "{rows:?}");
+    assert!(rows.iter().all(|r| r.ends_with(" two")), "{rows:?}");
+
+    // A licence file is no code, and still counts.
+    f.write("two/sub/LICENSE", GPL);
+    f.ok(&["references", "update"]);
+    assert_eq!(written(&db), ["reference_licences two"]);
+
+    f.ok(&["references", "remove", "two"]);
+    let rows = written(&db);
+    assert!(rows.iter().all(|r| r.ends_with(" two")), "{rows:?}");
+    let found = f.ok(&["references", "find", "part"]);
+    assert!(
+        found.contains("one_part") && !found.contains("two_part"),
+        "{found}"
+    );
+}
+
+#[test]
+fn the_next_add_finishes_what_a_dead_run_left_of_another_repo() {
+    let f = Fixture::new();
+    kit(&f, "one");
+    kit(&f, "two");
+    f.ok(&["references", "add", "one"]);
+    let db = rusqlite::Connection::open(f.path("store/references.db")).unwrap();
+    // Listed and marked, then the run died: no parts and no licences.
+    db.execute_batch(
+        "CREATE TEMP TABLE gone AS SELECT p.id FROM parts p JOIN files f ON f.id=p.file_id WHERE f.repo='one';
+         DELETE FROM parts_fts WHERE rowid IN gone; DELETE FROM parts WHERE id IN gone;
+         DELETE FROM files WHERE repo='one'; DELETE FROM reference_licences;
+         DELETE FROM reference_file_licences; INSERT INTO reference_pending VALUES('one')",
+    )
+    .unwrap();
+    f.ok(&["references", "add", "two"]);
+    let found = f.ok(&["references", "find", "one part"]);
+    assert!(
+        found.contains("one_part") && found.contains("Apache-2.0"),
+        "{found}"
+    );
+
+    // Unlisted and marked: a remove that died before it dropped the parts.
+    db.execute_batch(
+        "DELETE FROM reference_repos WHERE name='one'; INSERT INTO reference_pending VALUES('one')",
+    )
+    .unwrap();
+    f.ok(&["references", "add", "two"]);
+    let left: i64 = db
+        .query_row("SELECT count(*) FROM files WHERE repo='one'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn a_checkout_inside_another_is_indexed_once_and_returns_when_removed() {
+    let f = Fixture::new();
+    kit(&f, "outer");
+    kit(&f, "outer/inner");
+    f.ok(&["references", "add", "outer"]);
+    let db = rusqlite::Connection::open(f.path("store/references.db")).unwrap();
+    let files = |repo: &str| -> Vec<String> {
+        let mut st = db
+            .prepare("SELECT path FROM files WHERE repo=?1 ORDER BY 1")
+            .unwrap();
+        let rows = st.query_map([repo], |r| r.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    let both = files("outer");
+    assert!(both.iter().any(|p| p.starts_with("inner/")), "{both:?}");
+
+    f.ok(&["references", "add", "outer/inner"]);
+    assert!(!files("outer").iter().any(|p| p.starts_with("inner/")));
+    assert!(!files("inner").is_empty());
+
+    f.ok(&["references", "remove", "inner"]);
+    assert_eq!(files("outer"), both);
+    assert!(files("inner").is_empty());
+}
+
+/// The licence `find` gives the part called `name`, or nothing when it is not found.
+fn licence_found(f: &Fixture, name: &str) -> Option<String> {
+    let words = name.replace('_', " ");
+    let text = f.ok(&["references", "find", &words, "--limit", "20", "--json"]);
+    let hits: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let hit = hits.as_array()?.iter().find(|h| h["name"] == name)?;
+    Some(hit["licence"].as_str()?.to_string())
+}
+
+#[test]
+fn an_add_of_another_repo_sees_what_changed_in_the_users_own_folders() {
+    let f = Fixture::new();
+    kit(&f, "one");
+    kit(&f, "two");
+    f.write("one/src/plain.py", "def plain_one(x):\n    return x\n");
+    f.write("one/sub/deep.py", "def deep_one(x):\n    return x\n");
+    f.commit("one");
+    f.ok(&["references", "add", "one"]);
+    let again = || f.ok(&["references", "add", "two"]);
+    assert_eq!(licence_found(&f, "plain_one").as_deref(), Some("MIT"));
+
+    // A licence file below the top counts for what is below it.
+    f.write("one/sub/LICENSE", GPL);
+    again();
+    let deep = licence_found(&f, "deep_one").unwrap();
+    assert!(deep.starts_with("GPL-3.0"), "{deep}");
+    assert_eq!(licence_found(&f, "plain_one").as_deref(), Some("MIT"));
+
+    // Edited where it is: no folder changes its time.
+    f.write("one/LICENSE", GPL);
+    again();
+    let plain = licence_found(&f, "plain_one").unwrap();
+    assert!(plain.starts_with("GPL-3.0"), "{plain}");
+
+    std::fs::remove_file(f.path("one/LICENSE")).unwrap();
+    again();
+    assert_eq!(licence_found(&f, "plain_one").as_deref(), Some("unknown"));
+    let list = f.ok(&["references", "list"]);
+    let line = list.lines().find(|l| l.starts_with("one\t")).unwrap();
+    assert!(!line.contains("MIT"), "{line}");
+
+    f.write(
+        "one/src/one.py",
+        "# SPDX-License-Identifier: MPL-2.0\ndef one_part(x):\n    return x\n",
+    );
+    again();
+    let own = licence_found(&f, "one_part").unwrap();
+    assert!(own.starts_with("MPL-2.0"), "{own}");
+}
+
+#[test]
+fn an_add_drops_a_repo_that_is_gone_and_leaves_an_untouched_clone_alone() {
+    let f = Fixture::new();
+    kit(&f, "up");
+    kit(&f, "mine");
+    kit(&f, "two");
+    f.ok(&["references", "add", "https://fixture.invalid/up", "mine"]);
+    let db = watch(&f);
+
+    // Our clones change through `update` alone: an add does not walk them.
+    f.write(
+        "store/clones/up/src/stray.py",
+        "def stray(x):\n    return x\n",
+    );
+    f.ok(&["references", "add", "two"]);
+    let rows = written(&db);
+    assert!(rows.iter().all(|r| r.ends_with(" two")), "{rows:?}");
+
+    std::fs::rename(f.path("mine"), f.path("elsewhere")).unwrap();
+    f.ok(&["references", "add", "two"]);
+    assert_eq!(licence_found(&f, "mine_part"), None);
+    assert!(licence_found(&f, "up_part").is_some());
+
+    std::fs::remove_dir_all(f.path("store/clones/up")).unwrap();
+    f.ok(&["references", "add", "two"]);
+    assert_eq!(licence_found(&f, "up_part"), None);
+}
