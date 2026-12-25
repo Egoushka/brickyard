@@ -64,6 +64,17 @@ enum Cmd {
         #[arg(long)]
         all: bool,
     },
+    /// Parts that call or use a name (exact or by-name, as `map` marks them) and the files that import its module.
+    Callers {
+        /// A part, `path:line`, or a module (file name, stem or path).
+        name: String,
+        /// Only this repo; without it the current directory's repo answers when it defines the name.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Print every caller.
+        #[arg(long)]
+        all: bool,
+    },
     /// Print a part's source (by path:line or name) or a file's outline (by path); several targets at once.
     Show {
         #[arg(required = true)]
@@ -647,6 +658,7 @@ fn cli_mentions(cli: &Cli) -> Vec<String> {
             repo: Some(repo), ..
         } => out.push(repo.clone()),
         Cmd::Show { at, .. } => out.extend(at.iter().cloned()),
+        Cmd::Callers { name, repo, .. } => out.extend(repo.iter().chain([name]).cloned()),
         Cmd::Text { repo, path, .. } => out.extend(repo.iter().chain(path).cloned()),
         Cmd::Map {
             target: Some(target),
@@ -837,6 +849,13 @@ fn main() -> Result<()> {
                 all,
             },
             std::env::current_dir().ok().as_deref(),
+        )?,
+        Cmd::Callers { name, repo, all } => brickyard::callers::callers(
+            &store,
+            &name,
+            repo.as_deref(),
+            std::env::current_dir().ok().as_deref(),
+            all,
         )?,
         Cmd::Show { at, json: true, .. } => pretty(&brickyard::lookup::show_parts(&store, &at)?)?,
         Cmd::Show { at, findings, .. } => brickyard::lookup::show(&store, &at, findings)?,

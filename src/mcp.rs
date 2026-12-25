@@ -65,6 +65,17 @@ pub struct TextArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct CallersArgs {
+    /// A part name, `path:line`, or a module (file name, stem or path).
+    name: String,
+    /// Only this repo.
+    repo: Option<String>,
+    /// Print every caller.
+    all: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ShowArgs {
     /// `[repo:]path:line` from a find result, a part's (qualified) name, or a file path for its outline.
     at: String,
@@ -1238,6 +1249,28 @@ impl Server {
     )]
     async fn campaign_resume(&self, Parameters(a): Parameters<CampaignNameArgs>) -> String {
         self.with(|s| crate::campaign::resume(s, &a.name))
+    }
+
+    #[tool(
+        description = "List the parts that call or use a name, each marked exact or by-name as map marks edges, with the line that does it, and the files (tests apart) that import its module. Use instead of grepping for `name(` or an import.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn callers(&self, Parameters(a): Parameters<CallersArgs>) -> String {
+        let mentions: Vec<&str> = a.repo.iter().chain([&a.name]).map(String::as_str).collect();
+        self.with_mentions(&mentions, |s| {
+            crate::callers::callers(
+                s,
+                &a.name,
+                a.repo.as_deref(),
+                std::env::current_dir().ok().as_deref(),
+                a.all.unwrap_or(false),
+            )
+        })
     }
 
     #[tool(

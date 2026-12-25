@@ -480,7 +480,7 @@ pub fn resolved_import_specs(
 }
 
 /// Calls do not cross languages: a Rust `run()` never reaches a Python `run`.
-fn family(path: &str) -> &'static str {
+pub(crate) fn family(path: &str) -> &'static str {
     match path.rsplit('.').next().unwrap_or("") {
         "rs" => "rust",
         "py" => "python",

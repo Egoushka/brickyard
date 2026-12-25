@@ -313,8 +313,8 @@ pub struct Shown {
     pub open_findings: Vec<crate::codex::Finding>,
 }
 
-/// Parts at `path:line` or with a (qualified) name; source and findings only when exactly one matches.
-pub fn show_parts(store: &Store, at: &str) -> Result<Vec<Shown>> {
+/// Parts at `path:line` or with a (qualified) name, with their byte spans.
+pub(crate) fn parts_at(store: &Store, at: &str) -> Result<Vec<(Hit, i64, i64)>> {
     let base = format!(
         "SELECT {HIT_COLS}, p.start_byte, p.end_byte FROM parts p JOIN files f ON f.id = p.file_id"
     );
@@ -351,6 +351,12 @@ pub fn show_parts(store: &Store, at: &str) -> Result<Vec<Shown>> {
             }
         }
     };
+    Ok(rows)
+}
+
+/// The parts `at` names; source and findings only when exactly one matches.
+pub fn show_parts(store: &Store, at: &str) -> Result<Vec<Shown>> {
+    let rows = parts_at(store, at)?;
     let only = rows.len() == 1;
     rows.into_iter()
         .map(|(part, a, b)| {

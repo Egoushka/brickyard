@@ -364,3 +364,65 @@ fn text_cuts_each_literal_on_its_own_and_says_how_much_it_left_out() {
     let all = brickyard::text::search(&s, &q(true), None).unwrap();
     assert_eq!(all.matches("# common").count(), 40);
 }
+
+#[test]
+fn callers_marks_exact_and_by_name_uses_and_names_the_tests_that_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |rel: &str, text: &str| {
+        std::fs::create_dir_all(dir.path().join(rel).parent().unwrap()).unwrap();
+        std::fs::write(dir.path().join(rel), text).unwrap();
+    };
+    write(
+        "src/lock.py",
+        "def holds(path):\n    return path\n\n\ndef twice(p):\n    return holds(holds(p))\n",
+    );
+    write(
+        "src/run.py",
+        "from lock import holds\n\n\ndef run(p):\n    return holds(p)\n\n\ndef table():\n    return [holds]\n",
+    );
+    write(
+        "tests/test_lock.py",
+        "from lock import holds\n\n\ndef test_holds():\n    assert holds(1) == 1\n",
+    );
+    write(
+        "src/other.py",
+        "def holds_all(x):\n    return x.holds_not\n",
+    );
+    // Enough parts that the derived depth covers every caller.
+    let filler: String = (0..40)
+        .map(|i| format!("def f{i}():\n    pass\n"))
+        .collect();
+    write("src/filler.py", &filler);
+    let s = open(dir.path());
+    let ask = |name: &str| brickyard::callers::callers(&s, name, None, None, false).unwrap();
+    let out = ask("holds");
+    assert!(out.contains("defines src/lock.py:1-2 fn holds"), "{out}");
+    assert!(
+        out.contains("[by-name] src/run.py:5 run: return holds(p)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("[by-name, test] tests/test_lock.py:5 test_holds:"),
+        "{out}"
+    );
+    assert!(
+        out.contains("[by-name use] src/run.py:9 table: return [holds]"),
+        "{out}"
+    );
+    assert!(
+        out.contains("tests importing src/lock.py: tests/test_lock.py"),
+        "{out}"
+    );
+    assert!(out.contains("imported by src/lock.py: src/run.py"), "{out}");
+    assert!(out.contains("[exact] src/lock.py:6 twice:"), "{out}");
+    assert!(
+        !out.contains("other.py") && !out.contains("top level"),
+        "{out}"
+    );
+    let module = ask("lock");
+    assert!(
+        module.contains("tests importing src/lock.py: tests/test_lock.py"),
+        "{module}"
+    );
+    assert!(ask("nothing_at_all").starts_with("no indexed part or module"));
+}
