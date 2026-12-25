@@ -22,5 +22,6 @@ pub mod store;
 pub mod taste;
 pub mod text;
 pub mod triage;
+pub mod twins;
 pub mod words;
 pub mod worktree;

@@ -83,7 +83,7 @@ impl Lang {
     }
 
     /// The compiled-in grammar; an added language's runs only in the sandbox.
-    fn grammar(self) -> Option<Language> {
+    pub(crate) fn grammar(self) -> Option<Language> {
         Some(match self {
             Lang::Rust => tree_sitter_rust::LANGUAGE.into(),
             Lang::Python => tree_sitter_python::LANGUAGE.into(),
@@ -97,7 +97,7 @@ impl Lang {
     }
 
     /// Node kind -> part kind, for nodes that define a part.
-    fn def_kind(self, kind: &str) -> Option<&'static str> {
+    pub(crate) fn def_kind(self, kind: &str) -> Option<&'static str> {
         use Lang::*;
         let js = matches!(self, TypeScript | Tsx | JavaScript);
         let ts = matches!(self, TypeScript | Tsx);

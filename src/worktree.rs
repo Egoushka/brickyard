@@ -40,6 +40,11 @@ fn linked(dir: &Path) -> Option<Linked> {
     None
 }
 
+/// The top of the linked worktree `dir` is in and the main checkout it belongs to.
+pub(crate) fn checkout(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    linked(dir).map(|w| (w.top, w.main))
+}
+
 /// The store of the worktree a lookup is about, with the line that says so; None to answer from `workspace`.
 /// The worktree is the one an absolute target lies in, else the one `here` is in, and only of a repo `workspace`
 /// already indexes. Targets naming this repo (`repo:…`) or written absolutely are rewritten to fit the new

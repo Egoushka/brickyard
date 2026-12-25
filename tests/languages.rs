@@ -526,3 +526,31 @@ fn a_grammar_that_reaches_for_the_system_does_not_load() {
     assert!(!ok && !checked.contains("ready"), "{checked}");
     assert!(checked.contains("fdopen"), "{checked}");
 }
+
+/// Its grammar runs in the sandbox, which `twins` does not compare in.
+#[test]
+fn twins_says_an_added_language_was_not_checked() {
+    let b = Bench::new();
+    b.configure(SHA, "function");
+    let (said, ok) = b.run(&["twins", "handle.moon"]);
+    assert!(ok && said.starts_with("not checked: moonish "), "{said}");
+}
+
+#[test]
+fn twins_says_a_candidate_in_an_added_language_was_not_checked() {
+    let b = Bench::new();
+    b.configure(SHA, "function");
+    let (indexed, ok) = b.run(&["index"]);
+    assert!(ok, "{indexed}");
+    b.put("a.py", "def turn_handle(name):\n    return name\n");
+    let (said, ok) = b.run(&["twins", "a.py"]);
+    assert!(
+        ok && said.starts_with("not checked: 1 candidate: moonish ")
+            && said.contains("handle.moon")
+            && !said.contains("no twin"),
+        "{said}"
+    );
+    let (answer, _) = b.run(&["twins", "a.py", "--json"]);
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(answer["skipped"][0]["count"], 1, "{answer}");
+}

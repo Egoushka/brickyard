@@ -518,8 +518,24 @@ pub struct DupGroup {
     pub members: Vec<Hit>,
 }
 
+/// An empty store has nothing to report and has not looked: the two answers must differ, and the reader has to know
+/// which store it was. A store with files and no parts did look, and there is no code in them.
+pub(crate) fn indexed(store: &Store) -> Result<()> {
+    let files: i64 = store
+        .conn
+        .query_row("SELECT count(*) FROM files", [], |r| r.get(0))?;
+    if files == 0 {
+        anyhow::bail!(
+            "nothing is indexed in {}, so nothing was compared; run `brickyard index`",
+            store.conn.path().unwrap_or("this store")
+        );
+    }
+    Ok(())
+}
+
 /// Same-shape parts (renamed-identifier clones), most duplicated lines first.
 pub fn dups(store: &Store, all: bool) -> Result<Vec<DupGroup>> {
+    indexed(store)?;
     let mut st = store.conn.prepare(&format!(
         "SELECT {HIT_COLS} FROM parts p JOIN files f ON f.id = p.file_id
          WHERE p.shash IN (SELECT shash FROM parts GROUP BY shash HAVING count(*) > 1)

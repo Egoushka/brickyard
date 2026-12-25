@@ -96,6 +96,14 @@ one repo and `brickyard show repo:path:line` takes the same prefix.
   14 entries that ship with it. See [docs/guide/languages.md](docs/guide/languages.md).
 - **Finds renamed-variable clones.** `brickyard dups` groups parts with the same shape hash, most duplicated lines
   first.
+- **Says what was just written twice.** `brickyard twins src/a.rs --old before.rs` takes one changed file and, for
+  each function the change added, names the existing one: `is a copy of` (the same tokens) and `is a renamed copy of`
+  (the same code with its own names changed) are facts; `may do the job of` is a suggestion with the share of body
+  words the two have in common. It reads the index and never writes it, so it can run after every edit; a function
+  added since the index was last checked is not seen, and the answer says how old that check is. It compares the
+  built-in languages: a file of another, or one named as secret, is answered `not checked`, and so are candidates it
+  could not compare, with their count and the reason, and a file in no repo of the store. A candidate that was
+  deleted, moved or renamed since the index was written is left out, because the function is no longer there.
 - **Triages bugs from evidence.** `brickyard bug add` stores a symptom, repro and stack trace; `brickyard correlate`
   follows frames and paths to exact parts, callers, tests, duplicate siblings, open findings, imported checker findings,
   root-cause groups and grouping suggestions, regression gaps, failing tests, coverage gaps, git churn/co-change, recent

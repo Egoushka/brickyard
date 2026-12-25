@@ -161,6 +161,51 @@ fn flat_dups_are_all_kept() {
     assert_eq!(query::dups(&s, false).unwrap().len(), 3);
 }
 
+#[test]
+fn dups_on_an_empty_store_says_nothing_is_indexed() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    let Err(said) = query::dups(&s, false) else {
+        panic!("an empty store answered");
+    };
+    let said = said.to_string();
+    assert!(said.contains("nothing is indexed"), "{said}");
+    assert!(said.contains(".by.db"), "{said}");
+}
+
+#[test]
+fn dups_on_files_with_no_code_answers_with_no_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.py"), "LIMIT = 1\n").unwrap();
+    let s = open(dir.path());
+    assert!(query::dups(&s, false).unwrap().is_empty());
+}
+
+#[test]
+fn dups_over_a_manifest_that_was_never_indexed_names_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("alpha")).unwrap();
+    std::fs::write(
+        dir.path().join("repos.toml"),
+        "[[repo]]\nname = \"alpha\"\npath = \"alpha\"\nkind = \"personal\"\nstatus = \"active\"\n",
+    )
+    .unwrap();
+    let db = dir.path().join("never.db");
+    let out = Command::new(env!("CARGO_BIN_EXE_brickyard"))
+        .arg("--manifest")
+        .arg(dir.path().join("repos.toml"))
+        .arg("--db")
+        .arg(&db)
+        .args(["--no-refresh", "dups"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("nothing is indexed in"), "{said}");
+    assert!(said.contains("never.db"), "{said}");
+}
+
 mod doctor {
     use std::process::{Command, Output};
 

@@ -273,6 +273,21 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ReferencesCmd,
     },
+    /// For each function a change added to one file, the existing one that seems to do the same job. Reads the store
+    /// as it is: no refresh, no write.
+    Twins {
+        /// The changed file, as it is now.
+        file: PathBuf,
+        /// Its text before the change (`-` reads stdin); left out, every function of the file is new.
+        #[arg(long)]
+        old: Option<PathBuf>,
+        /// Every candidate with its score, not only the best one above the line.
+        #[arg(long)]
+        all: bool,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// MCP server on stdio.
     Mcp,
     /// Print a redacted, paste-able report for bug reports; exits 1 when a check fails. Sends nothing anywhere.
@@ -856,6 +871,40 @@ fn languages(cmd: &LanguagesCmd) -> Result<()> {
     Ok(())
 }
 
+fn twins(
+    cli: &Cli,
+    file: &std::path::Path,
+    old: Option<&std::path::Path>,
+    all: bool,
+    json: bool,
+) -> Result<()> {
+    let old = match old {
+        None => String::new(),
+        Some(p) if p.as_os_str() == "-" => std::io::read_to_string(std::io::stdin())?,
+        Some(p) => std::fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?,
+    };
+    let change = brickyard::twins::Change::read(file, &old)?;
+    let mut answer = change.unasked();
+    if !change.is_empty() {
+        let manifest = cli
+            .manifest
+            .clone()
+            .or_else(|| std::env::var_os("BRICKYARD_MANIFEST").map(PathBuf::from));
+        let roots = brickyard::store::resolve_roots(&cli.root, manifest.as_deref())?;
+        let db = cli
+            .db
+            .clone()
+            .unwrap_or_else(|| brickyard::store::default_db_roots(&roots));
+        answer = change.answer(&db, roots, all)?;
+    }
+    if json {
+        println!("{}", serde_json::to_string(&answer)?);
+    } else {
+        print!("{}", brickyard::twins::lines(&answer));
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let mut cli = Cli::parse();
     let manifest = cli
@@ -872,6 +921,16 @@ fn main() -> Result<()> {
         let (report, ok) = brickyard::doctor::report(&root, cli.db.as_deref());
         print!("{report}");
         std::process::exit(if ok { 0 } else { 1 });
+    }
+    // Before the store is opened: `twins` only reads it, and a change that adds no function needs none.
+    if let Cmd::Twins {
+        file,
+        old,
+        all,
+        json,
+    } = &cli.cmd
+    {
+        return twins(&cli, file, old.as_deref(), *all, *json);
     }
     // Before the manifest is read: the references store has nothing to do with the workspace.
     if let Cmd::References { cmd } = &cli.cmd {
@@ -1443,6 +1502,7 @@ fn main() -> Result<()> {
         | Cmd::Doctor
         | Cmd::Languages { .. }
         | Cmd::Taste { .. }
+        | Cmd::Twins { .. }
         | Cmd::References { .. } => {
             unreachable!("handled above")
         }

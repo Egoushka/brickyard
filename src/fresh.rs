@@ -77,7 +77,8 @@ pub fn answer(
 /// How the line about an answer that may be behind begins.
 pub const BEHIND: &str = "index checked";
 
-fn behind(store: &Store) -> String {
+/// "index checked 5m ago".
+fn checked(store: &Store) -> String {
     let age = store.checked_ago().map_or_else(
         || "at an unknown time".to_string(),
         |age| {
@@ -91,8 +92,21 @@ fn behind(store: &Store) -> String {
             format!("{n}{unit} ago")
         },
     );
+    format!("{BEHIND} {age}")
+}
+
+/// What may be missing from an answer whose names come from the index alone.
+const MISSING: &str = "newer ones may be missing (`brickyard index`, MCP refresh, checks all)";
+
+/// For an answer whose files were read as they are, changed or not.
+pub(crate) fn may_miss(store: &Store) -> String {
+    format!("{}: {MISSING}", checked(store))
+}
+
+fn behind(store: &Store) -> String {
     format!(
-        "{BEHIND} {age}: the files named here are unchanged, newer ones may be missing (`brickyard index`, MCP refresh, checks all)"
+        "{}: the files named here are unchanged, {MISSING}",
+        checked(store)
     )
 }
 
