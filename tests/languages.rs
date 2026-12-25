@@ -475,16 +475,14 @@ files = ["kubeconfig", "id_rsa", ".env"]"#;
 #[test]
 fn a_secret_design_file_leaves_the_index() {
     let b = Bench::new();
-    let db = b.dir.path().join("by.db");
-    let db = db.to_str().unwrap();
     let css = ":root { --hunter2: #123456; }\n.hunter2-card { color: var(--hunter2); }\n";
     b.put("open.css", css);
-    let map = ["--db", db, "design", "map"];
-    let find = ["--db", db, "design", "find", "hunter2"];
+    let map = ["design", "map"];
+    let find = ["design", "find", "hunter2"];
     assert!(b.run(&find).0.contains("hunter2"));
     // The rows an older version left behind.
     std::fs::rename(b.repo().join("open.css"), b.repo().join("secrets.css")).unwrap();
-    let store = rusqlite::Connection::open(db).unwrap();
+    let store = rusqlite::Connection::open(b.dir.path().join("index.db")).unwrap();
     for table in ["design_files", "design_parts", "design_token_uses"] {
         store
             .execute(&format!("UPDATE {table} SET path = 'secrets.css'"), [])
