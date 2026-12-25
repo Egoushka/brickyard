@@ -504,8 +504,8 @@ fn linked_secret() -> tempfile::TempDir {
     let dir = checkout();
     let d = dir.path();
     write(d, "conf/TOKEN_NAME.env", "TOKEN_NAME=hunter2-linked\n");
-    std::os::unix::fs::symlink("conf/TOKEN_NAME.env", d.join("notes.txt")).unwrap();
-    std::os::unix::fs::symlink("conf/TOKEN_NAME.env", d.join("notes.py")).unwrap();
+    std::os::unix::fs::symlink("conf/TOKEN_NAME.env", d.join("memo.txt")).unwrap();
+    std::os::unix::fs::symlink("conf/TOKEN_NAME.env", d.join("memo.py")).unwrap();
     git(d, &["add", "-A"]);
     git(d, &["commit", "-qm", "links"]);
     dir
@@ -516,15 +516,15 @@ fn linked_secret() -> tempfile::TempDir {
 fn show_withholds_a_secret_behind_an_open_link() {
     let dir = linked_secret();
     for args in [
-        &["show", "notes.txt"][..],
-        &["show", "notes.py"],
-        &["show", "notes.txt:1"],
-        &["show", "notes.txt:1-1"],
+        &["show", "memo.txt"][..],
+        &["show", "memo.py"],
+        &["show", "memo.txt:1"],
+        &["show", "memo.txt:1-1"],
     ] {
         let (_, out) = call(dir.path(), args);
         assert!(!out.contains("hunter2"), "{args:?}: {out}");
     }
-    let out = run(dir.path(), &["show", "notes.txt"]);
+    let out = run(dir.path(), &["show", "memo.txt"]);
     assert!(out.contains("withheld"), "{out}");
 }
 
