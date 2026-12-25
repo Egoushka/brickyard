@@ -15,6 +15,10 @@ pub enum Lang {
 
 impl Lang {
     pub fn from_path(path: &str) -> Option<Lang> {
+        Lang::compiled_in(path)
+    }
+
+    pub(crate) fn compiled_in(path: &str) -> Option<Lang> {
         let ext = path.rsplit_once('.')?.1;
         Some(match ext {
             "rs" => Lang::Rust,
