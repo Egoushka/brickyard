@@ -54,6 +54,8 @@ pub struct FindArgs {
 pub struct ShowArgs {
     /// `[repo:]path:line` from a find result, or a part's (qualified) name.
     at: String,
+    /// List the file's open codex findings in full, not just their count.
+    findings: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1223,7 +1225,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Show the current source of one part, by path:line or name.",
+        description = "Show the current source of one part, by path:line or name. The file's open codex findings are counted in one line; set findings to list them.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1232,7 +1234,9 @@ impl Server {
         )
     )]
     async fn show(&self, Parameters(a): Parameters<ShowArgs>) -> String {
-        self.with_mentions(&[&a.at], |s| query::show(s, &a.at))
+        self.with_mentions(&[&a.at], |s| {
+            query::show_with(s, &a.at, a.findings.unwrap_or(false))
+        })
     }
 
     #[tool(

@@ -14,8 +14,7 @@ def retry_with_backoff(call, attempts):
             time.sleep(delay)
             delay *= 2
     return call()
-  codex open findings (1):
-    134f85414d20 [preference] reuse.duplicate-shape@v1 billing.py:16-18: fn invoice_total has the same shape as 1 other part(s) — 2 parts share shape; e.g. billing.py:21-23; brickyard dups | next: reuse one copy (brickyard show) or pass a receipt if they genuinely differ
+  codex open findings in this file: 1 (--findings lists them)
 $ show zzqqxx
 no part at zzqqxx
 $ dups --all

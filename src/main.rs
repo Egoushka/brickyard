@@ -50,6 +50,9 @@ enum Cmd {
     /// Print one part's source, by path:line or name.
     Show {
         at: String,
+        /// List the file's open codex findings in full, not just their count.
+        #[arg(long)]
+        findings: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -799,8 +802,8 @@ fn main() -> Result<()> {
                 query::lines(&hits)
             }
         }
-        Cmd::Show { at, json: true } => pretty(&query::show_parts(&store, &at)?)?,
-        Cmd::Show { at, .. } => query::show(&store, &at)?,
+        Cmd::Show { at, json: true, .. } => pretty(&query::show_parts(&store, &at)?)?,
+        Cmd::Show { at, findings, .. } => query::show_with(&store, &at, findings)?,
         Cmd::Dups { all, json: true } => pretty(&query::dups(&store, all)?)?,
         Cmd::Dups { all, .. } => query::dup_lines(&query::dups(&store, all)?),
         Cmd::Stats => query::stats(&store)?,
