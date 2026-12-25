@@ -822,7 +822,7 @@ pub fn map_json(store: &Store, target: Option<&str>) -> Result<Vec<Value>> {
 }
 
 /// Repos and path prefix a map target names; none means "list the repos of this workspace store".
-fn map_scope(store: &Store, target: Option<&str>) -> Option<(Vec<String>, String)> {
+pub(crate) fn map_scope(store: &Store, target: Option<&str>) -> Option<(Vec<String>, String)> {
     let single = store.roots.len() == 1 && store.roots[0].name.is_empty();
     match target {
         None if single => Some((vec![String::new()], String::new())),

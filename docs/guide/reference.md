@@ -108,6 +108,14 @@ brickyard show AT... [--ref REF] [--findings] [--json]
 
 `brickyard map PATH` of one file prints the same outline, the file's imports and a count of its call edges.
 
+### map
+
+```bash
+brickyard map [TARGET] [--all]
+```
+
+`map` shows the modules, files and classes of a repo and the imports, calls and tests edges between them. It prints the whole answer while it fits in 10,000 characters. A longer one shows the folders and files one level below the target with their counts (`brickyard map PATH` opens one). `--all` prints everything, and so does `--json`. The MCP tool does the same, with `all: true`.
+
 ### text
 
 ```bash

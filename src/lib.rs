@@ -1,4 +1,5 @@
 pub mod archive;
+pub mod brief;
 mod budget;
 pub mod callers;
 pub mod campaign;

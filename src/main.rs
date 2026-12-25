@@ -132,6 +132,9 @@ enum Cmd {
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
+        /// Print every module, unit and edge, however long; without it a long map shows folders and counts.
+        #[arg(long)]
+        all: bool,
     },
     /// Recall of find on a labelled set; exits 1 below the baseline.
     Eval {
@@ -1293,7 +1296,7 @@ fn main() -> Result<()> {
         Cmd::Map { target, json: true } => {
             pretty(&brickyard::graph::map_json(&store, target.as_deref())?)?
         }
-        Cmd::Map { target, .. } => brickyard::graph::map(&store, target.as_deref())?,
+        Cmd::Map { target, all, .. } => brickyard::brief::map(&store, target.as_deref(), all)?,
         Cmd::Rules => brickyard::codex::rules_text(&store),
         Cmd::Context { target, json: true } => {
             pretty(&brickyard::codex::context_pack(&store, &target.join(" "))?.json())?
