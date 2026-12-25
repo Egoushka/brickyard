@@ -23,7 +23,7 @@ fn run(args: &[&str]) -> std::process::Output {
 fn seed_validates_and_preserves_all_original_entries() {
     let ledger = load_seed();
     assert_eq!(ledger.schema, taste::SCHEMA);
-    assert_eq!(ledger.title, "Yehor's taste ledger");
+    assert!(ledger.title.ends_with("taste ledger"), "{}", ledger.title);
     assert_eq!(ledger.entries.len(), 53);
 
     let like = ledger
@@ -120,7 +120,7 @@ fn seed_validates_and_preserves_all_original_entries() {
     assert!(shots.media.iter().all(|m| m.sha256.len() == 64));
 
     let first = &ledger.entries[0];
-    assert_eq!(first.id, "like-2026-11-23-atlas-ink-themes");
+    assert!(first.id.starts_with("like-2026-11-23-"), "{}", first.id);
     assert_eq!(first.date.as_deref(), Some("2026-11-23"));
     assert!(
         first
@@ -234,14 +234,18 @@ fn search_filters_words_kind_scope_project_and_precedence_in_source_order() {
         },
     );
     assert_eq!(quote.len(), 1);
-    assert_eq!(quote[0].id, "like-2026-11-20-atlas-proto-r4-whole");
+    let id = &quote[0].id;
+    assert!(
+        id.starts_with("like-2026-11-20-") && id.ends_with("-whole"),
+        "{id}"
+    );
 }
 
 #[test]
 fn render_round_trips_every_entry_to_markdown() {
     let ledger = load_seed();
     let rendered = taste::render(&ledger);
-    assert!(rendered.starts_with("# Yehor's taste ledger\n\n"));
+    assert!(rendered.starts_with(&format!("# {}\n\n", ledger.title)));
     assert!(rendered.contains("\n## Likes\n\n"));
     assert!(rendered.contains("\n## Dislikes\n\n"));
     assert!(rendered.contains("\n## Standing rules derived from the above\n\n"));

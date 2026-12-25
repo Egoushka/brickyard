@@ -34,6 +34,7 @@ These work with every command.
 |---|---|
 | `XDG_STATE_HOME` | Base directory of the default store. If unset, `$HOME/.local/state` is used. |
 | `BRICKYARD_LANGUAGES` | File of [added languages](languages.md). Default: `brickyard-languages.toml` beside the manifest named by `--manifest` or `BRICKYARD_MANIFEST`, else `~/.config/brickyard/languages.toml`. |
+| `BRICKYARD_BOARD_CMD` | Shell command `notify` runs once per new finding, for example to open an issue. It gets `BRICKYARD_FINDING_ID`, `BRICKYARD_FINDING_TITLE` and `BRICKYARD_FINDING_BODY`; the first line it prints is kept as the item's id. No default. |
 | `BRICKYARD_TASTE_LEDGER` | Path to the taste ledger when `--ledger` is not given. |
 | `BRICKYARD_REFERENCES` | Folder of the `references` store and clones. Default: `brickyard/references/` under the state directory. Keep it outside your repositories. |
 
@@ -222,8 +223,8 @@ brickyard findings import SOURCE FILE|- [--repo NAME]
 brickyard findings list [--source SOURCE] [--repo NAME] [--path PATH]
 ```
 
-`findings import agent-checks findings.json` reads the JSON emitted by
-`agent-checks check --format json` (`findings`, `warnings`, `allowed`), or a raw finding array. Each finding gets a
+`findings import SOURCE findings.json` reads the JSON report of another checker, named by `SOURCE` (an object with
+`findings`, `warnings` and `allowed` arrays), or a raw finding array. Each finding gets a
 stable `<source>-<hash>` ID derived from its source, rule, repo, path and line (plus a checker `id`/`fingerprint`/
 `check_id` or an ordinal when multiple findings share a place) and retains rule, level, path, line, text, detail and
 message. Re-importing updates matching findings in place even when level, text, detail or message changed.

@@ -1,4 +1,4 @@
-//! A first answer stays readable: `map` on a repo too long to print whole.
+//! What a first user sees: a bounded `map`, what is indexed, and what to set before `notify`.
 
 use std::fs;
 use std::path::Path;
@@ -160,4 +160,20 @@ fn an_index_with_no_code_says_so() {
     fs::write(dir.path().join("a.py"), "def one():\n    return 1\n").unwrap();
     let (out, _) = here(dir.path(), state.path(), &["find", "zzqqxx"]);
     assert!(out.starts_with("no match"), "{out}");
+}
+
+#[test]
+fn notify_without_a_command_says_what_to_set() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.py"), "def one():\n    return 1\n").unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_brickyard"))
+        .args(["--root", dir.path().to_str().unwrap(), "--db"])
+        .arg(dir.path().join(".by.db"))
+        .env_remove("BRICKYARD_BOARD_CMD")
+        .arg("notify")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success(), "{err}");
+    assert!(err.contains("Set BRICKYARD_BOARD_CMD"), "{err}");
 }

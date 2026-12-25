@@ -105,7 +105,7 @@ waivers.
 | `coverage_import` | `json` (required), `repo` | Import LCOV or JSON line coverage. |
 | `history_refresh` | `repo`, `limit` | Refresh git churn and co-change facts from local history. |
 | `correlate` | `target`, `repo`, `stack` | Correlate a bug, finding ID/prefix, indexed path/path prefix or raw stack trace text with exact parts, callers, tests, regression gaps, findings, duplicate-shape siblings, failing tests, coverage gaps, churn/co-change, ledger history, failed proofs, groups/suggestions and related bugs across clones. Never reads local files; `stack` is raw text. |
-| `findings_import` | `source` (required), `json` (required), `repo` | Import findings from another checker, for example `agent-checks check --format json`, without duplicating its rules. |
+| `findings_import` | `source` (required), `json` (required), `repo` | Import findings from another checker's JSON report, without duplicating its rules. |
 | `findings_list` | `source`, `repo`, `path` | List imported external findings with IDs, level, rule and place. |
 
 ### Coordination and campaigns
@@ -117,7 +117,7 @@ waivers.
 | `claims` | none | List active claims and expiries. |
 | `ledger` | `limit` | Shared ledger of applied changes, refusals, waivers, claims and campaign events. |
 | `proof` | `repo`, `command`, `no_cache` | Run a repository proof command cached by tree content hash and command. |
-| `notify` | `target`, `dry_run` | File one board item per new invariant/policy finding via `BRICKYARD_BOARD_CMD`; already-filed findings are deduplicated. |
+| `notify` | `target`, `dry_run` | File each new invariant/policy finding once by running the shell command in `BRICKYARD_BOARD_CMD` (it gets `BRICKYARD_FINDING_ID`, `BRICKYARD_FINDING_TITLE`, `BRICKYARD_FINDING_BODY`); refuses when unset, `dry_run` excepted. |
 | `campaign_plan` | `name`, `rename` (`OLD=NEW`) or `rule`, `target`, `proof` | Plan a deterministic rewrite campaign across trees with conflicts and proof requirements. |
 | `campaign_apply` | `name`, `allow_unproven`, `dry_run` | Apply tree by tree with rollback on refusal or proof failure; behavior-changing items without proof stay `unproven` unless allowed. |
 | `campaign_status` | `name` | Show campaign items, proof requirement and statuses, or list campaigns. |
@@ -128,7 +128,7 @@ waivers.
 
 | Tool | Arguments | Meaning |
 |---|---|---|
-| `design_stats` | none | Design index counts by kind, level and source, plus ui-gate approvals. |
+| `design_stats` | none | Design index counts by kind, level and source, plus approvals from UI review records. |
 | `design_find` | `query`, `kind`, `repo`, `limit` | Find design tokens, components, patterns and rules by words, ranked by text match then facts. |
 | `design_show` | `at` | Show one design part by name with its facts and copy count. |
 | `design_map` | `target` | Map design levels (tokens, components, patterns) for a product or path. |
@@ -136,7 +136,7 @@ waivers.
 | `design_same` | `query`, `kind` | Every implementation of one capability grouped by shape. |
 | `design_guard` | `files`, `receipt` | Check changed/staged files for a new design part copying an existing one; a miss receipt lets it pass. |
 | `design_take` | `part`, `into`, `brief` | Place a component/token into a product, or print a porting brief. |
-| `design_verdict` | `target`, `all` | Show ui-gate records, verdicts and shots as evidence edges with fresh/stale status. |
+| `design_verdict` | `target`, `all` | Show UI review records (verdicts and screenshots) of design parts, and whether each screenshot is out of date. |
 
 ### Reference repositories
 

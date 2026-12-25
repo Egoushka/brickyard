@@ -63,7 +63,7 @@ fn finding_ids(list: &str) -> Vec<String> {
     list.lines()
         .filter_map(|line| {
             let t = line.trim_start();
-            if let Some(pos) = t.find("agent-checks-") {
+            if let Some(pos) = t.find("linter-") {
                 let rest = &t[pos..];
                 Some(rest.split_whitespace().next().unwrap().to_string())
             } else {
@@ -141,7 +141,7 @@ fn commit_fixture_history(dir: &Path) {
     git(dir, &["commit", "-q", "-m", "change add and run together"]);
 }
 
-fn agent_checks_json() -> String {
+fn linter_json() -> String {
     serde_json::to_string_pretty(&json!({
         "version": "1.0.0",
         "ok": false,
@@ -169,24 +169,22 @@ fn agent_checks_json() -> String {
 }
 
 #[test]
-fn import_agent_checks_findings_is_stable_and_listable() {
+fn import_linter_findings_is_stable_and_listable() {
     let dir = tempfile::tempdir().unwrap();
     fixture(dir.path());
     let store = open(dir.path());
 
-    let first =
-        triage::import_findings(&store, "agent-checks", None, &agent_checks_json()).unwrap();
+    let first = triage::import_findings(&store, "linter", None, &linter_json()).unwrap();
     assert!(
-        first.contains("imported 2 finding(s) from agent-checks"),
+        first.contains("imported 2 finding(s) from linter"),
         "{first}"
     );
     assert!(first.contains("error 1, warn 1"), "{first}");
-    let second =
-        triage::import_findings(&store, "agent-checks", None, &agent_checks_json()).unwrap();
+    let second = triage::import_findings(&store, "linter", None, &linter_json()).unwrap();
     assert!(second.contains("imported 2 finding(s)"), "{second}");
 
-    let listed = triage::list_findings(&store, Some("agent-checks"), None, None).unwrap();
-    assert_eq!(listed.matches("agent-checks-").count(), 2, "{listed}");
+    let listed = triage::list_findings(&store, Some("linter"), None, None).unwrap();
+    assert_eq!(listed.matches("linter-").count(), 2, "{listed}");
     let ids_before = finding_ids(&listed);
     assert!(listed.contains("empty-catch"), "{listed}");
     assert!(listed.contains("app.py:4"), "{listed}");
@@ -215,10 +213,10 @@ fn import_agent_checks_findings_is_stable_and_listable() {
         }]
     })
     .to_string();
-    let updated = triage::import_findings(&store, "agent-checks", None, &changed).unwrap();
+    let updated = triage::import_findings(&store, "linter", None, &changed).unwrap();
     assert!(updated.contains("imported 2 finding(s)"), "{updated}");
-    let after = triage::list_findings(&store, Some("agent-checks"), None, None).unwrap();
-    assert_eq!(after.matches("agent-checks-").count(), 2, "{after}");
+    let after = triage::list_findings(&store, Some("linter"), None, None).unwrap();
+    assert_eq!(after.matches("linter-").count(), 2, "{after}");
     assert_eq!(finding_ids(&after), ids_before, "{after}");
     assert!(
         after.contains("[allowed]") && after.contains("updated detail"),
@@ -292,7 +290,7 @@ fn correlate_bug_links_frames_graph_duplicates_findings_and_related_bug() {
     let dir = tempfile::tempdir().unwrap();
     fixture(dir.path());
     let store = open(dir.path());
-    triage::import_findings(&store, "agent-checks", None, &agent_checks_json()).unwrap();
+    triage::import_findings(&store, "linter", None, &linter_json()).unwrap();
     let stack = format!(
         "Traceback (most recent call last):\n  File \"{}/app.py\", line 4, in run\n    return add(x, y)\n  File \"{}/lib.py\", line 2, in add\n    return a + b\n",
         dir.path().display(),
@@ -386,14 +384,14 @@ fn root_cause_groups_suggestions_and_labels_persist() {
     let dir = tempfile::tempdir().unwrap();
     fixture(dir.path());
     let store = open(dir.path());
-    triage::import_findings(&store, "agent-checks", None, &agent_checks_json()).unwrap();
-    let listed = triage::list_findings(&store, Some("agent-checks"), None, None).unwrap();
+    triage::import_findings(&store, "linter", None, &linter_json()).unwrap();
+    let listed = triage::list_findings(&store, Some("linter"), None, None).unwrap();
     let ids = finding_ids(&listed);
     assert_eq!(ids.len(), 2, "{listed}");
     let fid = ids
         .iter()
         .find(|id| {
-            triage::list_findings(&store, Some("agent-checks"), None, Some("app.py"))
+            triage::list_findings(&store, Some("linter"), None, Some("app.py"))
                 .unwrap()
                 .contains(id.as_str())
         })
@@ -818,13 +816,13 @@ fn cli_group_tests_coverage_and_history_commands() {
     let dir = tempfile::tempdir().unwrap();
     commit_fixture_history(dir.path());
     let findings_path = dir.path().join("findings.json");
-    write(&findings_path, &agent_checks_json());
+    write(&findings_path, &linter_json());
     let (ok, out) = cli(
         dir.path(),
         &[
             "findings",
             "import",
-            "agent-checks",
+            "linter",
             findings_path.to_str().unwrap(),
         ],
     );
@@ -936,13 +934,10 @@ fn cli_bug_and_correlate_and_findings_commands() {
     let dir = tempfile::tempdir().unwrap();
     fixture(dir.path());
     let json_path = dir.path().join("findings.json");
-    write(&json_path, &agent_checks_json());
+    write(&json_path, &linter_json());
     let findings_json = json_path.to_str().unwrap();
 
-    let (ok, out) = cli(
-        dir.path(),
-        &["findings", "import", "agent-checks", findings_json],
-    );
+    let (ok, out) = cli(dir.path(), &["findings", "import", "linter", findings_json]);
     assert!(ok && out.contains("imported 2"), "{out}");
     let (ok, listed) = cli(dir.path(), &["findings", "list"]);
     assert!(ok && listed.contains("empty-catch"), "{listed}");
@@ -1031,8 +1026,8 @@ fn correlate_finding_and_multi_file_path_prefix_seed_parts() {
     let dir = tempfile::tempdir().unwrap();
     fixture(dir.path());
     let mut store = open(dir.path());
-    triage::import_findings(&store, "agent-checks", None, &agent_checks_json()).unwrap();
-    let listed = triage::list_findings(&store, Some("agent-checks"), None, Some("lib.py")).unwrap();
+    triage::import_findings(&store, "linter", None, &linter_json()).unwrap();
+    let listed = triage::list_findings(&store, Some("linter"), None, Some("lib.py")).unwrap();
     let ids = finding_ids(&listed);
     assert_eq!(ids.len(), 1, "{listed}");
     let fid = ids[0].clone();
@@ -1046,7 +1041,7 @@ fn correlate_finding_and_multi_file_path_prefix_seed_parts() {
     )
     .unwrap();
     assert!(full.contains("correlate finding"), "{full}");
-    assert!(full.contains(" [warn] lib.py:2 agent-checks "), "{full}");
+    assert!(full.contains(" [warn] lib.py:2 linter "), "{full}");
     assert!(!full.contains(":lib.py:2"), "{full}");
     assert!(full.contains("parts:"), "{full}");
     assert!(full.contains("lib.py 1-2 fn add"), "{full}");
@@ -1166,9 +1161,9 @@ fn correlate_reports_all_evidence_without_fixed_caps() {
             .collect::<Vec<_>>()
     })
     .to_string();
-    let imported = triage::import_findings(&store, "agent-checks", None, &findings_json).unwrap();
+    let imported = triage::import_findings(&store, "linter", None, &findings_json).unwrap();
     assert!(imported.contains("imported 12 finding(s)"), "{imported}");
-    let finding_list = triage::list_findings(&store, Some("agent-checks"), None, None).unwrap();
+    let finding_list = triage::list_findings(&store, Some("linter"), None, None).unwrap();
     let mut imported_ids = finding_ids(&finding_list);
     assert_eq!(imported_ids.len(), 12, "{finding_list}");
     imported_ids.sort();
@@ -1176,7 +1171,7 @@ fn correlate_reports_all_evidence_without_fixed_caps() {
     assert_eq!(imported_ids.len(), 12, "{finding_list}");
     assert_eq!(
         finding_list,
-        triage::list_findings(&store, Some("agent-checks"), None, None).unwrap()
+        triage::list_findings(&store, Some("linter"), None, None).unwrap()
     );
     let one = id_of(
         &triage::bug_add(

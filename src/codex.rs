@@ -1239,6 +1239,14 @@ pub fn waive_until(
 /// File one board item for each new high-impact (invariant or policy) open finding. Findings already
 /// filed stay in `notified_findings`, so a scheduled run never duplicates a board item.
 pub fn notify(store: &Store, target: Option<&str>, dry_run: bool) -> Result<String> {
+    let command = std::env::var("BRICKYARD_BOARD_CMD")
+        .ok()
+        .filter(|c| !c.trim().is_empty());
+    if !dry_run && command.is_none() {
+        bail!(
+            "notify files findings with a command of yours, and none is set. Set BRICKYARD_BOARD_CMD to a shell command that files one item: it gets BRICKYARD_FINDING_ID, BRICKYARD_FINDING_TITLE and BRICKYARD_FINDING_BODY, and the first line it prints is kept as the item's id. `brickyard notify --dry-run` lists what would be filed."
+        );
+    }
     let findings = audit(store, target, None)?;
     let mut out = String::new();
     let mut filed = 0usize;
@@ -1271,10 +1279,8 @@ pub fn notify(store: &Store, target: Option<&str>, dry_run: bool) -> Result<Stri
         if reserved == 0 {
             continue;
         }
-        let command = std::env::var("BRICKYARD_BOARD_CMD").unwrap_or_else(|_| {
-            "wh board add --kind task --tag brickyard --title \"$BRICKYARD_FINDING_TITLE\""
-                .to_string()
-        });
+        // A dry run stopped above; only a run with a command gets here.
+        let command = command.as_deref().unwrap_or_default();
         let title = format!(
             "brickyard {} {}: {} at {}",
             f.severity.name(),
@@ -1285,7 +1291,7 @@ pub fn notify(store: &Store, target: Option<&str>, dry_run: bool) -> Result<Stri
         let body = format!("{line}\nnext: {}", f.fix);
         let run = match std::process::Command::new("sh")
             .arg("-c")
-            .arg(&command)
+            .arg(command)
             .env("BRICKYARD_FINDING_ID", &f.id)
             .env("BRICKYARD_FINDING_TITLE", &title)
             .env("BRICKYARD_FINDING_BODY", &body)

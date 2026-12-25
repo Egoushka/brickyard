@@ -6,13 +6,17 @@ use std::io::Write;
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(version, about = "Code kept as a database of parts")]
+#[command(
+    version,
+    about = "Code kept as a database of parts (functions, methods, types): find, read, check and change them"
+)]
 struct Cli {
     /// Repo to index; repeat it to search several repos in one store. Default: a `repos.toml` in the
     /// current directory or above it, else the current directory.
     #[arg(long, global = true)]
     root: Vec<PathBuf>,
-    /// A manifest (`repos.toml`, or $BRICKYARD_MANIFEST): index every personal or infra repo it lists that is not archived, one store for all.
+    /// Index many repos in one store: a `repos.toml` (or $BRICKYARD_MANIFEST) whose `[[repo]]` entries give `name`,
+    /// `path`, `status` and `kind = "personal"` or `"infra"`; archived ones are left out.
     #[arg(long, global = true)]
     manifest: Option<PathBuf>,
     /// Store file (default: $XDG_STATE_HOME/brickyard/<root hash>.db).
@@ -35,7 +39,10 @@ enum LanguagesCmd {
     /// Try every fetched grammar on its entry's sample; exits 1 when one fails.
     Check,
     /// Download the pinned grammars that are not here yet: the named languages, or all of them.
-    Fetch { names: Vec<String> },
+    Fetch {
+        /// Language names, as `languages list` prints them.
+        names: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -52,8 +59,10 @@ enum Cmd {
         /// the main verb and noun): "refresh git remote state when no watcher runs fetch sync poll update remote
         /// tracking".
         words: Vec<String>,
+        /// Only parts of this kind: fn, method, class, struct and the like.
         #[arg(long)]
         kind: Option<String>,
+        /// Only this language, as `stats` names it: rust, python, go and so on.
         #[arg(long)]
         lang: Option<String>,
         /// Only this repo (workspace store).
@@ -78,6 +87,7 @@ enum Cmd {
         /// Only this file, directory or file name.
         #[arg(long)]
         path: Option<String>,
+        /// Match upper and lower case alike.
         #[arg(short, long)]
         ignore_case: bool,
         /// Print every matching line, of every repo.
@@ -101,6 +111,7 @@ enum Cmd {
     /// Print parts, files and line ranges, several in one call: a part's name, `path`, `path:line`, `path:from-to`
     /// or `path:name`. A source file shows its outline; a name several parts share shows the likeliest.
     Show {
+        /// What to print: a name, `path`, `path:line`, `path:from-to` or `path:name`, several at once.
         #[arg(required = true)]
         at: Vec<String>,
         /// Run the codex over a printed part's file and list what it finds; reads the whole repo.
@@ -129,6 +140,7 @@ enum Cmd {
     /// Levels of a repo: modules, units, and the imports, calls and tests edges, each exact or by-name.
     /// Target: a repo name, `repo:path/prefix` or a path prefix; none lists the repos of a workspace store.
     Map {
+        /// A folder, a file, a repo name or `repo:path`; without it everything indexed.
         target: Option<String>,
         /// Print JSON instead of text.
         #[arg(long)]
@@ -139,7 +151,9 @@ enum Cmd {
     },
     /// Recall of find on a labelled set; exits 1 below the baseline.
     Eval {
+        /// TOML file of `[[case]]` entries, each with `query` (words to search) and `expect` (the part it should find).
         labels: PathBuf,
+        /// JSON file of an earlier run, written by `--write-baseline`, to compare with.
         #[arg(long)]
         baseline: Option<PathBuf>,
         /// Write this run as the new baseline.
@@ -149,13 +163,15 @@ enum Cmd {
     /// Send a JSON change request (edit, add or replace) and print the immediate result.
     /// Reads the request from FILE, or from stdin when omitted or `-`; exit 1 when refused.
     Change {
+        /// File with the JSON request; `-` or nothing reads stdin.
         file: Option<PathBuf>,
         /// Validate and report without writing (overrides the request's dry_run).
         #[arg(long)]
         dry_run: bool,
     },
-    /// Run executable codex checks over a target (repo, path prefix or whole store). Exits 1 while open findings remain.
+    /// Run the built-in code checks (the codex, see `rules`). Exits 1 while open findings remain.
     Audit {
+        /// A folder, a repo name or `repo:path`; without it everything indexed.
         target: Option<String>,
         /// Only findings of this severity: invariant, policy, preference or fact.
         #[arg(long)]
@@ -170,6 +186,7 @@ enum Cmd {
     /// A path or part name: rules, matching parts and open findings. A task in plain words: the closest existing
     /// parts. With `--task` or `--name` it only reads the index, fast enough to ask before a write.
     Context {
+        /// A path, or the words of the task.
         target: Vec<String>,
         /// Print JSON instead of text.
         #[arg(long)]
@@ -200,6 +217,7 @@ enum Cmd {
     },
     /// Correlate a bug, finding, stack trace or path with parts, callers, tests, findings, duplicates, ledger and proofs.
     Correlate {
+        /// A bug ID, a finding ID, a path or a piece of a stack trace.
         target: Option<String>,
         /// Repo name when paths/stack frames need disambiguating in a workspace store.
         #[arg(long)]
@@ -208,7 +226,7 @@ enum Cmd {
         #[arg(long)]
         stack: Option<PathBuf>,
     },
-    /// Import findings from another checker (agent-checks JSON) or list them.
+    /// Import findings from another checker (JSON) or list them.
     Findings {
         #[command(subcommand)]
         cmd: FindingsCmd,
@@ -233,44 +251,54 @@ enum Cmd {
         #[command(subcommand)]
         cmd: HistoryCmd,
     },
-    /// List executable codex rules with severity, check and next step.
+    /// List the built-in code checks (the codex): severity, what each looks for and the next step.
     Rules,
     /// Record a waiver for one finding ID with a reason.
     Waive {
+        /// Finding ID, as `audit` prints it.
         finding: String,
+        /// Why the finding stays.
         #[arg(long)]
         reason: String,
         /// Optional expiry date (YYYY-MM-DD) or epoch seconds/ms.
         #[arg(long)]
         until: Option<String>,
     },
-    /// Claim a capability, finding or canonical part before implementing it; claims expire.
+    /// Reserve a piece of work so parallel agents do not do it twice; the claim expires.
     Claim {
+        /// What is claimed: a capability in your words, a finding ID or a part.
         scope: String,
+        /// Name of the agent or person claiming.
         #[arg(long)]
         agent: String,
+        /// What the claim is for.
         #[arg(long)]
         reason: String,
         /// Lease seconds (default 3600).
         #[arg(long)]
         ttl: Option<i64>,
     },
-    /// Release one of your claims.
+    /// Release one of your claims (see `claim`).
     Release {
+        /// The claimed scope, as `claims` lists it.
         scope: String,
+        /// Name the claim was made under.
         #[arg(long)]
         agent: String,
     },
     /// List active claims and their expiry times.
     Claims,
-    /// List the shared ledger of changes, refusals, waivers, claims and campaign events.
+    /// List the shared log of changes, refusals, waivers, claims and campaign steps.
     Ledger {
+        /// Only the latest N entries.
         #[arg(long)]
         limit: Option<usize>,
     },
-    /// File one board item per new high-impact (invariant/policy) finding; already-filed findings are skipped.
+    /// File each new invariant or policy finding with your own command ($BRICKYARD_BOARD_CMD), once per finding.
     Notify {
+        /// A folder, a repo name or `repo:path`; without it everything indexed.
         target: Option<String>,
+        /// List what would be filed; runs no command.
         #[arg(long)]
         dry_run: bool,
     },
@@ -285,10 +313,11 @@ enum Cmd {
         /// Ignore a cached result and run again.
         #[arg(long)]
         no_cache: bool,
+        /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
     },
-    /// Plan, apply, pause, resume or inspect proof-backed rewrite campaigns.
+    /// Rewrite campaigns: one rename or clean-up across many repos, rolled back per repo when its test command fails.
     Campaign {
         #[command(subcommand)]
         cmd: CampaignCmd,
@@ -298,7 +327,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: DesignCmd,
     },
-    /// Public repos we did not write, in a store of their own ($BRICKYARD_REFERENCES).
+    /// Public repos you did not write, to read how others solved a problem; kept apart ($BRICKYARD_REFERENCES).
     References {
         #[command(subcommand)]
         cmd: ReferencesCmd,
@@ -351,7 +380,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: LanguagesCmd,
     },
-    /// Query and render the structured taste ledger.
+    /// Search a taste ledger: written likes, dislikes and rules for UI work (`--ledger` or $BRICKYARD_TASTE_LEDGER).
     Taste {
         #[command(subcommand)]
         cmd: TasteCmd,
@@ -362,12 +391,13 @@ enum Cmd {
 enum ReferencesCmd {
     /// Add https git URLs (cloned shallow) or local folders (indexed where they are, never changed).
     Add {
+        /// https git URLs or local folders.
         #[arg(required = true)]
         sources: Vec<String>,
         /// What the repo is for; repeat for several. Adding a repo again merges them.
         #[arg(long = "topic")]
         topics: Vec<String>,
-        /// Where we learned about the repo: free text or a URL.
+        /// Where you learned about the repo: free text or a URL.
         #[arg(long)]
         from: Option<String>,
     },
@@ -378,14 +408,23 @@ enum ReferencesCmd {
         topics: Vec<String>,
     },
     /// Drop a repo's parts, and its clone when `add` made one.
-    Remove { name: String },
+    Remove {
+        /// Repo name, as `references list` prints it.
+        name: String,
+    },
     /// Fetch the clones and reindex changed files; all repos without a name.
-    Update { name: Option<String> },
+    Update {
+        /// Only this repo.
+        name: Option<String>,
+    },
     /// Find parts by what they do, in reference repos only.
     Find {
+        /// What the code does, in words.
         words: Vec<String>,
+        /// Only parts of this kind: fn, method, class, struct and the like.
         #[arg(long)]
         kind: Option<String>,
+        /// Only this language: rust, python, go and so on.
         #[arg(long)]
         lang: Option<String>,
         /// Only this repo.
@@ -403,6 +442,7 @@ enum ReferencesCmd {
     },
     /// Show a hit with its commit and licence, by repo:path:line or name.
     Show {
+        /// A `repo:path:line` or name from `references find`.
         at: String,
         /// Print JSON instead of text.
         #[arg(long)]
@@ -477,6 +517,7 @@ fn read_references(refs: &References, cmd: &ReferencesCmd) -> Result<()> {
 enum TasteCmd {
     /// Search taste verdicts and rules by words; omit words to list entries.
     Find {
+        /// Words to search for; none lists every entry.
         words: Vec<String>,
         /// Only this kind: like, dislike or rule.
         #[arg(long, value_enum)]
@@ -499,6 +540,7 @@ enum TasteCmd {
     },
     /// Print one entry by id.
     Show {
+        /// Entry ID, as `taste find` prints it.
         id: String,
         /// Print JSON instead of the field view.
         #[arg(long)]
@@ -512,9 +554,12 @@ enum TasteCmd {
 enum BugCmd {
     /// Record a bug from a symptom, repro or stack trace.
     Add {
+        /// One line that names the bug.
         title: String,
+        /// What goes wrong.
         #[arg(long)]
         symptom: Option<String>,
+        /// How to make it happen.
         #[arg(long)]
         repro: Option<String>,
         /// Stack trace file; parsed frames become links and correlation seeds.
@@ -532,14 +577,20 @@ enum BugCmd {
     },
     /// List open bugs by default; `--status closed` or `all` otherwise.
     List {
+        /// open (default), closed or all.
         #[arg(long)]
         status: Option<String>,
     },
     /// Show one bug and its links.
-    Show { id: String },
+    Show {
+        /// Bug ID, as `bug add` printed it.
+        id: String,
+    },
     /// Close a bug, optionally recording a passing proof key or note.
     Close {
+        /// Bug ID, as `bug add` printed it.
         id: String,
+        /// Key of a passing `proof` run, or a note on how the fix was checked.
         #[arg(long)]
         proof: Option<String>,
         /// Changed part(s) to link as fix evidence: `path:line` or `repo:path:line` (repeatable).
@@ -552,32 +603,45 @@ enum BugCmd {
 enum GroupCmd {
     /// Create a root-cause group from bug/finding members.
     Create {
+        /// The shared root cause in one line.
         title: String,
+        /// Bug ID to put in the group (repeatable).
         #[arg(long = "bug")]
         bugs: Vec<String>,
+        /// Finding ID to put in the group (repeatable).
         #[arg(long = "finding")]
         findings: Vec<String>,
     },
     /// Add bugs and/or findings to an existing group.
     Add {
+        /// Group ID, as `group create` printed it.
         id: String,
+        /// Bug ID to add (repeatable).
         #[arg(long = "bug")]
         bugs: Vec<String>,
+        /// Finding ID to add (repeatable).
         #[arg(long = "finding")]
         findings: Vec<String>,
     },
     /// Label a group candidate, confirmed or rejected, optionally with a proof key.
     Label {
+        /// Group ID, as `group create` printed it.
         id: String,
+        /// candidate, confirmed or rejected.
         #[arg(long)]
         status: String,
+        /// Key of a `proof` run that backs the label.
         #[arg(long)]
         proof: Option<String>,
     },
     /// Show one group and its members.
-    Show { id: String },
+    Show {
+        /// Group ID, as `group create` printed it.
+        id: String,
+    },
     /// List groups, all statuses by default.
     List {
+        /// Only this status: candidate, confirmed or rejected.
         #[arg(long)]
         status: Option<String>,
     },
@@ -587,7 +651,9 @@ enum GroupCmd {
 enum TestsCmd {
     /// Import per-test failures from JUnit XML or JSON (FILE or `-` for stdin).
     Import {
+        /// Report file, or `-` for stdin.
         file: PathBuf,
+        /// Repo the results belong to, when several are indexed.
         #[arg(long)]
         repo: Option<String>,
     },
@@ -597,7 +663,9 @@ enum TestsCmd {
 enum CoverageCmd {
     /// Import line coverage from LCOV or JSON (FILE or `-` for stdin).
     Import {
+        /// Report file, or `-` for stdin.
         file: PathBuf,
+        /// Repo the coverage belongs to, when several are indexed.
         #[arg(long)]
         repo: Option<String>,
     },
@@ -607,6 +675,7 @@ enum CoverageCmd {
 enum HistoryCmd {
     /// Refresh git churn and co-change facts from local history.
     Refresh {
+        /// Only this repo, when several are indexed.
         #[arg(long)]
         repo: Option<String>,
         /// Only inspect the most recent N commits.
@@ -617,11 +686,11 @@ enum HistoryCmd {
 
 #[derive(Subcommand)]
 enum FindingsCmd {
-    /// Import agent-checks JSON (or a raw finding list) from FILE or stdin (`-`) into the store.
+    /// Import findings (a checker's JSON report or a plain list of findings) from FILE or stdin (`-`).
     Import {
-        /// Checker name, for example `agent-checks`.
+        /// Name of the checker the findings come from.
         source: String,
-        /// JSON file produced by `agent-checks check --format json`, or `-` for stdin.
+        /// The checker's JSON report, or `-` for stdin.
         file: PathBuf,
         /// Repo name (workspace store).
         #[arg(long)]
@@ -629,10 +698,13 @@ enum FindingsCmd {
     },
     /// List imported external findings.
     List {
+        /// Only findings of this checker.
         #[arg(long)]
         source: Option<String>,
+        /// Only this repo.
         #[arg(long)]
         repo: Option<String>,
+        /// Only this file or folder.
         #[arg(long)]
         path: Option<String>,
     },
@@ -642,18 +714,23 @@ enum FindingsCmd {
 enum CampaignCmd {
     /// Plan a mechanical campaign: --rename OLD=NEW or --rule reuse.duplicate-shape, optional scope target and proof command.
     Plan {
+        /// A name for the campaign, used by `apply` and `status`.
         name: String,
         /// Repo name or path prefix; omit for all trees.
         target: Option<String>,
+        /// OLD=NEW: rename a part everywhere it is used.
         #[arg(long)]
         rename: Option<String>,
+        /// Plan from a codex rule instead; `reuse.duplicate-shape` is supported.
         #[arg(long)]
         rule: Option<String>,
+        /// Shell command that must pass after each repo is changed.
         #[arg(long)]
         proof: Option<String>,
     },
     /// Apply a campaign tree by tree; refusals roll back that tree only.
     Apply {
+        /// Campaign name, as given to `plan`.
         name: String,
         /// Apply behavior-changing items without tests/proof, labelled unproven.
         #[arg(long)]
@@ -663,11 +740,20 @@ enum CampaignCmd {
         dry_run: bool,
     },
     /// Show one campaign in full, or list all campaigns.
-    Status { name: Option<String> },
+    Status {
+        /// Campaign name; without it all campaigns are listed.
+        name: Option<String>,
+    },
     /// Pause a campaign so apply refuses until resumed.
-    Pause { name: String },
+    Pause {
+        /// Campaign name, as given to `plan`.
+        name: String,
+    },
     /// Resume a paused campaign.
-    Resume { name: String },
+    Resume {
+        /// Campaign name, as given to `plan`.
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -680,11 +766,15 @@ enum DesignCmd {
     },
     /// Find design parts by name, value or text.
     Find {
+        /// Design words or identifiers.
         words: Vec<String>,
+        /// Only this kind: token, component, class, pattern or rule.
         #[arg(long)]
         kind: Option<String>,
+        /// Only this repo.
         #[arg(long)]
         repo: Option<String>,
+        /// Exact result count.
         #[arg(long)]
         limit: Option<usize>,
         /// Print JSON instead of text.
@@ -693,6 +783,7 @@ enum DesignCmd {
     },
     /// Print one design part by name.
     Show {
+        /// Design part name.
         #[arg(allow_hyphen_values = true)]
         at: String,
         /// Print JSON instead of text.
@@ -701,6 +792,7 @@ enum DesignCmd {
     },
     /// Design parts by level: tokens, components, patterns and rules.
     Map {
+        /// A repo name or path; without it everything indexed.
         target: Option<String>,
         /// Print JSON instead of text.
         #[arg(long)]
@@ -708,6 +800,7 @@ enum DesignCmd {
     },
     /// Same-shape design parts (same token name or component shape); CSS classes only with --kind class.
     Dups {
+        /// Only this kind: token, component, class, pattern or rule.
         #[arg(long)]
         kind: Option<String>,
         /// Print JSON instead of text.
@@ -716,7 +809,9 @@ enum DesignCmd {
     },
     /// Same-shape design parts matching a query.
     Same {
+        /// Words naming the part, for example `button`.
         words: Vec<String>,
+        /// Only this kind: token, component, class, pattern or rule.
         #[arg(long)]
         kind: Option<String>,
     },
@@ -746,12 +841,13 @@ enum DesignCmd {
     },
     /// Explicit values, decision rationale and external verification from DESIGN.md.
     Rationale {
+        /// Words to search for; none lists everything.
         words: Vec<String>,
         /// Filter by kind: value, decision or evidence.
         #[arg(long)]
         kind: Option<String>,
     },
-    /// Show ui-gate records/verdicts/shots as evidence edges, with shot freshness.
+    /// Show UI review records (verdicts and screenshots) of design parts, and whether each screenshot is out of date.
     Verdict {
         /// Product/repo to inspect; omit for all.
         target: Option<String>,
@@ -1796,4 +1892,35 @@ fn main() -> Result<()> {
         println!("{line}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cli;
+    use clap::CommandFactory;
+
+    /// Commands and arguments a reader of `--help` would find with no explanation.
+    fn unexplained(cmd: &clap::Command, at: &str, out: &mut Vec<String>) {
+        for arg in cmd.get_arguments() {
+            if !arg.is_hide_set() && arg.get_help().is_none() {
+                out.push(format!("{at} {}", arg.get_id()));
+            }
+        }
+        for sub in cmd.get_subcommands() {
+            let at = format!("{at} {}", sub.get_name());
+            if sub.get_about().is_none() && !sub.is_hide_set() {
+                out.push(at.clone());
+            }
+            unexplained(sub, &at, out);
+        }
+    }
+
+    #[test]
+    fn every_command_and_argument_is_explained_in_help() {
+        let mut cli = Cli::command();
+        cli.build();
+        let mut out = Vec::new();
+        unexplained(&cli, "brickyard", &mut out);
+        assert!(out.is_empty(), "{out:#?}");
+    }
 }

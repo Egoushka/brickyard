@@ -1,10 +1,8 @@
 # Brickyard v2: build systems from parts that already exist
 
 Status: design, 2026-12-13. Extends `2026-12-08-brickyard-design.md` (v0: parse, index, find, show, dups, MCP).
-Owner's words (2026-12-13): "goal of brickyard is to construct systems based on code ... if agent writing smth he
-might not even need to write smth new - he can just take smth from there and it's already tested ... functions came
-to classes, classes to features, features to modules ... create new products in seconds because we already have it
-all - we just need to connect it all".
+Goal (2026-12-13): construct systems from code that already exists and is tested, so that writing something new
+mostly means taking parts and connecting them: functions into classes, classes into features, features into modules.
 
 ## Intent
 
@@ -24,11 +22,11 @@ task next to it.
 
 | Limit | Why it is real | Answer in this design |
 |---|---|---|
-| A part does not move between languages | The estate is C#, TypeScript, Python and Rust; a C# method cannot be placed in a Rust crate | Taking works inside one language. Across languages brickyard returns the part as a *reference to port*, with its tests as the contract the port must pass |
+| A part does not move between languages | The code is C#, TypeScript, Python and Rust; a C# method cannot be placed in a Rust crate | Taking works inside one language. Across languages brickyard returns the part as a *reference to port*, with its tests as the contract the port must pass |
 | Two copies that look alike may behave differently | Models judge "same behaviour" barely above chance (v0 spec, anti-goals) | Sameness is decided by shape hash first, then by running both copies on the same inputs (behaviour fingerprint). A model never decides it |
 | Parts carry their surroundings | A function assumes its repo's error type, config, logging, async runtime | A part is taken with its dependency closure. When the closure is large, the answer is "this is a feature, take the feature or depend on its package" |
-| "Products in seconds" | True only for a product of a family that already exists | Blueprints (level 5) cover the families the estate already has several of: MCP server, small .NET service, Rust CLI. A new family is built once by hand, then becomes a blueprint |
-| A shared part with one user is a guess | The owner's standing rule: abstract from two consumers | Promotion to a shared package needs two real consumers found by the store, never a prediction |
+| "Products in seconds" | True only for a product of a family that already exists | Blueprints (level 5) cover the families that already have several members: MCP server, small .NET service, Rust CLI. A new family is built once by hand, then becomes a blueprint |
+| A shared part with one user is a guess | Abstract only from two consumers | Promotion to a shared package needs two real consumers found by the store, never a prediction |
 | A giant catalogue nobody calls | v0 pre-mortem, point 1 | Brickyard is in the path, not beside it: the guard runs at edit and landing time, and `take` is cheaper for the agent than writing |
 
 ## The five levels
@@ -77,11 +75,11 @@ All verbs are also MCP tools. Output stays token-cheap (v0 check A4 applies to e
 | Writing what already exists | `guard` refuses it, `take` supplies it | share of new parts taken; copy groups over time |
 | Testing what was already proven | a taken part brings its tests; a part's content hash is the key a proof can be looked up by | checks run per landing |
 | Fixing the same bug in five copies | `promote` leaves one copy | copy groups with two or more consumers |
-| A rewrite that starts from zero | `same` and `map` give the list of what to merge and what it is made of | used first on the chargehand consolidation (below) |
+| A rewrite that starts from zero | `same` and `map` give the list of what to merge and what it is made of | used first on a consolidation of two services (below) |
 
-## First job: the chargehand consolidation
+## First job: a consolidation
 
-The rebuild (`workspace: context/ai-setup/audits/2026-12-13-rebuild.md`) needs one queue, one admission gate, one
+The rebuild of those services needs one queue, one admission gate, one
 price table and one router where there are two to four each, spread over C#, TypeScript and Python. That is exactly
 `same` and `map`. Phases B1 to B3 below are ordered so they deliver those two verbs first; the consolidation is the
 test that they are useful.
@@ -90,7 +88,7 @@ test that they are useful.
 
 | Phase | Builds | Check |
 |---|---|---|
-| **B1 Everywhere** | workspace store over many roots; installed on the devbox; MCP server registered in the agent setup; call counting | `brickyard find` from the workspace root returns a known part from each of three different repos, each line naming its repo; the wired check passes |
+| **B1 Everywhere** | workspace store over many roots; installed on the development machine; MCP server registered in the agent setup; call counting | `brickyard find` from the workspace root returns a known part from each of three different repos, each line naming its repo; the wired check passes |
 | **B2 Levels and edges** | `contains`, `calls`, `imports`, `tests` edges; modules from manifests; `map` | on a fixture repo with a known structure, `map` prints exactly the planted modules, units and call edges; a planted test is linked to the part it calls |
 | **B3 Facts and `same`** | facts per part, ranking by facts, `same`, `feature` with entry-point patterns | on the fixture, a part with a test and three callers outranks an untested copy with the same words; `same` groups two planted renamed copies from two roots |
 | **B4 Guard** | edit-time, pre-commit and landing guard with miss receipts | a planted duplicate commit is refused and names the original; the same commit with a receipt passes (v0 phase P2 check) |

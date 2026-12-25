@@ -308,9 +308,9 @@ pub struct CorrelateArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FindingsImportArgs {
-    /// Checker name, for example agent-checks.
+    /// Name of the checker the findings come from.
     source: String,
-    /// JSON from `agent-checks check --format json`, or a raw finding array.
+    /// The checker's JSON report, or a plain array of findings.
     json: String,
     /// Repo name in a workspace store.
     repo: Option<String>,
@@ -446,7 +446,7 @@ pub struct LedgerArgs {
 pub struct NotifyArgs {
     /// Repo name or path prefix; omit for all open high-impact findings.
     target: Option<String>,
-    /// Report what would be filed without calling the board command.
+    /// List what would be filed without running the command.
     dry_run: Option<bool>,
 }
 
@@ -747,7 +747,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Search public repos we did not write, to see how others solved a problem. Use before building something new or choosing an approach, not for our own code (that is find). The best hit of each repo comes first, with commit, licence, topics and a link.",
+        description = "Search public repos you did not write (added with `brickyard references add`), to see how others solved a problem. Use before building something new or choosing an approach, not for your own code (that is find). The best hit of each repo comes first, with commit, licence, topics and a link.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -797,7 +797,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Find existing code parts (functions, methods, types) by what they do. Call this before writing a new function. In query, say what the part should do and add the words its code probably uses (likely function name parts, synonyms of the main verb and noun). One line per part: [repo:]path:lines kind name signature; the repo prefix appears when several repos are indexed. Search every repo of the owner before writing, reuse over rewrite.",
+        description = "Find existing code parts (functions, methods, types) by what they do. Call this before writing a new function. In query, say what the part should do and add the words its code probably uses (likely function name parts, synonyms of the main verb and noun). One line per part: [repo:]path:lines kind name signature; the repo prefix appears when several repos are indexed. It searches every indexed repo: reuse a hit before writing a new one.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -974,14 +974,14 @@ impl Server {
     }
 
     #[tool(
-        description = "List executable codex rules: ID, severity (invariant/policy/preference/fact), check and next step.",
+        description = "List the built-in code checks (the codex): ID, severity (invariant/policy/preference/fact), what each looks for and the next step.",
         input_schema = strict_empty_schema(), annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false))]
     async fn rules(&self) -> String {
         self.with_mentions(&[], |s| Ok(crate::codex::rules_text(s)))
     }
 
     #[tool(
-        description = "Run executable codex checks over a repo, path prefix or whole store. Returns stable-ID findings with facts and one next step; waive a finding only with a recorded reason.",
+        description = "Run the built-in code checks (the codex, see rules) over a repo, path prefix or whole store. Returns stable-ID findings with facts and one next step; waive a finding only with a recorded reason.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1124,7 +1124,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Import findings from another checker, for example `agent-checks check --format json`; stores stable external finding IDs for correlate and findings_list. Does not duplicate the checker's rules.",
+        description = "Import findings from another checker's JSON report; stores stable external finding IDs for correlate and findings_list. Does not duplicate the checker's rules.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1341,7 +1341,7 @@ impl Server {
     }
 
     #[tool(
-        description = "File one board item per new invariant/policy finding; already-filed findings are deduplicated atomically in the store. Runs the configured board shell command; optional scheduled automation calls this only after the rollout measurement.",
+        description = "File each new invariant or policy finding once, in your task tracker, by running the shell command in BRICKYARD_BOARD_CMD. Refuses when that variable is not set.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -1611,7 +1611,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Design index counts by kind, level and source file, plus ui-gate approvals.",
+        description = "Design index counts by kind, level and source file, plus approvals from UI review records.",
         input_schema = strict_empty_schema(), annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false))]
     async fn design_stats(&self) -> String {
         self.with(|s| crate::design::stats(s))
@@ -1736,7 +1736,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Show ui-gate records, verdicts and shots as evidence edges, with fresh/stale status against changed files.",
+        description = "Show UI review records (verdicts and screenshots) of design parts, and whether each screenshot is out of date.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1755,7 +1755,7 @@ impl Server {
 impl ServerHandler for Server {
     fn get_info(&self) -> InitializeResult {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "brickyard: a database of code parts across the owner's repos. Before writing a function, call find with what it should do plus the words its code probably uses; reuse a hit via show. Before grepping or reading a file in ranges: show <path> outlines a file and show takes several names at once, text searches literals under the part around them, callers lists who uses a name and which tests import a module; inside a linked git worktree these and map read the worktree. Before building something new or choosing an approach, call references_find to see how public repos did it. Call rules and audit or context before changing code. Change code through edit, add, replace, rename, delete and move, not hand edits (in a repo with more than one checkout pass `dir`, the absolute path of yours, or an absolute path): they refuse syntax errors, duplicate-shaped parts and unsafe renames/deletes, and answer with changed parts, callers, tests, refreshed index and remaining codex findings. Use claim/claims/release before parallel work and ledger to see what others changed. Plan and apply mechanical campaigns with campaign_plan/campaign_apply (per-tree rollback, proven/unproven labels); prove with proof and file only new high-impact findings with notify. Record bugs with bug_add and investigate them with correlate; import diff-check findings from agent-checks with findings_import instead of duplicating its rules. Group shared root causes with group_create/group_label, import failing tests, coverage and git history with tests_import/coverage_import/history_refresh. Waive a finding only with a recorded reason; invariants must be fixed.",
+            "brickyard: a database of the functions, methods and types in the indexed repos. Before writing a function, call find with what it should do plus the words its code probably uses; reuse a hit via show. Before grepping or reading a file in ranges: show <path> outlines a file and show takes several names at once, text searches literals under the part around them, callers lists who uses a name and which tests import a module; inside a linked git worktree these and map read the worktree. Before building something new or choosing an approach, call references_find to see how public repos did it. Before changing code call rules (the built-in code checks, the codex) and audit or context. Change code through edit, add, replace, rename, delete and move, not hand edits (in a repo with more than one checkout pass `dir`, the absolute path of yours, or an absolute path): they refuse syntax errors, duplicate-shaped parts and unsafe renames/deletes, and answer with changed parts, callers, tests, refreshed index and remaining codex findings. Use claim/claims/release before parallel work and ledger to see what others changed. Plan and apply one rename or clean-up across repos with campaign_plan/campaign_apply (per-tree rollback, proven/unproven labels); prove with proof and file only new high-impact findings with notify. Record bugs with bug_add and investigate them with correlate; import another checker's findings with findings_import. Group shared root causes with group_create/group_label, import failing tests, coverage and git history with tests_import/coverage_import/history_refresh. Waive a finding only with a recorded reason; invariants must be fixed.",
         )
     }
 }
