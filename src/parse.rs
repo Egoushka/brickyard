@@ -1396,6 +1396,110 @@ fn cs_local_decl_binds(n: Node, src: &[u8], old: &str) -> bool {
     false
 }
 
+/// A named value declared outside every function: not a part, but what a reader of a file also looks for.
+#[derive(Debug)]
+pub struct Constant {
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub start_line: usize,
+    pub end_line: usize,
+    /// The source line the declaration starts on.
+    pub text: String,
+}
+
+/// Module-level constants and variables that hold no function (those are parts), in source order. C# has no module
+/// level, so there it is the `const` and `static readonly` fields.
+pub fn constants(lang: Lang, src: &[u8]) -> Vec<Constant> {
+    let mut parser = Parser::new();
+    if parser.set_language(&lang.grammar()).is_err() {
+        return Vec::new();
+    }
+    let Some(tree) = parser.parse(src, None) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut inside = vec![tree.root_node()];
+    while let Some(holder) = inside.pop() {
+        let mut cursor = holder.walk();
+        for n in holder.named_children(&mut cursor) {
+            match (lang, n.kind()) {
+                (Lang::Rust, "const_item" | "static_item") => found.push(n),
+                (Lang::Rust, "mod_item" | "impl_item" | "trait_item" | "declaration_list") => {
+                    inside.push(n)
+                }
+                (Lang::Python, "expression_statement") => {
+                    found.extend(n.named_child(0).filter(|c| c.kind() == "assignment"))
+                }
+                (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "export_statement") => {
+                    inside.push(n)
+                }
+                (
+                    Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
+                    "lexical_declaration" | "variable_declaration",
+                ) => {
+                    let mut c = n.walk();
+                    let plain = n.named_children(&mut c).any(|d| {
+                        d.kind() == "variable_declarator"
+                            && !d.child_by_field_name("value").is_some_and(|v| {
+                                matches!(
+                                    v.kind(),
+                                    "arrow_function" | "function_expression" | "function"
+                                )
+                            })
+                    });
+                    if plain {
+                        found.push(n);
+                    }
+                }
+                (Lang::Go, "const_declaration" | "var_declaration" | "var_spec_list") => {
+                    inside.push(n)
+                }
+                (Lang::Go, "const_spec" | "var_spec") => found.push(n),
+                (
+                    Lang::CSharp,
+                    "namespace_declaration"
+                    | "file_scoped_namespace_declaration"
+                    | "class_declaration"
+                    | "struct_declaration"
+                    | "record_declaration"
+                    | "declaration_list",
+                ) => inside.push(n),
+                (Lang::CSharp, "field_declaration") => {
+                    let mut c = n.walk();
+                    let has: Vec<&str> = n
+                        .children(&mut c)
+                        .filter(|m| m.kind() == "modifier")
+                        .map(|m| text(m, src))
+                        .collect();
+                    if has.contains(&"const")
+                        || (has.contains(&"static") && has.contains(&"readonly"))
+                    {
+                        found.push(n);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    found.sort_by_key(|n| n.start_byte());
+    let lines: Vec<&[u8]> = src.split(|&b| b == b'\n').collect();
+    found
+        .into_iter()
+        .map(|n| {
+            let row = n.start_position().row;
+            Constant {
+                start_byte: n.start_byte(),
+                end_byte: n.end_byte(),
+                start_line: row + 1,
+                end_line: n.end_position().row + 1,
+                text: String::from_utf8_lossy(lines.get(row).copied().unwrap_or_default())
+                    .trim()
+                    .to_string(),
+            }
+        })
+        .collect()
+}
+
 pub fn parse(lang: Lang, src: &[u8]) -> Vec<Part> {
     parse_file(lang, src).parts
 }

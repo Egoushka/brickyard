@@ -52,8 +52,10 @@ pub struct FindArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ShowArgs {
-    /// `[repo:]path:line` from a find result, or a part's (qualified) name.
+    /// `[repo:]path:line` from a find result, a part's (qualified) name, or a file path for its outline.
     at: String,
+    /// More targets to answer in the same call.
+    also: Option<Vec<String>>,
     /// List the file's open codex findings in full, not just their count.
     findings: Option<bool>,
 }
@@ -1225,7 +1227,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Show the current source of one part, by path:line or name. The file's open codex findings are counted in one line; set findings to list them.",
+        description = "Show the current source of one part (by path:line or name), or a file's outline (by path: every part and constant with its lines and signature; use it before reading a file in ranges). `also` answers more targets in the same call. The file's open codex findings are counted in one line; set findings to list them.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1234,8 +1236,11 @@ impl Server {
         )
     )]
     async fn show(&self, Parameters(a): Parameters<ShowArgs>) -> String {
-        self.with_mentions(&[&a.at], |s| {
-            query::show_with(s, &a.at, a.findings.unwrap_or(false))
+        let mut targets = vec![a.at];
+        targets.extend(a.also.unwrap_or_default());
+        let mentions: Vec<&str> = targets.iter().map(String::as_str).collect();
+        self.with_mentions(&mentions, |s| {
+            crate::lookup::show(s, &targets, a.findings.unwrap_or(false))
         })
     }
 

@@ -221,3 +221,78 @@ mod doctor {
         assert!(text.contains("repo root: fail"), "{text}");
     }
 }
+
+#[test]
+fn show_of_a_file_lists_every_part_and_constant_and_map_of_it_stays_short() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |rel: &str, text: &str| {
+        std::fs::create_dir_all(dir.path().join(rel).parent().unwrap()).unwrap();
+        std::fs::write(dir.path().join(rel), text).unwrap();
+    };
+    write(
+        "src/store.py",
+        "LIMIT = 3\n\n\nclass Store:\n    def read(self, key):\n        return key\n\n\ndef load(path):\n    inner = 1\n    return Store().read(path)\n",
+    );
+    write(
+        "web/rail.ts",
+        "export const RAIL_WIDE_PX = 320;\nconst pick = (a: number) => a;\nexport function wide() { const local = 1; return RAIL_WIDE_PX + local; }\n",
+    );
+    write(
+        "src/use.py",
+        "from store import load\n\n\ndef go(f):\n    return f.read(), load(f)\n",
+    );
+    let s = open(dir.path());
+    let one = |at: &str| brickyard::lookup::show(&s, &[at.to_string()], false).unwrap();
+    assert_eq!(
+        one("src/store.py"),
+        "src/store.py  lines 11, parts 3, constants 1\n  1-1 LIMIT = 3\n  4-6 class Store:\n    5-6 def read(self, key):\n  9-11 def load(path):\n"
+    );
+    // The end of a path is enough, and only module-level values are listed.
+    let rail = one("rail.ts");
+    assert!(
+        rail.contains("1-1 export const RAIL_WIDE_PX = 320;"),
+        "{rail}"
+    );
+    assert!(rail.contains("2-2 const pick = (a: number) =>"), "{rail}");
+    assert!(!rail.contains("local"), "{rail}");
+    assert!(one("store.py:5").contains("return key"));
+    let two = brickyard::lookup::show(&s, &["load".into(), "Store.read".into()], false).unwrap();
+    assert!(
+        two.contains("return Store().read(path)") && two.contains("return key"),
+        "{two}"
+    );
+
+    let map = brickyard::graph::map(&s, Some("src/store.py")).unwrap();
+    assert!(map.contains("5-6 def read(self, key):"), "{map}");
+    assert!(map.contains("imported by src/use.py"), "{map}");
+    assert!(
+        map.contains("not listed:") && !map.contains("calls src/"),
+        "{map}"
+    );
+}
+
+#[test]
+fn constants_of_every_language_are_the_module_level_ones() {
+    use brickyard::parse::{Lang, constants};
+    let lines = |lang: Lang, src: &str| -> Vec<String> {
+        constants(lang, src.as_bytes())
+            .into_iter()
+            .map(|c| c.text)
+            .collect()
+    };
+    let rust = "const A: u8 = 1;\nimpl S {\n    const B: u8 = 2;\n    fn f() { const C: u8 = 3; }\n}\nstatic D: u8 = 4;\n";
+    assert_eq!(
+        lines(Lang::Rust, rust),
+        ["const A: u8 = 1;", "const B: u8 = 2;", "static D: u8 = 4;"]
+    );
+    let go = "package p\nconst (\n\tA = 1\n\tB = 2\n)\nvar C = 3\nfunc f() { const d = 4 }\n";
+    assert_eq!(lines(Lang::Go, go), ["A = 1", "B = 2", "var C = 3"]);
+    let cs = "namespace N;\nclass K {\n    public const int A = 1;\n    static readonly string B = \"x\";\n    int c;\n}\n";
+    assert_eq!(
+        lines(Lang::CSharp, cs),
+        [
+            "public const int A = 1;",
+            "static readonly string B = \"x\";"
+        ]
+    );
+}

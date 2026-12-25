@@ -47,9 +47,10 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Print one part's source, by path:line or name.
+    /// Print a part's source (by path:line or name) or a file's outline (by path); several targets at once.
     Show {
-        at: String,
+        #[arg(required = true)]
+        at: Vec<String>,
         /// List the file's open codex findings in full, not just their count.
         #[arg(long)]
         findings: bool,
@@ -628,7 +629,7 @@ fn cli_mentions(cli: &Cli) -> Vec<String> {
         | Cmd::Proof {
             repo: Some(repo), ..
         } => out.push(repo.clone()),
-        Cmd::Show { at, .. } => out.push(at.clone()),
+        Cmd::Show { at, .. } => out.extend(at.iter().cloned()),
         Cmd::Map {
             target: Some(target),
             ..
@@ -802,8 +803,8 @@ fn main() -> Result<()> {
                 query::lines(&hits)
             }
         }
-        Cmd::Show { at, json: true, .. } => pretty(&query::show_parts(&store, &at)?)?,
-        Cmd::Show { at, findings, .. } => query::show_with(&store, &at, findings)?,
+        Cmd::Show { at, json: true, .. } => pretty(&brickyard::lookup::show_parts(&store, &at)?)?,
+        Cmd::Show { at, findings, .. } => brickyard::lookup::show(&store, &at, findings)?,
         Cmd::Dups { all, json: true } => pretty(&query::dups(&store, all)?)?,
         Cmd::Dups { all, .. } => query::dup_lines(&query::dups(&store, all)?),
         Cmd::Stats => query::stats(&store)?,

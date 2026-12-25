@@ -387,7 +387,7 @@ pub fn show_parts(store: &Store, at: &str) -> Result<Vec<Shown>> {
         .collect()
 }
 
-fn split_repo<'a>(store: &Store, at: &'a str) -> (Option<String>, &'a str) {
+pub(crate) fn split_repo<'a>(store: &Store, at: &'a str) -> (Option<String>, &'a str) {
     match at.split_once(':') {
         Some((r, rest)) if !r.is_empty() && store.roots.iter().any(|x| x.name == r) => {
             (Some(r.to_string()), rest)
