@@ -13,6 +13,7 @@ pub mod facts;
 pub mod fresh;
 mod git;
 pub mod graph;
+pub mod indexed;
 pub mod languages;
 pub mod lookup;
 pub mod mcp;

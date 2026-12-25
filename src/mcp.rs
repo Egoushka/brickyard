@@ -35,6 +35,8 @@ pub struct Server {
     store: Mutex<Store>,
     /// Lookups about a linked worktree are answered from it; off when flags chose what to read.
     worktrees: bool,
+    /// What is indexed, when that is not what the caller would expect: said once, ahead of the first answer.
+    note: Mutex<Option<String>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -671,7 +673,11 @@ impl Server {
         let run = refresh.apply(&mut store).and_then(|_| f(&mut store));
         // The server is stopped by a signal as often as not: the backup copy cannot wait for the store to close.
         store.keep_facts();
-        run.unwrap_or_else(|e| format!("error: {e:#}\n"))
+        let out = run.unwrap_or_else(|e| format!("error: {e:#}\n"));
+        match self.note.lock().ok().and_then(|mut n| n.take()) {
+            Some(note) => note + &out,
+            None => out,
+        }
     }
 
     fn with_mentions<F: FnOnce(&mut Store) -> anyhow::Result<String>>(
@@ -735,6 +741,7 @@ impl Server {
         Server {
             store: Mutex::new(store),
             worktrees: false,
+            note: Mutex::new(None),
             tool_router: Self::tool_router(),
         }
     }
@@ -813,7 +820,10 @@ impl Server {
             answered(s, true, |s| {
                 let hits = query::find(s, &a.query, &opts)?;
                 Ok(Answer {
-                    text: query::lines(&hits),
+                    text: match crate::indexed::nothing(s)? {
+                        Some(none) if hits.is_empty() => none,
+                        _ => query::lines(&hits),
+                    },
                     used: query::files_of(&hits),
                     missed: hits.is_empty(),
                 })
@@ -1563,11 +1573,11 @@ impl Server {
     async fn dups(&self, Parameters(a): Parameters<DupsArgs>) -> String {
         let all = a.all.unwrap_or(false);
         self.with(|s| {
-            Ok(query::dup_lines(
-                &query::dups(s, all)?,
-                all,
-                a.page.unwrap_or(1),
-            ))
+            let groups = query::dups(s, all)?;
+            Ok(match crate::indexed::nothing(s)? {
+                Some(none) if groups.is_empty() => none,
+                _ => query::dup_lines(&groups, all, a.page.unwrap_or(1)),
+            })
         })
     }
 
@@ -1753,6 +1763,14 @@ impl ServerHandler for Server {
 pub async fn serve(store: Store, worktrees: bool) -> anyhow::Result<()> {
     let mut server = Server::new(store);
     server.worktrees = worktrees;
+    // `worktrees` is set for a server started without flags: the only one whose roots were picked for it.
+    let named = !worktrees || std::env::var_os("BRICKYARD_MANIFEST").is_some();
+    let note = server
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| crate::indexed::takeover(named, &s.roots));
+    server.note = Mutex::new(note.map(|t| t.note()));
     let service = server.serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;
     Ok(())

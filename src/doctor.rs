@@ -1,10 +1,10 @@
 //! `brickyard doctor`: one paste-able markdown report for a bug report. Prints to stdout and sends nothing anywhere.
 //! Every line goes through [`Redactor`] first: home path, secrets, credentials in URLs, private addresses and host names.
 
-use crate::{languages, parse, store};
+use crate::{indexed, languages, parse, store};
 use rusqlite::{Connection, OpenFlags};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub struct Check {
     pub name: &'static str,
@@ -432,8 +432,48 @@ fn set(v: bool) -> &'static str {
     if v { "set" } else { "unset" }
 }
 
+/// What the commands run here would read. Counts only: a pasted report names no repo.
+fn check_indexed(roots: &[PathBuf], manifest: Option<&Path>) -> Check {
+    let found = store::resolve_roots(roots, manifest);
+    let (ok, detail) = match found {
+        Err(e) => (false, format!("cannot say what to index: {e:#}")),
+        Ok(found) => {
+            let n = found.iter().filter(|r| !r.lazy).count();
+            let s = if n == 1 { "" } else { "s" };
+            let named = !roots.is_empty() || manifest.is_some();
+            let detail = match indexed::takeover(named, &found) {
+                Some(t) if t.includes_here => format!(
+                    "{n} repo{s} from a repos.toml above this folder, this repo among them; `--root .` reads this one only"
+                ),
+                Some(_) => format!(
+                    "{n} repo{s} from a repos.toml above this folder, this repo NOT among them; `--root .` reads this one"
+                ),
+                None if n == 1 => "one folder".to_string(),
+                None => format!("{n} repos"),
+            };
+            (true, detail)
+        }
+    };
+    Check {
+        name: "indexed",
+        ok,
+        detail,
+    }
+}
+
 /// Build the report. Returns the markdown and whether every check passed.
-pub fn report(root: &Path, db: Option<&Path>, facts: Option<&Path>) -> (String, bool) {
+pub fn report(
+    roots: &[PathBuf],
+    db: Option<&Path>,
+    facts: Option<&Path>,
+    manifest: Option<&Path>,
+) -> (String, bool) {
+    let root = roots.first().map_or(Path::new("."), PathBuf::as_path);
+    // The index the other commands would open here, not the one of the current folder alone.
+    let store_file = db.map(Path::to_path_buf).or_else(|| {
+        let found = store::resolve_roots(roots, manifest).ok()?;
+        Some(store::default_db_roots(&found))
+    });
     let environ: Vec<(String, String)> = std::env::vars().collect();
     let home = std::env::var("HOME").ok();
     let redactor = Redactor::new(
@@ -447,7 +487,8 @@ pub fn report(root: &Path, db: Option<&Path>, facts: Option<&Path>) -> (String, 
         check_grammars(),
         check_languages(),
         check_root(root),
-        check_store(root, db),
+        check_indexed(roots, manifest),
+        check_store(root, store_file.as_deref()),
         check_facts(root, db, facts),
     ];
     let mut md = String::new();

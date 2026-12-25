@@ -1066,13 +1066,17 @@ fn main() -> Result<()> {
         return languages(cmd);
     }
     if let Cmd::Doctor = cli.cmd {
-        let root = cli.root.first().cloned().unwrap_or_else(|| ".".into());
         let facts = brickyard::store::resolve(&cli.root, manifest.as_deref())
             .ok()
             .and_then(|(_, used)| used)
             .filter(|_| cli.db.is_none())
             .and_then(|m| brickyard::facts::beside(&m).ok());
-        let (report, ok) = brickyard::doctor::report(&root, cli.db.as_deref(), facts.as_deref());
+        let (report, ok) = brickyard::doctor::report(
+            &cli.root,
+            cli.db.as_deref(),
+            facts.as_deref(),
+            manifest.as_deref(),
+        );
         print!("{report}");
         std::process::exit(if ok { 0 } else { 1 });
     }
@@ -1229,13 +1233,28 @@ fn main() -> Result<()> {
         let rt = tokio::runtime::Runtime::new()?;
         return rt.block_on(brickyard::mcp::serve(store, flagless));
     }
+    let named = !cli.root.is_empty() || manifest.is_some();
+    let takeover = brickyard::indexed::takeover(named, &store.roots);
     if let Cmd::Index { background } = cli.cmd {
         if background {
             brickyard::fresh::background(&mut store)?;
         } else {
             println!("{}", store.refresh()?);
+            if let Some(none) = brickyard::indexed::nothing(&store)? {
+                print!("{none}");
+            }
+            if let Some(t) = &takeover {
+                t.first_time(&store);
+                print!("{}", t.note());
+            }
         }
         return Ok(());
+    }
+    // Said with the first answer, on stderr so JSON stays parseable.
+    if let Some(t) = &takeover
+        && t.first_time(&store)
+    {
+        eprint!("{}", t.note());
     }
     // How much a lookup prints comes from the workspace's size, also when a worktree answers.
     let depth = query::depth(&store)?;
@@ -1295,7 +1314,10 @@ fn main() -> Result<()> {
                     text: if json {
                         pretty(&query::ranked(&hits))?
                     } else {
-                        query::lines(&hits)
+                        match brickyard::indexed::nothing(store)? {
+                            Some(none) if hits.is_empty() => none,
+                            _ => query::lines(&hits),
+                        }
                     },
                     used: query::files_of(&hits),
                     missed: hits.is_empty(),
@@ -1372,7 +1394,13 @@ fn main() -> Result<()> {
         Cmd::Dups {
             all, json: true, ..
         } => pretty(&query::dups(&store, all)?)?,
-        Cmd::Dups { all, page, .. } => query::dup_lines(&query::dups(&store, all)?, all, page),
+        Cmd::Dups { all, page, .. } => {
+            let groups = query::dups(&store, all)?;
+            match brickyard::indexed::nothing(&store)? {
+                Some(none) if groups.is_empty() => none,
+                _ => query::dup_lines(&groups, all, page),
+            }
+        }
         Cmd::Stats => query::stats(&store)?,
         Cmd::Change { file, dry_run } => {
             use std::io::Read;

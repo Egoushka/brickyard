@@ -97,3 +97,67 @@ fn a_reader_that_stops_early_ends_the_listing_quietly() {
     assert!(out.status.success(), "{said}");
     assert!(!said.contains("panicked"), "{said}");
 }
+
+/// Run in `dir` with no `--root`: what is indexed is picked as it is for a new user.
+fn here(dir: &Path, state: &Path, args: &[&str]) -> (String, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_brickyard"))
+        .current_dir(dir)
+        .env("XDG_STATE_HOME", state)
+        .env_remove("BRICKYARD_MANIFEST")
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        String::from_utf8(o.stdout).unwrap(),
+        String::from_utf8(o.stderr).unwrap(),
+    )
+}
+
+#[test]
+fn a_manifest_that_replaces_the_current_repo_is_said() {
+    let ws = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    for repo in ["listed", "mine"] {
+        fs::create_dir_all(ws.path().join(repo)).unwrap();
+        let git = Command::new("git")
+            .args(["init", "-q"])
+            .arg(ws.path().join(repo))
+            .status()
+            .unwrap();
+        assert!(git.success());
+        fs::write(
+            ws.path().join(repo).join("a.py"),
+            format!("def {repo}_entry():\n    return 1\n"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        ws.path().join("repos.toml"),
+        "[[repo]]\nname = \"listed\"\npath = \"listed\"\nstatus = \"active\"\nkind = \"personal\"\n",
+    )
+    .unwrap();
+    let mine = ws.path().join("mine");
+    let (out, err) = here(&mine, state.path(), &["find", "listed entry"]);
+    assert!(out.contains("listed_entry"), "{out}");
+    assert!(err.contains("mine is NOT indexed"), "{err}");
+    let (_, err) = here(&mine, state.path(), &["find", "listed entry"]);
+    assert!(!err.contains("NOT indexed"), "said once: {err}");
+    let (out, _) = here(&mine, state.path(), &["index"]);
+    assert!(out.contains("mine is NOT indexed"), "{out}");
+    let (out, _) = here(&mine, state.path(), &["doctor"]);
+    assert!(out.contains("this repo NOT among them"), "{out}");
+}
+
+#[test]
+fn an_index_with_no_code_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("notes.txt"), "no code here\n").unwrap();
+    for args in [&["index"][..], &["dups"], &["find", "anything"]] {
+        let (out, err) = here(dir.path(), state.path(), args);
+        assert!(out.contains("nothing indexed: "), "{args:?}: {out}{err}");
+    }
+    fs::write(dir.path().join("a.py"), "def one():\n    return 1\n").unwrap();
+    let (out, _) = here(dir.path(), state.path(), &["find", "zzqqxx"]);
+    assert!(out.starts_with("no match"), "{out}");
+}

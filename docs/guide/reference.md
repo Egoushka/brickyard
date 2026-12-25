@@ -47,6 +47,8 @@ brickyard index
 
 Re-indexes files that changed and prints one line, for example `walked 14 reparsed 14 removed 0 parts 108 in 98.8 ms`. It always refreshes, even with `--no-refresh`.
 
+Which folders are read: `--root` if given, else the `--manifest` or `BRICKYARD_MANIFEST` file, else the first `repos.toml` in the current folder or above it, else the current folder. When a `repos.toml` above your repo replaces it, `index`, `doctor` and the first answer say so and whether your repo is among those listed; `brickyard --root PATH` reads only that folder. An index with no code answers `nothing indexed` to `index`, `find` and `dups`.
+
 ### languages
 
 ```bash
