@@ -7,7 +7,7 @@ section: "Get started"
 
 ## Requirements
 
-- A Rust toolchain that supports edition 2024 (Rust 1.85 or newer). CI uses the `stable` toolchain. See [Cargo.toml](../../Cargo.toml).
+- A Rust toolchain that supports edition 2024 and the WebAssembly runtime (Rust 1.95 or newer). CI uses the `stable` toolchain. See [Cargo.toml](../../Cargo.toml).
 - A C compiler. The tree-sitter grammars and the bundled SQLite are compiled from C during the build.
 - `git`, to clone the repository.
 

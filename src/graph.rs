@@ -8,6 +8,7 @@
 //! was found: `exact` (a name resolved inside the same file, or through an import that resolved to one file)
 //! or `by-name` (several parts share the name, or the receiver's type is unknown without a type checker).
 
+use crate::parse::Lang;
 use crate::store::Store;
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -455,8 +456,40 @@ fn resolve_import(cx: &Ctx, from: &str, spec: &str) -> Found {
                 .map(|d| vec![(format!("{d}/"), "by-name")])
                 .unwrap_or_default()
         }
-        _ => Vec::new(),
+        _ => added_import(cx, from, s),
     }
+}
+
+/// An import of an added language. A path that leads from the importer (or the repo's root) to one file is exact;
+/// `a.b.C` is looked for as the end of a path, which is a guess.
+fn added_import(cx: &Ctx, from: &str, spec: &str) -> Found {
+    let ext = from
+        .rsplit('/')
+        .next()
+        .and_then(|leaf| leaf.rsplit_once('.'));
+    let ext = ext.map_or("", |e| e.1);
+    for base in [dir_of(from), ""] {
+        let Some(path) = normalize(&join(base, spec)) else {
+            continue;
+        };
+        for c in [format!("{path}.{ext}"), path] {
+            if c != from && cx.paths.contains(c.as_str()) {
+                return vec![(c, "exact")];
+            }
+        }
+    }
+    if spec.contains('/') || !spec.contains('.') {
+        return Vec::new();
+    }
+    let tail = format!("/{}.{ext}", spec.replace('.', "/"));
+    let mut out: Found = cx
+        .paths
+        .iter()
+        .filter(|p| p.ends_with(&tail) && **p != from)
+        .map(|p| (p.to_string(), "by-name"))
+        .collect();
+    out.sort();
+    out
 }
 
 /// Import specs among `specs` for `from` that resolve to `to`.
@@ -482,13 +515,10 @@ pub fn resolved_import_specs(
 
 /// Calls do not cross languages: a Rust `run()` never reaches a Python `run`.
 pub(crate) fn family(path: &str) -> &'static str {
-    match path.rsplit('.').next().unwrap_or("") {
-        "rs" => "rust",
-        "py" => "python",
-        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => "js",
-        "go" => "go",
-        "cs" => "csharp",
-        _ => "other",
+    match Lang::from_path(path) {
+        Some(Lang::TypeScript | Lang::Tsx | Lang::JavaScript) => "js",
+        Some(lang) => lang.name(),
+        None => "other",
     }
 }
 

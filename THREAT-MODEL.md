@@ -196,6 +196,25 @@ The clone's size is looked at between git's writes, so it can pass the cap by wh
 git follows a server's redirect on its first request, so another host can still send a clone to github.com, with no
 credential of ours. Adding a repo is the owner's choice. The archive is not signed: it is trusted as far as TLS to github.com goes.
 
+## Added languages (untrusted grammars)
+
+A grammar is a third party's compiled parser. It runs as WebAssembly in wasmtime with no imports beyond the C library
+stubs tree-sitter gives it: no files, network, environment or host memory.
+
+- **A swapped download.** Every entry pins a SHA-256; the hash is checked at the fetch and again at each load, before the
+  bytes reach the runtime. Only `https` addresses are fetched, redirects included, and only by `brickyard languages fetch`.
+- **A download without end.** `fetch` gives up on a server that is silent for 30 seconds or a download that takes over
+  10 minutes, and takes at most half the free disk space. A file that is partial or has another hash is deleted.
+- **A broken entry or grammar.** A bad entry is left out and named; the others stay. When a grammar does not load, its
+  files keep the parts they had and are read again once it does.
+- **A repository that brings its own entry.** Configuration is read from `$BRICKYARD_LANGUAGES`, from beside the manifest
+  the user names (`--manifest`, `$BRICKYARD_MANIFEST`) and from the user's configuration directory. A `repos.toml` found on
+  the way up from the current directory brings no languages: a cloned repository can hold one.
+- **A hostile or broken grammar.** It can return wrong parts, or loop and hang the process that parses; no time limit
+  stops it. Added languages do not record syntax errors, and `rename` refuses them.
+- **An entry that claims secret files.** A file whose name marks it as secret (`secrets.sh`, `prod.key`) is never parsed
+  for an added language, and `text` withholds its content as before.
+
 ## Accepted risks
 
 None recorded for this change. Only the owner's words in the security ledger accept a risk.

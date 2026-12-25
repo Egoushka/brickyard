@@ -131,8 +131,9 @@ pub(crate) const WITHHELD: &str = "[withheld: the file's name marks it as secret
 pub(crate) fn secret(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     let parts: Vec<&str> = name.split('.').collect();
-    // Source files are code whatever they are called, and a template is written to be shared.
-    if crate::parse::Lang::from_path(&name).is_some()
+    // Source files are code whatever they are called, and a template is written to be shared. Only compiled-in
+    // languages count: configuration must not open a file this refused.
+    if Lang::compiled_in(&name).is_some()
         || ["example", "sample", "template", "dist"]
             .iter()
             .any(|t| parts.contains(t))
@@ -814,4 +815,56 @@ pub fn search(store: &Store, q: &Search, here: Option<&Path>) -> Result<String> 
     }
     out.push_str(&missed);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::secret;
+
+    /// Fixed on 2026-12-25 from the rule as it stood before languages could be added: names may join this list,
+    /// none may leave it.
+    #[test]
+    fn a_name_once_refused_stays_refused() {
+        for name in [
+            ".env",
+            ".envrc",
+            ".env.local",
+            "prod.env",
+            "app.env.sh",
+            "app.env.yaml",
+            "a/b/.ENV",
+            "server.pem",
+            "server.key",
+            "store.p12",
+            "store.pfx",
+            "putty.ppk",
+            "app.jks",
+            "release.keystore",
+            "prod.tfvars",
+            "infra.tfstate",
+            "id_rsa",
+            "id_dsa",
+            "id_ecdsa",
+            "id_ed25519",
+            "id_ed25519.bak",
+            ".netrc",
+            "_netrc",
+            ".npmrc",
+            ".pypirc",
+            ".git-credentials",
+            ".htpasswd",
+            "kubeconfig",
+            "credentials",
+            "credentials.json",
+            "secrets.sh",
+            "secrets.yaml",
+            "secrets.kt",
+            "secret.toml",
+            ".secrets",
+            "service-account.json",
+            "service-account-prod.json",
+        ] {
+            assert!(secret(name), "{name} would be shown");
+        }
+    }
 }

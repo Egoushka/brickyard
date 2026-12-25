@@ -33,6 +33,7 @@ These work with every command.
 | Variable | Meaning |
 |---|---|
 | `XDG_STATE_HOME` | Base directory of the default store. If unset, `$HOME/.local/state` is used. |
+| `BRICKYARD_LANGUAGES` | File of [added languages](languages.md). Default: `brickyard-languages.toml` beside the manifest named by `--manifest` or `BRICKYARD_MANIFEST`, else `~/.config/brickyard/languages.toml`. |
 | `BRICKYARD_TASTE_LEDGER` | Path to the taste ledger when `--ledger` is not given. |
 | `BRICKYARD_REFERENCES` | Folder of the `references` store and clones. Default: `brickyard/references/` under the state directory. Keep it outside your repositories. |
 
@@ -45,6 +46,16 @@ brickyard index
 ```
 
 Re-indexes files that changed and prints one line, for example `walked 14 reparsed 14 removed 0 parts 108 in 98.8 ms`. It always refreshes, even with `--no-refresh`.
+
+### languages
+
+```bash
+brickyard languages list
+brickyard languages check
+brickyard languages fetch [NAME...]
+```
+
+Lists the [added languages](languages.md), tries each on its sample (exit 1 when one fails) and downloads pinned grammars.
 
 ### JSON output
 

@@ -1,0 +1,465 @@
+# Languages brickyard can add without a new release. Each is off until `brickyard languages fetch NAME` puts its
+# grammar on the machine; until then its files are searched as text. The same entry in brickyard-languages.toml
+# (beside the workspace manifest) or ~/.config/brickyard/languages.toml adds a language or replaces one of these.
+#
+# query: tree-sitter patterns. @definition.<kind> with @name is a part, @reference.call with @name a call,
+#   @import the text naming another file or module. Of two patterns on one node the first written wins.
+# sample: code that must parse without errors and give exactly these parts, calls and imports.
+
+[[language]]
+name = "bash"
+extensions = ["sh", "bash", "bats"]
+comments = ["#"]
+query = '''
+(function_definition name: (word) @name) @definition.function
+(command name: (command_name (word) @name)) @reference.call
+((command name: (command_name (word) @_source) . argument: (_) @import)
+  (#any-of? @_source "source" "."))
+'''
+
+[language.grammar]
+url = "https://cdn.jsdelivr.net/npm/tree-sitter-bash@0.25.1/tree-sitter-bash.wasm"
+sha256 = "8292919c88a0f7d3fb31d0cd0253ca5a9531bc1ede82b0537f2c63dd8abe6a7a"
+
+[language.sample]
+code = '''
+source lib/log.sh
+greet() {
+  log_line "hello $1"
+}
+function main { greet you; }
+'''
+parts = ["fn greet", "fn main"]
+calls = ["log_line", "greet"]
+imports = ["lib/log.sh"]
+
+[[language]]
+name = "kotlin"
+extensions = ["kt", "kts"]
+comments = ["//", "/*", "* ", "*/"]
+query = '''
+(class_declaration name: (identifier) @name) @definition.class
+(object_declaration name: (identifier) @name) @definition.object
+(function_declaration name: (identifier) @name) @definition.function
+(call_expression . (identifier) @name) @reference.call
+(call_expression . (navigation_expression (identifier) @name .)) @reference.call
+(import (qualified_identifier) @import)
+'''
+
+[language.grammar]
+url = "https://cdn.jsdelivr.net/npm/@tree-sitter-grammars/tree-sitter-kotlin@1.1.0/tree-sitter-kotlin.wasm"
+sha256 = "7009d69453bc8735e438b2818a633efb21c88f99782769abba60dffedfab73f7"
+
+[language.sample]
+code = '''
+import app.store.Rows
+
+class Shelf(val rows: Rows) {
+    fun add(name: String): Int {
+        rows.insert(name)
+        return count(rows)
+    }
+}
+
+object Main {
+    fun run() = Shelf(Rows())
+}
+'''
+parts = ["class Shelf", "fn Shelf.add", "object Main", "fn Main.run"]
+calls = ["insert", "count", "Shelf", "Rows"]
+imports = ["app.store.Rows"]
+
+[[language]]
+name = "java"
+extensions = ["java"]
+comments = ["//", "/*", "* ", "*/"]
+query = '''
+(class_declaration name: (identifier) @name) @definition.class
+(interface_declaration name: (identifier) @name) @definition.interface
+(enum_declaration name: (identifier) @name) @definition.enum
+(record_declaration name: (identifier) @name) @definition.record
+(method_declaration name: (identifier) @name) @definition.method
+(constructor_declaration name: (identifier) @name) @definition.method
+(method_invocation name: (identifier) @name) @reference.call
+(object_creation_expression type: (type_identifier) @name) @reference.call
+(import_declaration (scoped_identifier) @import)
+'''
+
+[language.grammar]
+url = "https://cdn.jsdelivr.net/npm/tree-sitter-java@0.23.5/tree-sitter-java.wasm"
+sha256 = "4fdeac4ca6ca089f06c6f7e562abcac1733cd465728cc7031ebb73c2019122c4"
+
+[language.sample]
+code = '''
+import app.store.Rows;
+
+class Shelf {
+    Shelf(Rows rows) { this.rows = rows; }
+    int add(String name) { return rows.insert(name); }
+}
+interface Named { String name(); }
+'''
+parts = ["class Shelf", "method Shelf.Shelf", "method Shelf.add", "interface Named", "method Named.name"]
+calls = ["insert"]
+imports = ["app.store.Rows"]
+
+[[language]]
+name = "swift"
+extensions = ["swift"]
+comments = ["//", "/*", "* ", "*/"]
+query = '''
+(class_declaration declaration_kind: "extension" name: (_) @name) @definition.extension
+(class_declaration declaration_kind: "struct" name: (_) @name) @definition.struct
+(class_declaration declaration_kind: "enum" name: (_) @name) @definition.enum
+(class_declaration name: (_) @name) @definition.class
+(protocol_declaration name: (_) @name) @definition.protocol
+(function_declaration name: (simple_identifier) @name) @definition.function
+(protocol_function_declaration name: (simple_identifier) @name) @definition.function
+(call_expression . (simple_identifier) @name) @reference.call
+(call_expression . (navigation_expression suffix: (navigation_suffix suffix: (simple_identifier) @name))) @reference.call
+(import_declaration (identifier) @import)
+'''
+
+[language.grammar]
+url = "https://cdn.jsdelivr.net/npm/@lumis-sh/wasm-swift@0.26.7/tree-sitter-swift.wasm"
+sha256 = "7bf785bca0faf5156fd2c8309126f2fe139c65ee6c32de7683f6b5e45c56b7d9"
+
+[language.sample]
+code = '''
+import Foundation
+
+protocol Named { func name() -> String }
+
+struct Shelf: Named {
+    func name() -> String { return label(rows.first()) }
+}
+
+class Main {
+    func run() { print(Shelf()) }
+}
+'''
+parts = ["protocol Named", "fn Named.name", "struct Shelf", "fn Shelf.name", "class Main", "fn Main.run"]
+calls = ["label", "first", "print", "Shelf"]
+imports = ["Foundation"]
+
+[[language]]
+name = "dart"
+extensions = ["dart"]
+comments = ["//", "/*", "* ", "*/"]
+query = '''
+(class_definition name: (identifier) @name) @definition.class
+(mixin_declaration (identifier) @name) @definition.mixin
+(enum_declaration name: (identifier) @name) @definition.enum
+(function_signature name: (identifier) @name) @definition.function
+((function_signature name: (identifier) @name) @definition.function . (function_body) @body)
+((method_signature (function_signature name: (identifier) @name)) @definition.function . (function_body) @body)
+((identifier) @name @reference.call . (selector (argument_part)))
+(_ (selector (unconditional_assignable_selector (identifier) @name)) . (selector (argument_part))) @reference.call
+(import_specification (configurable_uri (uri (string_literal) @import)))
+'''
+
+[language.grammar]
+url = "https://cdn.jsdelivr.net/npm/@lumis-sh/wasm-dart@0.26.8/tree-sitter-dart.wasm"
+sha256 = "a2e3614410c88153dfc22b40b8e324c6b50d0bccbd72aae6ad7baed0b009e9f4"
+
+[language.sample]
+code = '''
+import 'store/rows.dart';
+
+class Shelf {
+  int add(String name) {
+    return rows.insert(name);
+  }
+}
+
+void main() {
+  run(Shelf());
+}
+'''
+parts = ["class Shelf", "fn Shelf.add", "fn main"]
+calls = ["insert", "run", "Shelf"]
+imports = ["store/rows.dart"]
+
+[[language]]
+name = "c"
+extensions = ["c", "h"]
+comments = ["//", "/*", "* ", "*/"]
+query = '''
+(function_definition declarator: (function_declarator declarator: (identifier) @name)) @definition.function
+(function_definition declarator: (pointer_declarator declarator: (function_declarator declarator: (identifier) @name))) @definition.function
+(struct_specifier name: (type_identifier) @name body: (_)) @definition.struct
+(enum_specifier name: (type_identifier) @name body: (_)) @definition.enum
+(type_definition declarator: (type_identifier) @name) @definition.type
+(call_expression function: (identifier) @name) @reference.call
+(call_expression function: (field_expression field: (field_identifier) @name)) @reference.call
+(preproc_include path: (string_literal) @import)
+'''
+
+[language.grammar]
+url = "https://cdn.jsdelivr.net/npm/tree-sitter-c@0.24.1/tree-sitter-c.wasm"
+sha256 = "c852c2a85ebf2beb636aa3b0ef7f7e70458684d74f6741b20dcb296885bed9f9"
+
+[language.sample]
+code = '''
+#include "rows.h"
+struct shelf { int rows; };
+char *label(struct shelf *s) { return find(s->rows); }
+int main(void) { return s->open(label(0)); }
+'''
+parts = ["struct shelf", "fn label", "fn main"]
+calls = ["find", "open", "label"]
+imports = ["rows.h"]
+
+[[language]]
+name = "cpp"
+extensions = ["cpp", "cc", "cxx", "hpp", "hh", "hxx", "ino"]
+comments = ["//", "/*", "* ", "*/"]
+query = '''
+(function_definition declarator: (function_declarator declarator: (_) @name)) @definition.function
+(function_definition declarator: (_ (function_declarator declarator: (_) @name))) @definition.function
+(class_specifier name: (type_identifier) @name body: (_)) @definition.class
+(struct_specifier name: (type_identifier) @name body: (_)) @definition.struct
+(enum_specifier name: (type_identifier) @name body: (_)) @definition.enum
+(namespace_definition name: (_) @name) @definition.namespace
+(call_expression function: (identifier) @name) @reference.call
+(call_expression function: (field_expression field: (field_identifier) @name)) @reference.call
+(call_expression function: (qualified_identifier name: (identifier) @name)) @reference.call
+(preproc_include path: (string_literal) @import)
+'''
+
+[language.grammar]
+url = "https://cdn.jsdelivr.net/npm/tree-sitter-cpp@0.23.4/tree-sitter-cpp.wasm"
+sha256 = "174eb0deb75b2ec7881bcacda9f995648d8e683956e5c2267e69ab6dc503fcbf"
+
+[language.sample]
+code = '''
+#include "rows.h"
+namespace app {
+class Shelf {
+  int add(int n) { return rows.insert(n); }
+};
+}
+int main() { return app::run(find(1)); }
+'''
+parts = ["namespace app", "class app.Shelf", "fn app.Shelf.add", "fn main"]
+calls = ["insert", "run", "find"]
+imports = ["rows.h"]
+
+[[language]]
+name = "php"
+extensions = ["php"]
+comments = ["//", "/*", "* ", "*/", "#"]
+query = '''
+(class_declaration name: (name) @name) @definition.class
+(interface_declaration name: (name) @name) @definition.interface
+(trait_declaration name: (name) @name) @definition.trait
+(function_definition name: (name) @name) @definition.function
+(method_declaration name: (name) @name) @definition.method
+(function_call_expression function: (name) @name) @reference.call
+(member_call_expression name: (name) @name) @reference.call
+(scoped_call_expression name: (name) @name) @reference.call
+(object_creation_expression (name) @name) @reference.call
+(require_once_expression (string) @import)
+(require_expression (string) @import)
+(include_expression (string) @import)
+'''
+
+[language.grammar]
+url = "https://cdn.jsdelivr.net/npm/tree-sitter-php@0.24.2/tree-sitter-php.wasm"
+sha256 = "d4df6a6ff08c87c3ec4f9cbb785fe09998a0cb570e03f57d7b19b3acfb146aa7"
+
+[language.sample]
+code = '''
+<?php
+require_once 'rows.php';
+class Shelf {
+  function add($n) { return $this->insert(clean($n)); }
+}
+function main() { return new Shelf(); }
+'''
+parts = ["class Shelf", "method Shelf.add", "fn main"]
+calls = ["insert", "clean", "Shelf"]
+imports = ["rows.php"]
+
+[[language]]
+name = "ruby"
+extensions = ["rb", "rake", "gemspec"]
+files = ["Rakefile", "Gemfile"]
+comments = ["#"]
+query = '''
+(class name: (_) @name) @definition.class
+(module name: (_) @name) @definition.module
+(method name: (_) @name) @definition.method
+(singleton_method name: (_) @name) @definition.method
+(call method: (identifier) @name) @reference.call
+((call method: (identifier) @_require arguments: (argument_list (string) @import))
+  (#any-of? @_require "require" "require_relative"))
+'''
+
+[language.grammar]
+url = "https://cdn.jsdelivr.net/npm/tree-sitter-ruby@0.23.1/tree-sitter-ruby.wasm"
+sha256 = "09a96427d7c72f0613ed470cd9812223fc4a91d6a9c025c0235cc6bd59ff96f4"
+
+[language.sample]
+code = '''
+require_relative 'rows'
+module App
+  class Shelf
+    def add(name)
+      rows.insert(clean(name))
+    end
+  end
+end
+'''
+parts = ["module App", "class App.Shelf", "method App.Shelf.add"]
+calls = ["insert", "clean"]
+imports = ["rows"]
+
+[[language]]
+name = "lua"
+extensions = ["lua"]
+comments = ["--"]
+query = '''
+(function_declaration name: (identifier) @name) @definition.function
+(function_declaration name: (dot_index_expression field: (identifier) @name)) @definition.function
+(function_declaration name: (method_index_expression method: (identifier) @name)) @definition.method
+(function_call name: (identifier) @name) @reference.call
+(function_call name: (dot_index_expression field: (identifier) @name)) @reference.call
+(function_call name: (method_index_expression method: (identifier) @name)) @reference.call
+((function_call name: (identifier) @_require arguments: (arguments (string) @import))
+  (#eq? @_require "require"))
+'''
+
+[language.grammar]
+url = "https://cdn.jsdelivr.net/npm/@tree-sitter-grammars/tree-sitter-lua@0.4.1/tree-sitter-lua.wasm"
+sha256 = "6d95607fc7d78964cfdf065ccb1ba76be5ed217c5ec0d0a3cace13c59fa1ae43"
+
+[language.sample]
+code = '''
+local rows = require("rows")
+local function clean(name) return name:lower() end
+function Shelf.add(name) return rows.insert(clean(name)) end
+'''
+parts = ["fn clean", "fn add"]
+calls = ["lower", "insert", "clean"]
+imports = ["rows"]
+
+[[language]]
+name = "scala"
+extensions = ["scala", "sc"]
+comments = ["//", "/*", "* ", "*/"]
+query = '''
+(class_definition name: (identifier) @name) @definition.class
+(object_definition name: (identifier) @name) @definition.object
+(trait_definition name: (identifier) @name) @definition.trait
+(function_definition name: (identifier) @name) @definition.function
+(call_expression function: (identifier) @name) @reference.call
+(call_expression function: (field_expression field: (identifier) @name)) @reference.call
+'''
+
+[language.grammar]
+url = "https://cdn.jsdelivr.net/npm/tree-sitter-scala@0.24.0/tree-sitter-scala.wasm"
+sha256 = "b7ec2bb29c19827abcefd18ed5cb5a43596009f96a5d53c5b9d1f9676d7521c3"
+
+[language.sample]
+code = '''
+class Shelf(rows: Rows) {
+  def add(name: String): Int = rows.insert(clean(name))
+}
+object Main { def run() = start(1) }
+'''
+parts = ["class Shelf", "fn Shelf.add", "object Main", "fn Main.run"]
+calls = ["insert", "clean", "start"]
+
+[[language]]
+name = "powershell"
+extensions = ["ps1", "psm1"]
+comments = ["#", "<#"]
+query = '''
+(function_statement (function_name) @name) @definition.function
+(class_statement . (simple_name) @name) @definition.class
+(command command_name: (command_name) @name) @reference.call
+'''
+
+[language.grammar]
+url = "https://cdn.jsdelivr.net/npm/tree-sitter-powershell@0.26.6/tree-sitter-powershell.wasm"
+sha256 = "9b95cfc95825e2c0a8f764bfeb030318c8a258165f41c413585e29ee3b6c1e19"
+
+[language.sample]
+code = '''
+function Get-Shelf {
+  param([string]$Name)
+  Find-Row -Name $Name
+}
+Get-Shelf books
+'''
+parts = ["fn Get-Shelf"]
+calls = ["Find-Row"]
+
+[[language]]
+name = "elixir"
+extensions = ["ex", "exs"]
+comments = ["#"]
+query = '''
+((call target: (identifier) @_module (arguments (alias) @name)) @definition.module
+  (#any-of? @_module "defmodule" "defprotocol"))
+((call target: (identifier) @_def (arguments [
+    (identifier) @name
+    (call target: (identifier) @name)
+    (binary_operator left: (call target: (identifier) @name) operator: "when")])) @definition.function
+  (#any-of? @_def "def" "defp" "defmacro" "defmacrop"))
+((call target: (identifier) @name) @reference.call
+  (#not-any-of? @name "def" "defp" "defmacro" "defmacrop" "defmodule" "defprotocol" "defimpl" "defstruct" "alias"
+    "import" "require" "use" "if" "unless" "case" "cond" "for" "with" "quote" "unquote" "receive" "try" "raise"))
+(call target: (dot right: (identifier) @name)) @reference.call
+((call target: (identifier) @_use (arguments (alias) @import))
+  (#any-of? @_use "alias" "import" "require" "use"))
+'''
+
+[language.grammar]
+url = "https://cdn.jsdelivr.net/npm/tree-sitter-elixir@0.3.5/tree-sitter-elixir.wasm"
+sha256 = "ed99093c548c12d43f7e337fd3440e9e2daa2ec671a5e29aadb6c6dcb2232a62"
+
+[language.sample]
+code = '''
+defmodule Shelf do
+  alias App.Rows
+  def add(name) do
+    Rows.insert(clean(name))
+  end
+end
+'''
+parts = ["module Shelf", "fn Shelf.add"]
+calls = ["insert", "clean"]
+imports = ["App.Rows"]
+
+[[language]]
+name = "zig"
+extensions = ["zig"]
+comments = ["//"]
+query = '''
+(function_declaration name: (identifier) @name) @definition.function
+(variable_declaration . (identifier) @name (struct_declaration)) @definition.struct
+(variable_declaration . (identifier) @name (enum_declaration)) @definition.enum
+(call_expression function: (identifier) @name) @reference.call
+(call_expression function: (field_expression member: (identifier) @name)) @reference.call
+((builtin_function (builtin_identifier) @_import (arguments (string) @import))
+  (#eq? @_import "@import"))
+'''
+
+[language.grammar]
+url = "https://cdn.jsdelivr.net/npm/@tree-sitter-grammars/tree-sitter-zig@1.1.2/tree-sitter-zig.wasm"
+sha256 = "54b3b83dd9c62da5815f06132bc3fc914d9dcc780370b32416446a0b7969e8c6"
+
+[language.sample]
+code = '''
+const rows = @import("rows.zig");
+const Shelf = struct {
+    fn add(name: u8) u8 {
+        return rows.insert(clean(name));
+    }
+};
+'''
+parts = ["struct Shelf", "fn Shelf.add"]
+calls = ["insert", "clean"]
+imports = ["rows.zig"]

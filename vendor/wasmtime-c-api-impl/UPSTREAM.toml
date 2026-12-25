@@ -1,0 +1,6 @@
+# What this copy was taken from. tests/vendor.rs checks it against Cargo.lock and the files.
+version = "48.0.12"
+# The crates.io checksum of wasmtime-c-api-impl-48.0.12.crate.
+crate_sha256 = "abc1daba12a9d2f7315d2b6c6e072fced2bf72cbb5a80baaed27c573e2aef3fb"
+# Cargo.toml, include/ and src/ as released; tests/vendor.rs prints the value of a new copy.
+files_sha256 = "240ad0a148f7ab83137569fd9ef45f281fb5345dd3d1f1789483614ac450bf6a"

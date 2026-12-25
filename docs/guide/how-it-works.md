@@ -7,7 +7,7 @@ section: "Concepts"
 
 ## Parts
 
-Brickyard walks the repository and parses each source file with tree-sitter. Every definition becomes a part with a path, a line range, a kind, a qualified name, a signature and its doc comment. The kinds are `fn`, `method`, `class`, `struct`, `trait`, `interface`, `type`, `enum` and `impl`.
+Brickyard walks the repository and parses each source file with tree-sitter. Every definition becomes a part with a path, a line range, a kind, a qualified name, a signature and its doc comment. The kinds are `fn`, `method`, `class`, `struct`, `trait`, `interface`, `type`, `enum` and `impl`. [Added languages](languages.md) bring their own kinds. A text file without a parser has no parts, but `text` searches it.
 
 These file extensions are read:
 

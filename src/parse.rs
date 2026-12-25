@@ -1,6 +1,7 @@
 //! Tree-sitter parsing: one source file in, its parts (definitions) out.
 
-use tree_sitter::{Language, Node, Parser};
+use crate::languages::{self, Def};
+use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator, Tree};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -11,11 +12,23 @@ pub enum Lang {
     JavaScript,
     Go,
     CSharp,
+    /// A language a configuration entry defines.
+    Added(&'static Def),
 }
 
 impl Lang {
     pub fn from_path(path: &str) -> Option<Lang> {
-        let ext = path.rsplit_once('.')?.1;
+        // Adding a language never opens a file whose name says it holds secrets.
+        Lang::compiled_in(path)
+            .or_else(|| languages::of(path).filter(|_| !crate::text::secret(path)))
+    }
+
+    pub(crate) fn compiled_in(path: &str) -> Option<Lang> {
+        path.rsplit_once('.')
+            .and_then(|(_, ext)| Lang::built_in_for(ext))
+    }
+
+    pub(crate) fn built_in_for(ext: &str) -> Option<Lang> {
         Some(match ext {
             "rs" => Lang::Rust,
             "py" | "pyi" => Lang::Python,
@@ -36,9 +49,23 @@ impl Lang {
             Lang::JavaScript => "javascript",
             Lang::Go => "go",
             Lang::CSharp => "csharp",
+            Lang::Added(def) => def.name,
         }
     }
 
+    pub(crate) fn built_in(name: &str) -> Option<Lang> {
+        Lang::ALL.into_iter().find(|l| l.name() == name)
+    }
+
+    /// What a file parsed by an added language was parsed with; a built-in one has none.
+    pub(crate) fn revision(self) -> Option<&'static str> {
+        match self {
+            Lang::Added(def) => Some(&def.revision),
+            _ => None,
+        }
+    }
+
+    /// The languages compiled in.
     pub const ALL: [Lang; 7] = [
         Lang::Rust,
         Lang::Python,
@@ -51,11 +78,13 @@ impl Lang {
 
     /// Whether the compiled-in grammar can be loaded into a parser.
     pub fn grammar_loads(self) -> bool {
-        Parser::new().set_language(&self.grammar()).is_ok()
+        self.grammar()
+            .is_some_and(|g| Parser::new().set_language(&g).is_ok())
     }
 
-    fn grammar(self) -> Language {
-        match self {
+    /// The compiled-in grammar; an added language's runs only in the sandbox.
+    fn grammar(self) -> Option<Language> {
+        Some(match self {
             Lang::Rust => tree_sitter_rust::LANGUAGE.into(),
             Lang::Python => tree_sitter_python::LANGUAGE.into(),
             Lang::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
@@ -63,7 +92,8 @@ impl Lang {
             Lang::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
             Lang::Go => tree_sitter_go::LANGUAGE.into(),
             Lang::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
-        }
+            Lang::Added(_) => return None,
+        })
     }
 
     /// Node kind -> part kind, for nodes that define a part.
@@ -155,13 +185,29 @@ pub struct SyntaxError {
     pub text: String,
 }
 
+/// The tree of a compiled-in language.
+fn tree(lang: Lang, src: &[u8]) -> Option<Tree> {
+    let mut parser = Parser::new();
+    parser.set_language(&lang.grammar()?).ok()?;
+    parser.parse(src, None)
+}
+
+/// Syntax errors a change brings in. An added grammar may not know all of its language, so it is believed only
+/// about a file it read without an error before the change.
+pub fn new_errors(lang: Lang, old: &[u8], new: &[u8]) -> Vec<SyntaxError> {
+    if let Lang::Added(def) = lang {
+        let read = |src| languages::with_tree(def, src, |t, _| collect_errors(t.root_node()));
+        return match read(old) {
+            Ok(before) if before.is_empty() => read(new).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+    }
+    errors(lang, new)
+}
+
 /// Syntax errors and missing nodes of a source file.
 pub fn errors(lang: Lang, src: &[u8]) -> Vec<SyntaxError> {
-    let mut parser = Parser::new();
-    if parser.set_language(&lang.grammar()).is_err() {
-        return Vec::new();
-    }
-    let Some(tree) = parser.parse(src, None) else {
+    let Some(tree) = tree(lang, src) else {
         return Vec::new();
     };
     collect_errors(tree.root_node())
@@ -206,9 +252,7 @@ pub fn definition_name_span(
     end: usize,
     old: &str,
 ) -> Option<(usize, usize)> {
-    let mut parser = Parser::new();
-    parser.set_language(&lang.grammar()).ok()?;
-    let tree = parser.parse(src, None)?;
+    let tree = tree(lang, src)?;
     let root = tree.root_node();
     let mut stack = vec![root];
     let mut cursor = root.walk();
@@ -313,11 +357,7 @@ pub fn reference_spans(
     within: Option<(usize, usize)>,
 ) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
-    let mut parser = Parser::new();
-    if parser.set_language(&lang.grammar()).is_err() {
-        return out;
-    }
-    let Some(tree) = parser.parse(src, None) else {
+    let Some(tree) = tree(lang, src) else {
         return out;
     };
     let mut shadow = 0usize;
@@ -387,11 +427,7 @@ fn is_import_node(lang: Lang, n: Node) -> bool {
 /// Import statement bindings of `old` with the specs each statement names.
 pub fn import_bindings(lang: Lang, src: &[u8], old: &str) -> Vec<ImportNames> {
     let mut out = Vec::new();
-    let mut parser = Parser::new();
-    if parser.set_language(&lang.grammar()).is_err() {
-        return out;
-    }
-    let Some(tree) = parser.parse(src, None) else {
+    let Some(tree) = tree(lang, src) else {
         return out;
     };
     let mut stack = vec![tree.root_node()];
@@ -542,6 +578,7 @@ fn scope_shadows(lang: Lang, n: Node, src: &[u8], old: &str) -> bool {
         Lang::Rust => rust_scope_shadows(n, src, old),
         Lang::Go => go_scope_shadows(n, src, old),
         Lang::CSharp => cs_scope_shadows(n, src, old),
+        Lang::Added(_) => false,
     }
 }
 
@@ -1410,11 +1447,7 @@ pub struct Constant {
 /// Module-level constants and variables that hold no function (those are parts), in source order. C# has no module
 /// level, so there it is the `const` and `static readonly` fields.
 pub fn constants(lang: Lang, src: &[u8]) -> Vec<Constant> {
-    let mut parser = Parser::new();
-    if parser.set_language(&lang.grammar()).is_err() {
-        return Vec::new();
-    }
-    let Some(tree) = parser.parse(src, None) else {
+    let Some(tree) = tree(lang, src) else {
         return Vec::new();
     };
     let mut found = Vec::new();
@@ -1504,21 +1537,25 @@ pub fn parse(lang: Lang, src: &[u8]) -> Vec<Part> {
     parse_file(lang, src).parts
 }
 
+/// Nothing when the parser failed; what is stored goes through `try_parse_file`, which tells that from an empty file.
 pub fn parse_file(lang: Lang, src: &[u8]) -> FileParse {
-    let mut parser = Parser::new();
-    if parser.set_language(&lang.grammar()).is_err() {
-        return FileParse::default();
+    try_parse_file(lang, src).unwrap_or_default()
+}
+
+/// None when the grammar did not load or the parser gave up.
+pub fn try_parse_file(lang: Lang, src: &[u8]) -> Option<FileParse> {
+    if let Lang::Added(def) = lang {
+        return languages::with_tree(def, src, |tree, query| read_query(def, tree, query, src))
+            .ok();
     }
-    let Some(tree) = parser.parse(src, None) else {
-        return FileParse::default();
-    };
+    let tree = tree(lang, src)?;
     let mut out = FileParse {
         errors: collect_errors(tree.root_node()),
         ..Default::default()
     };
     let mut scope = Vec::new();
     walk(lang, tree.root_node(), src, &mut scope, &mut out);
-    out
+    Some(out)
 }
 
 fn text<'a>(n: Node, src: &'a [u8]) -> &'a str {
@@ -1744,6 +1781,141 @@ fn callee(f: Node, src: &[u8]) -> Option<Call> {
     }
 }
 
+/// The part kind a query's `@definition.<kind>` names; `function` is the name tags queries use for `fn`.
+fn added_kind(capture: &str) -> Option<&str> {
+    let kind = capture.strip_prefix("definition.")?;
+    Some(if kind == "function" { "fn" } else { kind })
+}
+
+/// A file of an added language, read through its query. Captures follow tree-sitter's tags queries:
+/// `@definition.<kind>` with `@name`, `@reference.call` with `@name`, and `@import`.
+fn read_query(def: &'static Def, tree: &Tree, query: &Query, src: &[u8]) -> FileParse {
+    let mut out = FileParse::default();
+    let names = query.capture_names();
+    // (node, body beside it, name, kind) of definitions.
+    let mut defs: Vec<(Node, Option<Node>, Node, &str)> = Vec::new();
+    let mut calls: Vec<Node> = Vec::new();
+    let mut imports: Vec<Node> = Vec::new();
+    let mut cursor = QueryCursor::new();
+    let mut matches = cursor.matches(query, tree.root_node(), src);
+    while let Some(m) = matches.next() {
+        let captured = |wanted: &str| {
+            m.captures()
+                .iter()
+                .find(|c| names[c.index as usize] == wanted)
+                .map(|c| c.node)
+        };
+        let (name, body) = (captured("name"), captured("body"));
+        for c in m.captures() {
+            let capture = names[c.index as usize];
+            if capture == "import" {
+                imports.push(c.node);
+            } else if let (Some(kind), Some(name)) = (added_kind(capture), name) {
+                defs.push((c.node, body, name, kind));
+            } else if let ("reference.call", Some(name)) = (capture, name) {
+                calls.push(name);
+            }
+        }
+    }
+    // One name is one part: the widest node that defines it.
+    let end = |n: &Node, body: &Option<Node>| body.map_or(n.end_byte(), |b| b.end_byte());
+    defs.sort_by_key(|(n, body, name, _)| {
+        (
+            name.start_byte(),
+            n.start_byte(),
+            std::cmp::Reverse(end(n, body)),
+        )
+    });
+    defs.dedup_by_key(|(_, _, name, _)| name.id());
+    // Outer before inner.
+    defs.sort_by_key(|(n, body, ..)| (n.start_byte(), std::cmp::Reverse(end(n, body))));
+    let defined: std::collections::HashSet<usize> =
+        defs.iter().map(|(_, _, name, _)| name.id()).collect();
+    let mut open: Vec<usize> = Vec::new();
+    for (node, beside, name, kind) in defs {
+        let name = text(name, src).to_string();
+        if name.is_empty() {
+            continue;
+        }
+        while open
+            .last()
+            .is_some_and(|&i| out.parts[i].end_byte <= node.start_byte())
+        {
+            open.pop();
+        }
+        let scope = open.last().map(|&i| out.parts[i].qname.as_str());
+        let qname = scope.map_or(name.clone(), |s| format!("{s}.{name}"));
+        let last = beside.unwrap_or(node);
+        let whole = String::from_utf8_lossy(&src[node.start_byte()..last.end_byte()]);
+        let sig = match beside.or_else(|| node.child_by_field_name("body")) {
+            Some(body) => {
+                String::from_utf8_lossy(&src[node.start_byte()..body.start_byte()]).into_owned()
+            }
+            // No named body: what stands before the block, else the first line.
+            None => match whole.split_once('{') {
+                Some((head, _)) => head.to_string(),
+                None => whole.lines().next().unwrap_or("").to_string(),
+            },
+        };
+        let (chash, shash) = hashes_of(node, beside, src);
+        open.push(out.parts.len());
+        out.parts.push(Part {
+            kind: languages::kind(def, kind),
+            name,
+            qname,
+            sig: collapse(&sig).trim_end_matches(['=', ' ']).to_string(),
+            doc: doc(Lang::Added(def), node, src),
+            start_line: node.start_position().row + 1,
+            end_line: last.end_position().row + 1,
+            start_byte: node.start_byte(),
+            end_byte: last.end_byte(),
+            chash,
+            shash,
+            calls: Vec::new(),
+        });
+    }
+    // Where definitions are macros (Elixir's `def add(x)`), the name defined looks like a call.
+    calls.retain(|n| !defined.contains(&n.id()));
+    calls.sort_by_key(Node::start_byte);
+    for name in calls {
+        let at = name.start_byte();
+        let before = src[..at].trim_ascii_end();
+        let call = Call {
+            name: text(name, src).to_string(),
+            recv: if [b".".as_slice(), b"::", b"->", b"?."]
+                .iter()
+                .any(|m| before.ends_with(m))
+            {
+                "member"
+            } else {
+                "bare"
+            },
+        };
+        let around = out
+            .parts
+            .iter_mut()
+            .rev()
+            .find(|p| p.start_byte <= at && at < p.end_byte);
+        if let Some(p) = around
+            && !p.calls.contains(&call)
+        {
+            p.calls.push(call);
+        }
+    }
+    imports.sort_by_key(Node::start_byte);
+    out.imports = imports
+        .into_iter()
+        .map(|n| {
+            format!(
+                "{}:{}",
+                def.name,
+                text(n, src).trim_matches(['"', '\'', '`', '<', '>'])
+            )
+        })
+        .collect();
+    out
+}
+
 /// Raw import specs a node names; `graph::resolve_import` turns them into files.
 fn import_of(lang: Lang, node: Node, src: &[u8], out: &mut Vec<String>) {
     let unquote = |s: &str| s.trim_matches(['"', '\'', '`']).to_string();
@@ -1871,10 +2043,14 @@ fn doc(lang: Lang, node: Node, src: &[u8]) -> String {
 }
 
 fn hashes(node: Node, src: &[u8]) -> (String, String) {
+    hashes_of(node, None, src)
+}
+
+fn hashes_of(node: Node, beside: Option<Node>, src: &[u8]) -> (String, String) {
     let mut c = blake3::Hasher::new();
     let mut s = blake3::Hasher::new();
     let mut cursor = node.walk();
-    let mut stack = vec![node];
+    let mut stack: Vec<Node> = beside.into_iter().chain([node]).collect();
     while let Some(n) = stack.pop() {
         if is_comment(n) {
             continue;

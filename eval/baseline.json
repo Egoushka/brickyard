@@ -1,6 +1,6 @@
 {
   "cases": 16,
-  "recall_cut": 0.6875,
+  "recall_cut": 0.75,
   "recall_depth": 0.875,
   "misses": [
     "largest_drop",

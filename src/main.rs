@@ -28,6 +28,16 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum LanguagesCmd {
+    /// Each added language, the files it covers and whether its grammar is here.
+    List,
+    /// Try every fetched grammar on its entry's sample; exits 1 when one fails.
+    Check,
+    /// Download the pinned grammars that are not here yet: the named languages, or all of them.
+    Fetch { names: Vec<String> },
+}
+
+#[derive(Subcommand)]
 enum Cmd {
     /// Re-index changed files and print what changed.
     Index {
@@ -267,6 +277,11 @@ enum Cmd {
     Mcp,
     /// Print a redacted, paste-able report for bug reports; exits 1 when a check fails. Sends nothing anywhere.
     Doctor,
+    /// Languages added by configuration: what each covers, whether it works, and getting its grammar.
+    Languages {
+        #[command(subcommand)]
+        cmd: LanguagesCmd,
+    },
     /// Query and render the structured taste ledger.
     Taste {
         #[command(subcommand)]
@@ -803,8 +818,55 @@ fn in_worktree(cli: &mut Cli, workspace: &Store) -> Result<Option<(Store, String
     brickyard::worktree::answering(workspace, here.as_deref(), &mut targets, repo, whole_repo)
 }
 
+fn languages(cmd: &LanguagesCmd) -> Result<()> {
+    use brickyard::languages as added;
+    // The registry has printed each problem by itself.
+    let (source, problems) = added::source();
+    let mut failed = false;
+    if let LanguagesCmd::Fetch { names } = cmd {
+        for (name, got) in added::fetch(names)? {
+            match got {
+                Ok(true) => println!("{name}: fetched, sample parses"),
+                Ok(false) => println!("{name}: already here"),
+                Err(e) => {
+                    failed = true;
+                    println!("{name}: {e:#}");
+                }
+            }
+        }
+    } else {
+        failed = !problems.is_empty();
+        println!(
+            "configuration: {}",
+            source.map_or("none".into(), |p| p.display().to_string())
+        );
+        for s in added::statuses() {
+            failed |= s.problem.is_some();
+            let state = match (&s.problem, s.ready) {
+                (Some(p), _) => p.as_str(),
+                (None, true) => "ready",
+                (None, false) => "not fetched, files are searched as text",
+            };
+            println!("{}  {}  {state}", s.name, s.covers);
+        }
+    }
+    if failed && !matches!(cmd, LanguagesCmd::List) {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let mut cli = Cli::parse();
+    let manifest = cli
+        .manifest
+        .clone()
+        .or_else(|| std::env::var_os("BRICKYARD_MANIFEST").map(PathBuf::from));
+    // Only a manifest named here: one `resolve_roots` finds may be a cloned repo's.
+    brickyard::languages::configure(brickyard::languages::config_path(manifest.as_deref()));
+    if let Cmd::Languages { cmd } = &cli.cmd {
+        return languages(cmd);
+    }
     if let Cmd::Doctor = cli.cmd {
         let root = cli.root.first().cloned().unwrap_or_else(|| ".".into());
         let (report, ok) = brickyard::doctor::report(&root, cli.db.as_deref());
@@ -856,10 +918,6 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    let manifest = cli
-        .manifest
-        .clone()
-        .or_else(|| std::env::var_os("BRICKYARD_MANIFEST").map(PathBuf::from));
     let roots = brickyard::store::resolve_roots(&cli.root, manifest.as_deref())?;
     let mut store = Store::open_roots(roots, cli.db.as_deref())?;
     store.activate_mentions(manifold_mentions);
@@ -1380,7 +1438,12 @@ fn main() -> Result<()> {
             }
             return Ok(());
         }
-        Cmd::Index { .. } | Cmd::Mcp | Cmd::Doctor | Cmd::Taste { .. } | Cmd::References { .. } => {
+        Cmd::Index { .. }
+        | Cmd::Mcp
+        | Cmd::Doctor
+        | Cmd::Languages { .. }
+        | Cmd::Taste { .. }
+        | Cmd::References { .. } => {
             unreachable!("handled above")
         }
     };
