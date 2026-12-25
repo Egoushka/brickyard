@@ -2,7 +2,7 @@
 
 use crate::lookup::place;
 use crate::parse::{self, Lang};
-use crate::store::{Root, Store, base_repo};
+use crate::store::{Root, Store, base_repo, could_not_read, refusal};
 use crate::{git, graph, query, text};
 use anyhow::Result;
 use rayon::prelude::*;
@@ -63,13 +63,16 @@ fn mentions(
     source: &Source,
     word: &str,
     declared: &HashSet<(String, String, usize)>,
-) -> Vec<Caller> {
-    let Ok(bytes) = std::fs::read(&source.full) else {
-        return Vec::new();
+) -> std::io::Result<Vec<Caller>> {
+    let bytes = match std::fs::read(&source.full) {
+        Ok(bytes) => bytes,
+        // Gone since it was listed: nothing in it to miss.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
     };
     let content = String::from_utf8_lossy(&bytes);
     if !content.contains(word) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let lang = Lang::from_path(&source.path);
     let parts = lang.map_or_else(Vec::new, |lang| parse::parse_file(lang, &bytes).parts);
@@ -121,13 +124,15 @@ fn mentions(
             }
         }
     }
-    found.into_values().collect()
+    Ok(found.into_values().collect())
 }
 
-/// Every text file of a root that holds the word, indexed or not. None when the root cannot be read.
-fn holders(root: &Root, left_out: &[PathBuf], word: &str) -> Option<Vec<Source>> {
+/// Every text file of a root that holds the word, indexed or not, and the paths in it that could not be read.
+fn holders(root: &Root, left_out: &[PathBuf], word: &str) -> (Vec<Source>, Vec<String>) {
+    // An empty path names the root itself.
+    let whole = || (Vec::new(), vec![String::new()]);
     if !root.path.is_dir() {
-        return None;
+        return whole();
     }
     let own = |rel: &str| {
         let full = root.path.join(rel);
@@ -137,37 +142,57 @@ fn holders(root: &Root, left_out: &[PathBuf], word: &str) -> Option<Vec<Source>>
     let listed = git::checkout(&root.path)
         .then(|| git::holding(&root.path, word))
         .flatten();
-    let files: Vec<String> = match listed {
-        Some(mut files) => {
+    let (files, mut unread) = match listed {
+        Some((mut files, refused)) => {
             // A new dot file git does not ignore may hold a secret nobody meant to show; a tracked one is code.
             if files.iter().any(|f| hidden(f)) {
-                let tracked: HashSet<String> = git::tracked(&root.path)?.into_iter().collect();
+                let Some(tracked) = git::tracked(&root.path) else {
+                    return whole();
+                };
+                let tracked: HashSet<String> = tracked.into_iter().collect();
                 files.retain(|f| !hidden(f) || tracked.contains(f));
             }
-            files
+            (files, refused)
         }
-        None => ignore::WalkBuilder::new(&root.path)
-            .build()
-            .flatten()
-            .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
-            .filter(|e| std::fs::read(e.path()).is_ok_and(|b| !b.contains(&0)))
-            .map(|e| {
-                let rel = e.path().strip_prefix(&root.path).unwrap_or(e.path());
-                rel.to_string_lossy().replace('\\', "/")
-            })
-            .collect(),
+        None => walked(&root.path),
     };
-    Some(
-        files
-            .into_iter()
-            .filter(|rel| own(rel))
-            .map(|rel| Source {
-                full: root.path.join(&rel),
-                repo: root.name.clone(),
-                path: rel,
-            })
-            .collect(),
-    )
+    unread.retain(|rel| own(rel));
+    let sources = files
+        .into_iter()
+        .filter(|rel| own(rel))
+        .map(|rel| Source {
+            full: root.path.join(&rel),
+            repo: root.name.clone(),
+            path: rel,
+        })
+        .collect();
+    (sources, unread)
+}
+
+/// Without git: the text files under a root, and the paths refused while looking.
+fn walked(root: &Path) -> (Vec<String>, Vec<String>) {
+    let (mut files, mut unread) = (Vec::new(), Vec::new());
+    for entry in ignore::WalkBuilder::new(root).build() {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                unread.extend(refusal(&e, root));
+                continue;
+            }
+        };
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        let rel = entry.path().strip_prefix(root).unwrap_or(entry.path());
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        match std::fs::read(entry.path()) {
+            Ok(bytes) if !bytes.contains(&0) => files.push(rel),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => unread.push(rel),
+        }
+    }
+    (files, unread)
 }
 
 /// Whether the file is no longer what was indexed, so that line numbers taken from the index are off.
@@ -178,8 +203,11 @@ fn changed(store: &Store, repo: &str, path: &str) -> bool {
         |r| r.get(0),
     );
     indexed.is_ok_and(|indexed| {
-        std::fs::read(store.abs(repo, path))
-            .map_or(true, |src| blake3::hash(&src).to_hex()[..32] != indexed)
+        match std::fs::read(store.abs(repo, path)) {
+            Ok(src) => blake3::hash(&src).to_hex()[..32] != indexed,
+            // A file that cannot be read is named as such, not as changed.
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        }
     })
 }
 
@@ -279,17 +307,22 @@ pub fn callers(
         .filter(|r| visible(&r.name))
         .map(|r| (r, store.left_out(r)))
         .collect();
-    let read: Vec<(&str, Option<Vec<Source>>)> = roots
+    let read: Vec<(&str, _)> = roots
         .par_iter()
         .map(|(r, left_out)| (r.name.as_str(), holders(r, left_out, &word)))
         .collect();
-    let unread: Vec<&str> = read
+    let read_roots = read.len();
+    let mut unread: Vec<(String, String)> = store
+        .refused
         .iter()
-        .filter(|(_, s)| s.is_none())
-        .map(|(r, _)| *r)
+        .filter(|(r, _)| visible(r))
+        .cloned()
         .collect();
-    let searched = read.len() - unread.len();
-    let sources: Vec<Source> = read.into_iter().filter_map(|(_, s)| s).flatten().collect();
+    let mut sources: Vec<Source> = Vec::new();
+    for (repo, (held, refused)) in read {
+        sources.extend(held);
+        unread.extend(refused.into_iter().map(|rel| (repo.to_string(), rel)));
+    }
     // Index line numbers of a changed file are off: what the file declares is read from it again.
     let stale: HashSet<(&str, &str)> = defs
         .iter()
@@ -319,10 +352,18 @@ pub fn callers(
                 .map(|l| (d.repo.clone(), d.path.clone(), l)),
         );
     }
-    let mut found: Vec<Caller> = sources
+    let mentioned: Vec<(&Source, std::io::Result<Vec<Caller>>)> = sources
         .par_iter()
-        .flat_map_iter(|s| mentions(s, &word, &declared))
+        .map(|s| (s, mentions(s, &word, &declared)))
         .collect();
+    let mut found: Vec<Caller> = Vec::new();
+    for (source, callers) in mentioned {
+        match callers {
+            Ok(callers) => found.extend(callers),
+            Err(_) => unread.push((source.repo.clone(), source.path.clone())),
+        }
+    }
+    let in_part: HashSet<&str> = unread.iter().map(|(r, _)| r.as_str()).collect();
     // A repo that defines its own part of this name means that one: its lines are counted, not listed.
     let mut theirs = 0;
     found.retain(|c| {
@@ -466,10 +507,11 @@ pub fn callers(
         }
     }
     if ranked.is_empty() && theirs == 0 {
-        writeln!(
-            out,
-            "no other line calls or uses {word} in what was searched"
-        )?;
+        let looked_in = match in_part.is_empty() {
+            true => "what was searched",
+            false => "the files that could be read",
+        };
+        writeln!(out, "no other line calls or uses {word} in {looked_in}")?;
     }
     let exact = ranked.iter().filter(|(r, _)| *r == 0).count();
     let shown = exact.max(budget.min(ranked.len()));
@@ -553,15 +595,22 @@ pub fn callers(
     }
     let what = "git-tracked and new text files, comments not counted";
     match &repo {
-        Some(one) => writeln!(
-            out,
-            "searched: {one} only ({what}); other repos were not: drop --repo"
-        )?,
+        Some(one) => {
+            let part = match in_part.is_empty() {
+                true => "only",
+                false => "only, in part",
+            };
+            writeln!(
+                out,
+                "searched: {one} {part} ({what}); other repos were not: drop --repo"
+            )?
+        }
         None => {
             let copies = store.roots.iter().filter(|r| !visible(&r.name)).count();
-            let among = match searched {
-                1 => String::new(),
-                n => format!("{n} repos, "),
+            let among = match (read_roots.saturating_sub(in_part.len()), in_part.len()) {
+                (1, 0) => String::new(),
+                (full, 0) => format!("{full} repos, "),
+                (full, part) => format!("{full} repos in full and {part} in part, "),
             };
             let also = match copies {
                 0 => String::new(),
@@ -573,8 +622,8 @@ pub fn callers(
             )?;
         }
     }
-    if !unread.is_empty() {
-        writeln!(out, "could not be read: {}", unread.join(", "))?;
-    }
+    out.push_str(&could_not_read(
+        unread.iter().map(|(r, p)| (r.as_str(), p.as_str())),
+    ));
     Ok(out)
 }

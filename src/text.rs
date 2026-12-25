@@ -4,7 +4,7 @@
 use crate::lookup::{inside_root, place};
 use crate::parse::{self, Lang};
 use crate::query;
-use crate::store::{Store, base_repo};
+use crate::store::{Store, base_repo, could_not_read};
 use anyhow::{Result, bail};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashSet};
@@ -50,9 +50,12 @@ pub(crate) fn indexed_files(store: &Store) -> Result<Vec<(String, String)>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn matching(path: &Path, needles: &[String], ignore_case: bool) -> Vec<Line> {
-    let Ok(bytes) = std::fs::read(path) else {
-        return Vec::new();
+fn matching(path: &Path, needles: &[String], ignore_case: bool) -> std::io::Result<Vec<Line>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        // Indexed and since removed: nothing in it to miss.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
     };
     let content = String::from_utf8_lossy(&bytes);
     let fold = |s: &str| {
@@ -64,9 +67,9 @@ fn matching(path: &Path, needles: &[String], ignore_case: bool) -> Vec<Line> {
     };
     let whole = fold(&content);
     if !needles.iter().any(|n| whole.contains(n.as_str())) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    content
+    Ok(content
         .lines()
         .enumerate()
         .filter_map(|(i, text)| {
@@ -85,7 +88,7 @@ fn matching(path: &Path, needles: &[String], ignore_case: bool) -> Vec<Line> {
                 part: None,
             })
         })
-        .collect()
+        .collect())
 }
 
 fn attribute(path: &Path, lines: &mut [Line]) {
@@ -203,18 +206,50 @@ pub fn search(store: &Store, q: &Search, here: Option<&Path>) -> Result<String> 
             (repo, path, full)
         })
         .collect();
-    let mut found: Vec<Matched> = files
+    // What the refresh was refused, inside the paths asked for.
+    let asked = q.path.as_deref().map(|p| path_filter(store, p));
+    let mut unread: Vec<(String, String)> = store
+        .refused
+        .iter()
+        .filter(|(r, _)| match &q.repo {
+            Some(wanted) => r == wanted,
+            None => !r.contains('@') || standing.as_deref() == Some(r.as_str()),
+        })
+        .filter(|(r, p)| {
+            asked.as_ref().is_none_or(|(repo, wanted)| {
+                repo.as_ref().is_none_or(|x| x == r)
+                    && (p.is_empty()
+                        || path_matches(p, wanted)
+                        || wanted.starts_with(&format!("{p}/")))
+            })
+        })
+        .cloned()
+        .collect();
+    let read: Vec<(String, String, std::io::Result<Vec<Line>>)> = files
         .into_par_iter()
-        .filter_map(|(repo, path, full)| {
+        .map(|(repo, path, full)| {
             let lines = matching(&full, &needles, q.ignore_case);
-            (!lines.is_empty()).then(|| Matched {
+            (repo, path, lines)
+        })
+        .collect();
+    let mut found: Vec<Matched> = Vec::new();
+    let mut searched = searched;
+    for (repo, path, lines) in read {
+        match lines {
+            Err(_) => {
+                searched -= 1;
+                unread.push((repo, path));
+            }
+            Ok(lines) if !lines.is_empty() => found.push(Matched {
                 test: crate::graph::is_test(&path, "", ""),
                 repo,
                 path,
                 lines,
-            })
-        })
-        .collect();
+            }),
+            Ok(_) => {}
+        }
+    }
+    let missed = could_not_read(unread.iter().map(|(r, p)| (r.as_str(), p.as_str())));
 
     let mut out = String::new();
     let mut elsewhere: BTreeMap<String, usize> = BTreeMap::new();
@@ -229,7 +264,11 @@ pub fn search(store: &Store, q: &Search, here: Option<&Path>) -> Result<String> 
             }
             found.retain(local);
         } else if !found.is_empty() {
-            writeln!(out, "no match in {mine}; matches in other repos:")?;
+            let part = match unread.iter().any(|(r, _)| base_repo(r) == mine) {
+                true => "'s readable files",
+                false => "",
+            };
+            writeln!(out, "no match in {mine}{part}; matches in other repos:")?;
         }
     }
     let quoted: Vec<String> = q.literals.iter().map(|l| format!("{l:?}")).collect();
@@ -239,6 +278,7 @@ pub fn search(store: &Store, q: &Search, here: Option<&Path>) -> Result<String> 
             out,
             "no match for {quoted} in {searched} indexed files (source, package manifests, design files). Each argument is one literal: pass alternatives as separate arguments."
         )?;
+        out.push_str(&missed);
         return Ok(out);
     }
     found.sort_by_cached_key(|f| {
@@ -320,5 +360,6 @@ pub fn search(store: &Store, q: &Search, here: Option<&Path>) -> Result<String> 
             names.join(", ")
         )?;
     }
+    out.push_str(&missed);
     Ok(out)
 }

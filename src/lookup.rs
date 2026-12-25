@@ -3,8 +3,8 @@
 
 use crate::parse::{self, Lang};
 use crate::query::{self, Shown};
-use crate::store::Store;
-use anyhow::{Context, Result};
+use crate::store::{Store, could_not_read};
+use anyhow::{Context, Result, bail};
 use std::borrow::Cow;
 use std::fmt::Write;
 use std::path::Path;
@@ -165,12 +165,23 @@ pub fn show(store: &Store, targets: &[String], findings: bool) -> Result<String>
     let mut answers = Vec::new();
     for at in targets {
         answers.push(match files_named(store, at)?.as_slice() {
-            [] => query::show_with(store, &indexed_line(store, at)?, findings)?,
+            [] => {
+                let mut answer = query::show_with(store, &indexed_line(store, at)?, findings)?;
+                // A miss is not "no such part" while something could not be looked in.
+                if answer.starts_with("no part at ") {
+                    answer.push_str(&unread(store));
+                }
+                answer
+            }
             [(repo, path)] => outline(store, repo, path)?,
             many => several_files(at, many),
         });
     }
     Ok(answers.join("\n"))
+}
+
+fn unread(store: &Store) -> String {
+    could_not_read(store.refused.iter().map(|(r, p)| (r.as_str(), p.as_str())))
 }
 
 /// `show` as data. A file target lists its parts, without source.
@@ -179,7 +190,11 @@ pub fn show_parts(store: &Store, targets: &[String]) -> Result<Vec<Shown>> {
     for at in targets {
         let files = files_named(store, at)?;
         if files.is_empty() {
-            all.extend(query::show_parts(store, &indexed_line(store, at)?)?);
+            let hits = query::show_parts(store, &indexed_line(store, at)?)?;
+            if hits.is_empty() && !store.refused.is_empty() {
+                bail!("no part at {at}; {}", unread(store).trim_end());
+            }
+            all.extend(hits);
         }
         for (repo, path) in files {
             let mut hits: Vec<_> = query::repo_hits(store, &repo)?
