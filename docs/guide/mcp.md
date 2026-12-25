@@ -9,7 +9,7 @@ section: "Reference"
 
 ```bash
 brickyard mcp --root /path/to/repo
-# or one store across every active personal/infra repo:
+# or one store across every personal/infra repo that is not archived:
 brickyard mcp --manifest /path/to/repos.toml
 ```
 
@@ -55,7 +55,7 @@ CLI only. Output is the same text as the command line prints. If something fails
 | `show` | `at` (required), `also`, `ref`, `findings` | Print parts, files and line ranges: a name, `path`, `path:line`, `path:from-to` or `path:name`. `also` answers more targets in the same call; `ref` reads a commit; codex findings only with `findings`. |
 | `text` | `literals` (required), `repo`, `path`, `ignore_case`, `ref`, `all` | Lines of the git-tracked and new text files that hold any of the literals, under the part, heading or key around each; `ref` searches a commit. |
 | `callers` | `name` (required), `repo`, `all` | Parts that call or use a name, marked `exact` or `by-name` (mentions from other languages and scripts included), and the files (tests apart) that import its module. Ends with what was searched. |
-| `dups` | `all` | Groups of same-shape parts, most duplicated lines first. |
+| `dups` | `all`, `page` | Groups of same-shape parts, most duplicated lines first: totals and one page. |
 | `map` | `target` | Modules, units and imports/calls/tests edges of a repo or path prefix; each edge marked `exact` or `by-name`. |
 | `refresh` | none | Re-index changed files now and report counts. |
 
@@ -80,7 +80,7 @@ guard with a recorded reason; `dry_run` validates and reports without writing.
 | Tool | Arguments | Meaning |
 |---|---|---|
 | `rules` | none | List executable rules with ID, severity (`invariant`, `policy`, `preference`, `fact`), check and next step. |
-| `audit` | `target`, `severity` | Run deterministic checks over a repo, path prefix or the whole store. Returns stable-ID findings with facts and one next step. |
+| `audit` | `target`, `severity`, `page` | Run deterministic checks over a repo, path prefix or the whole store. Returns totals and one page of stable-ID findings with facts and one next step. |
 | `context` | `target` (required) | Compact task/path context: matching rules, related parts and relevant or top open findings. |
 | `waive` | `finding`, `reason`, `until` | Record a waiver with a reason (optional expiry date or epoch). Invariants cannot be waived. |
 

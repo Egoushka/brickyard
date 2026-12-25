@@ -8,13 +8,14 @@ fn write(p: &Path, text: &str) {
     std::fs::write(p, text).unwrap();
 }
 
-/// A manifest with two active repos, one parked repo and one work repo that must stay out.
+/// A manifest with two active repos and one parked, and an archived repo and a work repo that must stay out.
 fn workspace(dir: &Path) {
     write(
         &dir.join("repos.toml"),
         "[[repo]]\nname = \"alpha\"\npath = \"personal/alpha\"\nkind = \"personal\"\nstatus = \"active\"\n\
          [[repo]]\nname = \"beta\"\npath = \"personal/beta\"\nkind = \"infra\"\nstatus = \"active\"\n\
-         [[repo]]\nname = \"old\"\npath = \"personal/old\"\nkind = \"personal\"\nstatus = \"parked\"\n\
+         [[repo]]\nname = \"old\"\npath = \"personal/old\"\nkind = \"personal\"\nstatus = \"archived\"\n\
+         [[repo]]\nname = \"idle\"\npath = \"personal/idle\"\nkind = \"personal\"\nstatus = \"parked\"\n\
          [[repo]]\nname = \"employer\"\npath = \"work/employer\"\nkind = \"work\"\nstatus = \"active\"\n",
     );
     write(
@@ -27,7 +28,11 @@ fn workspace(dir: &Path) {
     );
     write(
         &dir.join("personal/old/x.py"),
-        "def parked_secret_helper():\n    return 1\n",
+        "def archived_secret_helper():\n    return 1\n",
+    );
+    write(
+        &dir.join("personal/idle/z.py"),
+        "def resume_parked_job():\n    return 1\n",
     );
     write(
         &dir.join("work/employer/y.py"),
@@ -51,7 +56,7 @@ fn run(dir: &Path, state: &Path, args: &[&str]) -> String {
 }
 
 #[test]
-fn manifest_find_names_the_repo_on_every_line_and_skips_parked_and_work() {
+fn manifest_find_names_the_repo_on_every_line_and_skips_archived_and_work() {
     let dir = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     workspace(dir.path());
@@ -61,7 +66,7 @@ fn manifest_find_names_the_repo_on_every_line_and_skips_parked_and_work() {
     assert!(a.contains("send_password_reset"), "{a}");
     let b = run(dir.path(), state.path(), &["find", "slugify title"]);
     assert!(b.starts_with("beta:lib/slug.ts:"), "{b}");
-    for hidden in ["parked_secret_helper", "employer_secret_helper"] {
+    for hidden in ["archived_secret_helper", "employer_secret_helper"] {
         let c = run(dir.path(), state.path(), &["find", hidden]);
         assert!(c.contains("no match") || !c.contains(hidden), "{c}");
     }
@@ -90,15 +95,70 @@ fn the_manifests_own_repo_is_indexed_without_any_tree_a_row_names() {
     );
     let own = run(dir.path(), state.path(), &["find", "rank waiting items"]);
     assert!(own.starts_with("base:bin/tool.py:"), "{own}");
-    // an active repo keeps its own name; a parked or employer tree is in no repo, the own one included
+    // an active repo keeps its own name; an archived or employer tree is in no repo, the own one included
     let a = run(dir.path(), state.path(), &["find", "send password reset"]);
     assert!(a.lines().all(|l| l.starts_with("alpha:")), "{a}");
-    for hidden in ["parked_secret_helper", "employer_secret_helper"] {
+    for hidden in ["archived_secret_helper", "employer_secret_helper"] {
         let c = run(dir.path(), state.path(), &["find", hidden]);
         assert!(c.contains("no match") || !c.contains(hidden), "{c}");
     }
     let map = run(dir.path(), state.path(), &["map"]);
     assert!(map.contains("repo base files 1 "), "{map}");
+}
+
+#[test]
+fn every_repo_that_is_not_archived_is_indexed() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    workspace(dir.path());
+    let parked = run(dir.path(), state.path(), &["find", "resume parked job"]);
+    assert!(parked.starts_with("idle:z.py:"), "{parked}");
+    let map = run(dir.path(), state.path(), &["map"]);
+    for name in ["alpha", "beta", "idle"] {
+        assert!(map.contains(&format!("repo {name} files 1 ")), "{map}");
+    }
+    assert!(!map.contains("repo old "), "{map}");
+}
+
+#[test]
+fn nothing_in_the_employer_folder_is_indexed_whatever_a_row_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    workspace(dir.path());
+    let m = dir.path().join("repos.toml");
+    let rows = std::fs::read_to_string(&m).unwrap();
+    // A wrong kind, a path that walks back in, and the manifest's own repo over a folder no row names.
+    write(
+        &m,
+        &format!(
+            "[workspace]\nremote = \"https://example.test/me/base.git\"\n\n{rows}\
+             [[repo]]\nname = \"wrong\"\npath = \"work/wrong\"\nkind = \"personal\"\nstatus = \"active\"\n\
+             [[repo]]\nname = \"around\"\npath = \"personal/../work/around\"\nkind = \"infra\"\nstatus = \"active\"\n"
+        ),
+    );
+    for (folder, name) in [
+        ("work/wrong", "wrong_kind_helper"),
+        ("work/around", "walked_back_helper"),
+        ("work/unlisted", "unlisted_folder_helper"),
+    ] {
+        write(
+            &dir.path().join(folder).join("w.py"),
+            &format!("def {name}():\n    return 1\n"),
+        );
+    }
+    let map = run(dir.path(), state.path(), &["map"]);
+    assert!(
+        !map.contains("repo wrong ") && !map.contains("repo around "),
+        "{map}"
+    );
+    for hidden in [
+        "wrong_kind_helper",
+        "walked_back_helper",
+        "unlisted_folder_helper",
+    ] {
+        let said = run(dir.path(), state.path(), &["find", hidden]);
+        assert!(!said.contains("w.py"), "{said}");
+    }
 }
 
 #[test]
@@ -475,7 +535,7 @@ fn a_file_or_folder_that_cannot_be_read_is_named_and_its_repo_not_counted_as_sea
                 .unwrap_or_else(|| panic!("{case}: no unread line in {out}"));
             assert!(missed.contains(named), "{case}: {out}");
             assert!(!out.contains("in what was searched"), "{case}: {out}");
-            assert!(!out.contains("searched: 2 repos"), "{case}: {out}");
+            assert!(!out.contains("searched: 3 repos"), "{case}: {out}");
             assert!(out.contains("in part"), "{case}: {out}");
 
             let out = run(dir.path(), state.path(), &["text", "only_zq();"]);

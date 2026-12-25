@@ -1014,14 +1014,15 @@ fn finding_line(f: &Finding) -> String {
     line
 }
 
-pub fn render_audit(findings: &[Finding]) -> String {
+/// The totals and one page of the findings, in the order they were given.
+pub fn render_audit(findings: &[Finding], page: usize) -> String {
     if findings.is_empty() {
         return "audit: no findings\n".to_string();
     }
     let count = |sev: Severity| findings.iter().filter(|f| f.severity == sev).count();
     let open = findings.iter().filter(|f| f.waived.is_none()).count();
     let waived = findings.len() - open;
-    let mut out = format!(
+    let summary = format!(
         "audit: {} finding(s) ({} open, {} waived): invariant {}, policy {}, preference {}, fact {}\n",
         findings.len(),
         open,
@@ -1031,10 +1032,15 @@ pub fn render_audit(findings: &[Finding]) -> String {
         count(Severity::Preference),
         count(Severity::Fact)
     );
-    for f in findings {
-        let _ = writeln!(out, "  {}", finding_line(f));
-    }
-    out
+    let lines = findings
+        .iter()
+        .map(|f| format!("  {}", finding_line(f)))
+        .collect();
+    let all = crate::budget::Block {
+        head: String::new(),
+        lines,
+    };
+    crate::budget::paged(&summary, &[all], page)
 }
 
 pub fn rules_text(store: &Store) -> String {

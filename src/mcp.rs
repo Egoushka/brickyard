@@ -149,6 +149,8 @@ pub struct MapArgs {
 pub struct DupsArgs {
     /// List every same-shape group instead of cutting at the largest drop.
     all: Option<bool>,
+    /// Which page of a long answer (from 1).
+    page: Option<usize>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -230,6 +232,8 @@ pub struct AuditArgs {
     target: Option<String>,
     /// Only this severity: invariant, policy, preference or fact.
     severity: Option<String>,
+    /// Which page of a long answer (from 1).
+    page: Option<usize>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -956,11 +960,10 @@ impl Server {
             None => None,
         };
         self.with_mentions(&[a.target.as_deref().unwrap_or("")], |s| {
-            Ok(crate::codex::render_audit(&crate::codex::audit(
-                s,
-                a.target.as_deref(),
-                sev,
-            )?))
+            Ok(crate::codex::render_audit(
+                &crate::codex::audit(s, a.target.as_deref(), sev)?,
+                a.page.unwrap_or(1),
+            ))
         })
     }
 
@@ -1524,7 +1527,14 @@ impl Server {
         )
     )]
     async fn dups(&self, Parameters(a): Parameters<DupsArgs>) -> String {
-        self.with(|s| Ok(query::dup_lines(&query::dups(s, a.all.unwrap_or(false))?)))
+        let all = a.all.unwrap_or(false);
+        self.with(|s| {
+            Ok(query::dup_lines(
+                &query::dups(s, all)?,
+                all,
+                a.page.unwrap_or(1),
+            ))
+        })
     }
 
     #[tool(

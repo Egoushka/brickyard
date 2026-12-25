@@ -18,6 +18,7 @@ codex findings not run: --findings (MCP findings) lists them
 $ show zzqqxx
 no part at zzqqxx
 $ dups --all
+dups: 1 same-shape group(s), 3 duplicated lines
 3 duplicated lines, 2 parts
   billing.py:16-18 fn invoice_total  def invoice_total(lines, tax_rate):
   billing.py:21-23 fn sum_order_lines  def sum_order_lines(items, vat):

@@ -569,23 +569,37 @@ pub fn dups(store: &Store, all: bool) -> Result<Vec<DupGroup>> {
     Ok(groups)
 }
 
-pub fn dup_lines(groups: &[DupGroup]) -> String {
+/// The totals and one page of the groups. `all` says whether `groups` is every group or stops at the largest drop.
+pub fn dup_lines(groups: &[DupGroup], all: bool, page: usize) -> String {
     if groups.is_empty() {
         return "no same-shape parts\n".into();
     }
-    let mut out = String::new();
-    for g in groups {
-        let _ = writeln!(
-            out,
-            "{} duplicated lines, {} parts",
-            g.dup_lines,
-            g.members.len()
-        );
-        for h in &g.members {
-            let _ = writeln!(out, "  {}", h.line());
-        }
-    }
-    out
+    let cut = if all {
+        ""
+    } else {
+        ", cut at the largest drop (--all, MCP all: true, for every group)"
+    };
+    let summary = format!(
+        "dups: {} same-shape group(s), {} duplicated lines{cut}\n",
+        groups.len(),
+        groups.iter().map(|g| g.dup_lines).sum::<i64>()
+    );
+    let blocks: Vec<_> = groups
+        .iter()
+        .map(|g| crate::budget::Block {
+            head: format!(
+                "{} duplicated lines, {} parts",
+                g.dup_lines,
+                g.members.len()
+            ),
+            lines: g
+                .members
+                .iter()
+                .map(|h| format!("  {}", h.line()))
+                .collect(),
+        })
+        .collect();
+    crate::budget::paged(&summary, &blocks, page)
 }
 
 pub fn stats(store: &Store) -> Result<String> {

@@ -197,7 +197,7 @@ fn audit_scope_and_severity_filter_and_waivers_exclude_open_findings() {
         waived.waived.as_deref(),
         Some("covered by integration tests")
     );
-    let rendered = codex::render_audit(&after);
+    let rendered = codex::render_audit(&after, 1);
     assert!(
         rendered.contains("waived: covered by integration tests"),
         "{rendered}"
@@ -359,7 +359,7 @@ fn syntax_error_never_persists_or_prints_source_secrets() {
         &format!("def broken(:\n    api_key = \"{secret}\"\n"),
     );
     let store = open(dir.path());
-    let text = codex::render_audit(&codex::audit(&store, None, None).unwrap());
+    let text = codex::render_audit(&codex::audit(&store, None, None).unwrap(), 1);
     assert!(text.contains("syntax error"), "{text}");
     assert!(
         !text.contains(secret),
@@ -494,4 +494,32 @@ fn rules_list_the_test_smells_an_indexed_repo_defines() {
         text.contains("sleep-in-test [refused]: A fixed sleep. — next: Poll."),
         "{text}"
     );
+}
+
+#[test]
+fn long_audit_and_dups_answers_are_paged_and_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..200 {
+        write(
+            &dir.path().join(format!("copy_{i:03}.py")),
+            "def total_of(rows):\n    out = 0\n    for row in rows:\n        out += row\n    return out\n",
+        );
+        write(
+            &dir.path().join(format!("broken_{i:03}.py")),
+            "def broken(:\n    return 1\n",
+        );
+    }
+    let (_, first) = cli(dir.path(), &["audit"]);
+    assert!(first.len() <= 8_000, "{} characters", first.len());
+    assert!(first.starts_with("audit: "), "{first}");
+    assert!(first.contains("; next: --page 2 "), "{first}");
+    let (_, second) = cli(dir.path(), &["audit", "--page", "2"]);
+    assert!(second.contains("\npage 2 of "), "{second}");
+    assert_ne!(first, second);
+
+    let (ok, dups) = cli(dir.path(), &["dups"]);
+    assert!(ok, "{dups}");
+    assert!(dups.len() <= 8_000, "{} characters", dups.len());
+    assert!(dups.starts_with("dups: "), "{dups}");
+    assert!(dups.contains("; next: --page 2 "), "{dups}");
 }
