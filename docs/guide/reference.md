@@ -89,7 +89,7 @@ brickyard show AT... [--findings]
 brickyard text LITERAL... [--repo NAME] [--path PATH] [-i] [--all]
 ```
 
-Each argument is one literal; a line holding any of them matches. The current content of every indexed file is read (source, package manifests, design files; other files are not searched). Each line comes with its number under `start-end kind qname` of the part around it, or `outside parts`. Without `--repo` the current directory's repo answers when it has a match. Each literal prints at most ceil(sqrt(parts in the store)) lines and very long lines are cut around the match; the last line says what was left out and `--all` prints everything.
+Each argument is one literal; a line holding any of them matches. Put `--` before literals that start with `-`, after the options. The current content of every indexed file is read (source, package manifests, design files; other files are not searched). Each line comes with its number under `start-end kind qname` of the part around it, or `outside parts`. Without `--repo` the current directory's repo answers when it has a match. Each literal prints at most ceil(sqrt(parts in the store)) lines and very long lines are cut around the match; the last line says what was left out and `--all` prints everything.
 
 ### callers
 

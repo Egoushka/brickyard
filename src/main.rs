@@ -52,7 +52,8 @@ enum Cmd {
     },
     /// Lines holding any of the literals, under the part around each: one call for a chain of greps.
     Text {
-        /// Each argument is one literal; give alternatives as separate arguments.
+        /// Each argument is one literal; give alternatives as separate arguments, and put `--` before ones that
+        /// start with `-`.
         #[arg(required = true)]
         literals: Vec<String>,
         /// Only this repo; without it the current directory's repo answers when it has a match.
