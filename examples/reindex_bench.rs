@@ -33,13 +33,6 @@ fn main() -> anyhow::Result<()> {
     let full = store.refresh()?;
     println!("full   {full} (max file {:.2} ms)", full.max_file_ms);
 
-    let mut noop_max = 0f64;
-    for n in 0..NOOP_SAMPLES {
-        let r = store.refresh()?;
-        println!("noop{n}  {r}");
-        noop_max = noop_max.max(r.ms);
-    }
-
     let target = dir.path().join("m50/f5000.rs");
     let edited = format!(
         "{}pub fn edited_part() -> u8 {{ 7 }}\n",
@@ -65,11 +58,16 @@ fn main() -> anyhow::Result<()> {
         solo_max = solo_max.max(r.ms);
     }
 
-    // The edit is sampled as often as the no-op and judged by its fastest run: a busy runner only adds time, so one
-    // slow sample says nothing, while a walk that really costs more than a no-op plus one file is slow in every sample.
+    // No-op and edit take turns, so a runner that slows down halfway slows both: with all no-ops first, a 0.6 ms drift
+    // failed main (2026-12-25). The edit is judged by its fastest run: a busy runner only adds time, so one slow sample
+    // says nothing, while a walk that really costs more than a no-op plus one file is slow in every sample.
     let original = std::fs::read_to_string(&target)?;
+    let mut noop_max = 0f64;
     let mut edit_min = f64::INFINITY;
     for n in 0..NOOP_SAMPLES {
+        let r = store.refresh()?;
+        println!("noop{n}  {r}");
+        noop_max = noop_max.max(r.ms);
         std::fs::write(&target, if n % 2 == 0 { &edited } else { &original })?;
         let edit = store.refresh()?;
         println!("edit{n}  {edit}");
