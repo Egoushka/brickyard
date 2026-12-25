@@ -691,11 +691,13 @@ fn main() -> Result<()> {
             limit,
             json,
         } => {
+            let here = std::env::current_dir()?;
             let opts = query::FindOpts {
                 kind,
                 lang,
                 repo,
                 limit,
+                here: store.repo_at(&here).map(str::to_string),
             };
             let hits = query::find(&store, &words.join(" "), &opts)?;
             if json {

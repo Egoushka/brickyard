@@ -12,3 +12,4 @@ pub mod query;
 pub mod store;
 pub mod taste;
 pub mod triage;
+pub mod words;

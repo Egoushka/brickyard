@@ -49,6 +49,11 @@ impl std::fmt::Display for Refresh {
     }
 }
 
+/// The repo a root belongs to: a worktree root is named `repo@branch`.
+pub(crate) fn base_repo(root: &str) -> &str {
+    root.split('@').next().unwrap_or(root)
+}
+
 /// Bumped when the tables change; an older store is only a cache, so it is dropped and rebuilt.
 const SCHEMA_VERSION: i64 = 15;
 
@@ -733,6 +738,27 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The repo a directory belongs to, a worktree counting as its repo. None outside every root, and at the top of a
+    /// root that holds other roots: there the caller could mean any of them.
+    pub fn repo_at(&self, dir: &Path) -> Option<&str> {
+        let dir = dir.canonicalize().ok()?;
+        let root = self
+            .roots
+            .iter()
+            .filter_map(|r| Some((r, r.path.canonicalize().ok()?)))
+            .filter(|(_, path)| dir.starts_with(path))
+            .max_by_key(|(_, path)| path.components().count());
+        let (root, path) = root?;
+        let holds_others = self
+            .roots
+            .iter()
+            .any(|r| !r.lazy && r.path != root.path && r.path.starts_with(&root.path));
+        if dir == path && holds_others {
+            return None;
+        }
+        Some(base_repo(&root.name))
+    }
+
     /// Whether a lazy root was explicitly activated in this process.
     pub(crate) fn is_activated(&self, name: &str) -> bool {
         self.activated.contains(name)
@@ -1057,16 +1083,11 @@ impl Store {
                         params![id, c.name, c.recv],
                     )?;
                 }
-                let names = format!(
-                    "{} {}",
-                    part.qname,
-                    parse::split_words(&part.qname).join(" ")
-                );
                 tx.execute(
                     "INSERT INTO parts_fts(rowid, names, sig, doc, path) VALUES(?1,?2,?3,?4,?5)",
                     params![
                         id,
-                        names,
+                        crate::words::names(&part.qname),
                         parse::split_words(&part.sig).join(" "),
                         parse::split_words(&part.doc).join(" "),
                         path_words
@@ -1091,6 +1112,12 @@ impl Store {
             .iter()
             .map(|r| (r.name.clone(), r.path.clone()))
             .collect();
+        // The refresh itself is committed: with the lock taken by others the rest stays queued for the next one.
+        if let Err(e) = crate::words::fill(&self.conn, &roots)
+            && !e.downcast_ref::<rusqlite::Error>().is_some_and(is_busy)
+        {
+            return Err(e);
+        }
         crate::design::refresh(
             &mut self.conn,
             &roots,

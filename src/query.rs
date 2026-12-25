@@ -116,7 +116,13 @@ pub struct FindOpts {
     pub lang: Option<String>,
     pub repo: Option<String>,
     pub limit: Option<usize>,
+    /// The repo the caller works in: its parts rank higher, the others stay in the answer.
+    pub here: Option<String>,
 }
+
+/// Measured on 60 questions written without seeing the code (decisions.md, 2026-12-25).
+const HERE: f64 = 1.3;
+const TEST: f64 = 0.6;
 
 // Words that carry no intent in a natural-language query.
 const STOP: &[&str] = &[
@@ -206,15 +212,51 @@ pub fn candidates(store: &Store, query: &str, opts: &FindOpts, n: usize) -> Resu
     if words.is_empty() {
         bail!("no searchable words in {query:?}");
     }
+    // Reordering looks at the full depth, since the best part of this repo can sit below `n`; not beyond it.
+    let pool = n.max(depth(store)?);
+    // Both forms: a whole word counts more than the start of a longer one, and neither hides the other.
     let fts = words
         .iter()
-        .map(|w| format!("\"{w}\"*"))
+        .map(|w| format!("\"{w}\" OR \"{w}\"*"))
         .collect::<Vec<_>>()
         .join(" OR ");
+    // `parts_words` takes over once a refresh has filled it.
+    let (table, rank) = if crate::words::ready(&store.conn)? {
+        ("parts_words", "parts_words, 10.0, 3.0, 2.0, 1.0, 1.0")
+    } else {
+        ("parts_fts", "parts_fts, 10.0, 3.0, 2.0, 1.0")
+    };
+    let mut hits = matching(store, table, rank, fts, opts, pool)?;
+    let wants_tests = words.iter().any(|w| w == "test" || w == "tests");
+    for h in &mut hits {
+        if opts
+            .here
+            .as_ref()
+            .is_some_and(|here| here == crate::store::base_repo(&h.repo))
+        {
+            h.score *= HERE;
+        }
+        if !wants_tests && crate::graph::is_test(&h.path, &h.name, &h.qname) {
+            h.score *= TEST;
+        }
+    }
+    hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+    hits.truncate(n);
+    Ok(hits)
+}
+
+fn matching(
+    store: &Store,
+    table: &str,
+    rank: &str,
+    fts: String,
+    opts: &FindOpts,
+    n: usize,
+) -> Result<Vec<Hit>> {
     let mut sql = format!(
-        "SELECT {HIT_COLS}, -bm25(parts_fts, 10.0, 3.0, 2.0, 1.0) AS s
-         FROM parts_fts JOIN parts p ON p.id = parts_fts.rowid JOIN files f ON f.id = p.file_id
-         WHERE parts_fts MATCH ?1",
+        "SELECT {HIT_COLS}, -bm25({rank}) AS s
+         FROM {table} JOIN parts p ON p.id = {table}.rowid JOIN files f ON f.id = p.file_id
+         WHERE {table} MATCH ?1",
     );
     let mut args: Vec<String> = vec![fts];
     if let Some(k) = &opts.kind {

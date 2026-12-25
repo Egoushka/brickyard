@@ -268,7 +268,7 @@ fn c2_waiver_expiry_and_cli_until() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64
-        + 350;
+        + 3_600_000;
     let (ok, out) = cli_root_env(
         dir.path(),
         state.path(),
@@ -292,7 +292,15 @@ fn c2_waiver_expiry_and_cli_until() {
         .find(|f| f.id == id)
         .unwrap();
     assert_eq!(f.waived.as_deref(), Some("short expiry"));
-    std::thread::sleep(std::time::Duration::from_millis(420));
+    // Move the expiry into the past instead of sleeping past it: a loaded machine can outlast a short one.
+    let moved = store
+        .conn
+        .execute(
+            "UPDATE codex_waivers SET expires_at = 1 WHERE expires_at > 1",
+            [],
+        )
+        .unwrap();
+    assert_eq!(moved, 1);
     let f = codex::audit(&store, None, None)
         .unwrap()
         .into_iter()

@@ -92,7 +92,8 @@ one repo and `brickyard show repo:path:line` takes the same prefix.
 
 ## What it does not do
 
-- It searches words, not meaning: no embeddings. A question phrased in words the code does not use can miss.
+- It searches words, not meaning: no embeddings. It reads the words inside a function and matches other forms of them,
+  but a question phrased in words the code does not use can still miss.
 - It does not run code, so it cannot tell that two differently shaped functions behave the same.
 - It has no server process, web page or UI: the command line and the MCP server are the whole interface.
 - It reads only the six languages above; other files are skipped.

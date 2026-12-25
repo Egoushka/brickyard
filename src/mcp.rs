@@ -563,13 +563,16 @@ impl Server {
         )
     )]
     async fn find(&self, Parameters(a): Parameters<FindArgs>) -> String {
-        let opts = FindOpts {
-            kind: a.kind,
-            lang: a.lang,
-            repo: a.repo,
-            limit: a.limit,
-        };
-        self.with_mentions(&[opts.repo.as_deref().unwrap_or("")], |s| {
+        let mention = a.repo.clone().unwrap_or_default();
+        self.with_mentions(&[&mention], |s| {
+            let here = std::env::current_dir().ok();
+            let opts = FindOpts {
+                kind: a.kind,
+                lang: a.lang,
+                repo: a.repo,
+                limit: a.limit,
+                here: here.and_then(|d| s.repo_at(&d).map(str::to_string)),
+            };
             Ok(query::lines(&query::find(s, &a.query, &opts)?))
         })
     }
