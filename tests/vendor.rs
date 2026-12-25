@@ -44,7 +44,11 @@ fn wasmtime_does_not_move_without_the_vendored_copy() {
         .to_string();
     assert_eq!(copied, recorded, "UPSTREAM.toml does not describe the copy");
     let update = "follow vendor/wasmtime-c-api-impl/README.md to update the copy";
-    assert_eq!(locked("wasmtime"), [recorded.clone()], "{update}");
+    assert_eq!(
+        locked("wasmtime"),
+        std::slice::from_ref(&recorded),
+        "{update}"
+    );
     assert_eq!(locked("wasmtime-c-api-impl"), [recorded], "{update}");
     let patched = lock["package"]
         .as_array()
