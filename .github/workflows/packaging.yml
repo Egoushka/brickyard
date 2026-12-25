@@ -1,0 +1,36 @@
+# What a user of `cargo install` and of the Mac release gets, checked when the dependencies or the vendored crate change.
+name: packaging
+on:
+  pull_request:
+    paths: [Cargo.toml, Cargo.lock, "vendor/**", src/languages.toml, src/languages.rs, .github/workflows/packaging.yml]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  install:
+    # A fork's commit is not in this repository, so `cargo install --git` could not find it.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      REV: ${{ github.event.pull_request.head.sha }}
+      XDG_STATE_HOME: ${{ github.workspace }}/state
+    steps:
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - name: cargo install --git, where CMake fails if called
+        run: |
+          mkdir no-cmake
+          printf '#!/bin/sh\necho "cmake was called" >&2\nexit 1\n' > no-cmake/cmake
+          chmod +x no-cmake/cmake
+          PATH="$PWD/no-cmake:$PATH" cargo install --git "https://github.com/$GITHUB_REPOSITORY" --rev "$REV" --locked --root "$PWD/installed"
+          ls -l installed/bin
+      - name: every shipped grammar downloads, matches its hash and parses its sample
+        run: installed/bin/brickyard languages fetch && installed/bin/brickyard languages check

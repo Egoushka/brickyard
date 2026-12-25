@@ -151,7 +151,7 @@ query = '''
 (mixin_declaration (identifier) @name) @definition.mixin
 (enum_declaration name: (identifier) @name) @definition.enum
 (function_signature name: (identifier) @name) @definition.function
-(_ (identifier) @name . (selector (argument_part))) @reference.call
+((identifier) @name @reference.call . (selector (argument_part)))
 (_ (selector (unconditional_assignable_selector (identifier) @name)) . (selector (argument_part))) @reference.call
 (import_specification (configurable_uri (uri (string_literal) @import)))
 '''
