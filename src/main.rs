@@ -820,10 +820,8 @@ fn in_worktree(cli: &mut Cli, workspace: &Store) -> Result<Option<(Store, String
 
 fn languages(cmd: &LanguagesCmd) -> Result<()> {
     use brickyard::languages as added;
-    let (source, problem) = added::source();
-    if let Some(p) = problem {
-        anyhow::bail!("{p}");
-    }
+    // The registry has printed each problem by itself.
+    let (source, problems) = added::source();
     let mut failed = false;
     if let LanguagesCmd::Fetch { names } = cmd {
         for (name, got) in added::fetch(names)? {
@@ -837,6 +835,7 @@ fn languages(cmd: &LanguagesCmd) -> Result<()> {
             }
         }
     } else {
+        failed = !problems.is_empty();
         println!(
             "configuration: {}",
             source.map_or("none".into(), |p| p.display().to_string())
@@ -863,9 +862,8 @@ fn main() -> Result<()> {
         .manifest
         .clone()
         .or_else(|| std::env::var_os("BRICKYARD_MANIFEST").map(PathBuf::from));
-    // A manifest that cannot be read is reported where the roots are.
-    let in_use = brickyard::store::manifest_in_use(&cli.root, manifest.as_deref()).unwrap_or(None);
-    brickyard::languages::configure(brickyard::languages::config_path(in_use.as_deref()));
+    // Only a manifest named here: one `resolve_roots` finds may be a cloned repo's.
+    brickyard::languages::configure(brickyard::languages::config_path(manifest.as_deref()));
     if let Cmd::Languages { cmd } = &cli.cmd {
         return languages(cmd);
     }

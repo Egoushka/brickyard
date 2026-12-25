@@ -24,7 +24,8 @@ delete the file there named by the entry's hash.
 Brickyard reads the first of these that exists:
 
 1. the file named by `$BRICKYARD_LANGUAGES`
-2. `brickyard-languages.toml` beside the workspace manifest
+2. `brickyard-languages.toml` beside the manifest named by `--manifest` or `$BRICKYARD_MANIFEST`; a `repos.toml` that
+   brickyard finds by itself does not count, because a cloned repo can hold one
 3. `~/.config/brickyard/languages.toml`
 
 ```toml
@@ -57,7 +58,8 @@ calls = ["b"]
 - `sample` must parse without errors and give exactly the listed parts, calls and imports.
 
 `brickyard languages check` tries every entry, and `brickyard doctor` includes the same check. A change to an entry
-reparses its files at the next command.
+reparses its files at the next command. A bad entry is left out and named on stderr and by both checks; the others stay.
+When a grammar does not load, its files keep the parts they had, and every command tries again until it does.
 
 ## Limits
 

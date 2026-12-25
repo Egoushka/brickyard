@@ -96,3 +96,44 @@ fn the_vendored_files_are_the_released_ones() {
         "a released file differs from UPSTREAM.toml"
     );
 }
+
+/// Someone else's code would drown ours in every answer. Git lists its files though `.gitignore` names them, so both
+/// ways into the index are counted: the walk of a full refresh and the git listing of a lookup.
+#[test]
+fn the_index_of_this_repo_leaves_the_vendored_copy_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("index.db");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let count = |like: &str| -> i64 {
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM parts p JOIN files f ON f.id = p.file_id WHERE f.path LIKE ?1",
+                [like],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let mut store = brickyard::store::Store::open(root, Some(&db)).unwrap();
+    store.refresh().unwrap();
+    assert!(count("src/%") > 0);
+    assert_eq!(count("vendor/%"), 0, "by the walk");
+    // One of our files looks changed, so the listing has work to do, which shows that it ran.
+    let stamp = |set: &str| -> i64 {
+        let db = rusqlite::Connection::open(&db).unwrap();
+        db.execute_batch(set).unwrap();
+        db.query_row(
+            "SELECT mtime FROM files WHERE path = 'src/git.rs'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        stamp("UPDATE files SET mtime = 0 WHERE path = 'src/git.rs'"),
+        0
+    );
+    store.sync().unwrap();
+    assert_ne!(stamp(""), 0);
+    assert_eq!(count("vendor/%"), 0, "by the git listing");
+}

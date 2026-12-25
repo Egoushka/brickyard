@@ -1537,21 +1537,25 @@ pub fn parse(lang: Lang, src: &[u8]) -> Vec<Part> {
     parse_file(lang, src).parts
 }
 
+/// Nothing when the parser failed; what is stored goes through `try_parse_file`, which tells that from an empty file.
 pub fn parse_file(lang: Lang, src: &[u8]) -> FileParse {
+    try_parse_file(lang, src).unwrap_or_default()
+}
+
+/// None when the grammar did not load or the parser gave up.
+pub fn try_parse_file(lang: Lang, src: &[u8]) -> Option<FileParse> {
     if let Lang::Added(def) = lang {
         return languages::with_tree(def, src, |tree, query| read_query(def, tree, query, src))
-            .unwrap_or_default();
+            .ok();
     }
-    let Some(tree) = tree(lang, src) else {
-        return FileParse::default();
-    };
+    let tree = tree(lang, src)?;
     let mut out = FileParse {
         errors: collect_errors(tree.root_node()),
         ..Default::default()
     };
     let mut scope = Vec::new();
     walk(lang, tree.root_node(), src, &mut scope, &mut out);
-    out
+    Some(out)
 }
 
 fn text<'a>(n: Node, src: &'a [u8]) -> &'a str {

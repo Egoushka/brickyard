@@ -6,3 +6,6 @@ target/
 
 /target
 .claude/worktrees/
+
+# Tracked all the same: listed so that the index and other search tools leave it out. Changes there need `git add -f`.
+/vendor/

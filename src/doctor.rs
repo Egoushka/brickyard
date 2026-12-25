@@ -310,27 +310,28 @@ fn check_grammars() -> Check {
 }
 
 fn check_languages() -> Check {
-    let (source, problem) = languages::source();
+    let (source, problems) = languages::source();
     let all = languages::statuses();
-    let bad: Vec<String> = all
-        .iter()
-        .filter_map(|s| Some(format!("{}: {}", s.name, s.problem.as_ref()?)))
-        .collect();
+    let mut bad = problems.to_vec();
+    bad.extend(
+        all.iter()
+            .filter_map(|s| Some(format!("{}: {}", s.name, s.problem.as_ref()?))),
+    );
     let ready: Vec<&str> = all.iter().filter(|s| s.ready).map(|s| s.name).collect();
     Check {
         name: "added languages",
-        ok: problem.is_none() && bad.is_empty(),
-        detail: match problem {
-            Some(p) => p.to_string(),
-            None if !bad.is_empty() => bad.join("; "),
-            None => format!(
+        ok: bad.is_empty(),
+        detail: if bad.is_empty() {
+            format!(
                 "{} of {} fetched and tried on their samples{}{}; configuration: {}",
                 ready.len(),
                 all.len(),
                 if ready.is_empty() { "" } else { ": " },
                 ready.join(", "),
                 source.map_or("none".into(), |p| p.display().to_string())
-            ),
+            )
+        } else {
+            bad.join("; ")
         },
     }
 }

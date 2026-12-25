@@ -145,13 +145,22 @@ struct Capped<R> {
     cap: u64,
 }
 
+/// Reads `inner` up to `cap` bytes, a share of `Limit::of_free_space`, and fails beyond.
+pub(crate) fn capped<R: Read>(inner: R, cap: u64) -> impl Read {
+    Capped {
+        inner,
+        read: 0,
+        cap,
+    }
+}
+
 impl<R: Read> Read for Capped<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.inner.read(buf)?;
         self.read += n as u64;
         if self.read > self.cap {
             return Err(io::Error::other(format!(
-                "refused: unpacks to more than {} bytes, half the free disk space",
+                "refused: more than {} bytes, half the free disk space",
                 self.cap
             )));
         }

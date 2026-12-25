@@ -321,29 +321,6 @@ pub fn manifest_roots(manifest: &Path) -> Result<Vec<Root>> {
     Ok(with_worktrees(roots))
 }
 
-/// The nearest `repos.toml` in the current directory or above it that lists something to index.
-fn found_manifest() -> Result<Option<(PathBuf, Vec<Root>)>> {
-    for dir in std::env::current_dir()?.ancestors() {
-        let m = dir.join("repos.toml");
-        if m.is_file() {
-            let r = manifest_roots(&m)?;
-            if !r.is_empty() {
-                return Ok(Some((m, r)));
-            }
-        }
-    }
-    Ok(None)
-}
-
-/// The manifest `resolve_roots` reads for the same arguments.
-pub fn manifest_in_use(roots: &[PathBuf], manifest: Option<&Path>) -> Result<Option<PathBuf>> {
-    match manifest {
-        Some(m) => Ok(Some(m.to_path_buf())),
-        None if roots.is_empty() => Ok(found_manifest()?.map(|(m, _)| m)),
-        None => Ok(None),
-    }
-}
-
 /// Pick what to index: explicit `--root`s win, then `--manifest`, then a `repos.toml` in the current
 /// directory or above it, then the current directory alone.
 pub fn resolve_roots(roots: &[PathBuf], manifest: Option<&Path>) -> Result<Vec<Root>> {
@@ -357,8 +334,15 @@ pub fn resolve_roots(roots: &[PathBuf], manifest: Option<&Path>) -> Result<Vec<R
         }
         return Ok(r);
     }
-    if let Some((_, r)) = found_manifest()? {
-        return Ok(r);
+    let cwd = std::env::current_dir()?;
+    for dir in cwd.ancestors() {
+        let m = dir.join("repos.toml");
+        if m.is_file() {
+            let r = manifest_roots(&m)?;
+            if !r.is_empty() {
+                return Ok(r);
+            }
+        }
     }
     let mut r = plain_roots(&[PathBuf::from(".")])?;
     r[0].name.clear();
@@ -1607,7 +1591,8 @@ fn parse_changed(candidates: Vec<Candidate>, known: &FileRows) -> (Vec<(Parsed, 
             let hash = blake3::hash(&src).to_hex()[..32].to_string();
             let parsed = match known.get(&(repo.clone(), rel.clone())) {
                 Some((_, _, _, h)) if *h == hash => None,
-                _ => Some(parse::parse_file(lang, &src)),
+                // A failed parse writes nothing: the file keeps its parts and counts as unread, so it is tried again.
+                _ => Some(parse::try_parse_file(lang, &src)?),
             };
             let ms = t.elapsed().as_secs_f64() * 1e3;
             let (parts, imports, errors) = parsed

@@ -33,7 +33,7 @@ These work with every command.
 | Variable | Meaning |
 |---|---|
 | `XDG_STATE_HOME` | Base directory of the default store. If unset, `$HOME/.local/state` is used. |
-| `BRICKYARD_LANGUAGES` | File of [added languages](languages.md). Default: `brickyard-languages.toml` beside the workspace manifest, else `~/.config/brickyard/languages.toml`. |
+| `BRICKYARD_LANGUAGES` | File of [added languages](languages.md). Default: `brickyard-languages.toml` beside the manifest named by `--manifest` or `BRICKYARD_MANIFEST`, else `~/.config/brickyard/languages.toml`. |
 | `BRICKYARD_TASTE_LEDGER` | Path to the taste ledger when `--ledger` is not given. |
 | `BRICKYARD_REFERENCES` | Folder of the `references` store and clones. Default: `brickyard/references/` under the state directory. Keep it outside your repositories. |
 

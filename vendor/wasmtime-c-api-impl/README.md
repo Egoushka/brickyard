@@ -15,5 +15,6 @@ without this copy, or when a released file here is edited.
 
 To update: copy `Cargo.toml`, `include/` and `src/` from the new release and `LICENSE` from the matching `wasmtime` crate.
 Compare `build.rs` with upstream's `cmake/install-headers.cmake` and `include/wasmtime/conf.h.in`. Then set the three
-values in `UPSTREAM.toml`; `cargo test --test vendor` prints the hash of the files. Drop the copy when upstream stops
+values in `UPSTREAM.toml`; `cargo test --test vendor` prints the hash of the files. `.gitignore` names
+`vendor/` to keep it out of the index, so stage changes there with `git add -f`. Drop the copy when upstream stops
 calling CMake.
