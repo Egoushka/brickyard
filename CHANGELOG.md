@@ -13,6 +13,10 @@
 
 ### Features
 - **find:** ranks by the words inside a part too, matches other forms of a word, puts the caller's repo first and test code lower
+- **lookups:** `show <path>` outlines a file and `show` takes several targets; `map` on one file prints the outline and imports instead of every edge
+- **lookups:** `text` searches literals in indexed files and reports the part and line; `callers` lists who calls or uses a name and which tests import its module (MCP: 52 tools)
+- **lookups:** `show`, `map`, `text` and `callers` run inside a linked worktree answer from its files and say which root answered
+- **show:** the file's open codex findings are counted in one line; `--findings` (MCP `findings`) lists them
 - **triage:** bug records (`bug add/list/show/close`), external checker findings import (`findings import/list`) and deterministic `correlate` over stack frames, paths, graph edges, duplicate shapes, findings, ledger and failed proofs
 - **root-cause groups:** `group create/add/label/show/list`, candidate/confirmed/rejected labels with proof-key validation, grouping suggestions from shared evidence and `root-cause groups` in `bug show`/`correlate`
 - **fix and regression evidence:** `bug close --part` plus frame-derived part links, clone/worktree path propagation in `correlate`, and regression gaps when no test edge reaches a matched part

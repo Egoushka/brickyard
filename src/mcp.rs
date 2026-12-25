@@ -39,7 +39,8 @@ pub struct Server {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FindArgs {
-    /// What the code does, in plain words or identifiers ("retry with backoff", "parseConfig").
+    /// What the part should do, then the words its code probably uses (likely parts of its name, synonyms of the
+    /// main verb and noun): "refresh git remote state when no watcher runs fetch sync poll update remote tracking".
     query: String,
     /// Only this part kind: fn, method, class, struct, trait, interface, type, enum, impl.
     kind: Option<String>,
@@ -621,7 +622,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Find existing code parts (functions, methods, types) by what they do. Call this before writing a new function. One line per part: [repo:]path:lines kind name signature; the repo prefix appears when several repos are indexed. Search every repo of the owner before writing, reuse over rewrite.",
+        description = "Find existing code parts (functions, methods, types) by what they do. Call this before writing a new function. In query, say what the part should do and add the words its code probably uses (likely function name parts, synonyms of the main verb and noun). One line per part: [repo:]path:lines kind name signature; the repo prefix appears when several repos are indexed. Search every repo of the owner before writing, reuse over rewrite.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1535,7 +1536,7 @@ impl Server {
 impl ServerHandler for Server {
     fn get_info(&self) -> InitializeResult {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "brickyard: a database of code parts across the owner's repos. Before writing a function, call find with what it should do; reuse a hit via show. Call rules and audit or context before changing code. Change code through edit, add, replace, rename, delete and move, not hand edits: they refuse syntax errors, duplicate-shaped parts and unsafe renames/deletes, and answer with changed parts, callers, tests, refreshed index and remaining codex findings. Use claim/claims/release before parallel work and ledger to see what others changed. Plan and apply mechanical campaigns with campaign_plan/campaign_apply (per-tree rollback, proven/unproven labels); prove with proof and file only new high-impact findings with notify. Record bugs with bug_add and investigate them with correlate; import diff-check findings from agent-checks with findings_import instead of duplicating its rules. Group shared root causes with group_create/group_label, import failing tests, coverage and git history with tests_import/coverage_import/history_refresh. Waive a finding only with a recorded reason; invariants must be fixed.",
+            "brickyard: a database of code parts across the owner's repos. Before writing a function, call find with what it should do plus the words its code probably uses; reuse a hit via show. Before grepping or reading a file in ranges: show <path> outlines a file and show takes several names at once, text searches literals under the part around them, callers lists who uses a name and which tests import a module; inside a linked git worktree these and map read the worktree. Call rules and audit or context before changing code. Change code through edit, add, replace, rename, delete and move, not hand edits: they refuse syntax errors, duplicate-shaped parts and unsafe renames/deletes, and answer with changed parts, callers, tests, refreshed index and remaining codex findings. Use claim/claims/release before parallel work and ledger to see what others changed. Plan and apply mechanical campaigns with campaign_plan/campaign_apply (per-tree rollback, proven/unproven labels); prove with proof and file only new high-impact findings with notify. Record bugs with bug_add and investigate them with correlate; import diff-check findings from agent-checks with findings_import instead of duplicating its rules. Group shared root causes with group_create/group_label, import failing tests, coverage and git history with tests_import/coverage_import/history_refresh. Waive a finding only with a recorded reason; invariants must be fixed.",
         )
     }
 }

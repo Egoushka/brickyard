@@ -32,6 +32,9 @@ enum Cmd {
     Index,
     /// Find parts by what they do.
     Find {
+        /// What the part should do, then the words its code probably uses (likely parts of its name, synonyms of
+        /// the main verb and noun): "refresh git remote state when no watcher runs fetch sync poll update remote
+        /// tracking".
         words: Vec<String>,
         #[arg(long)]
         kind: Option<String>,
