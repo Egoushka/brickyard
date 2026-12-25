@@ -178,7 +178,11 @@ fn part_count(store: &Store) -> Result<usize> {
 
 /// Candidate depth derived from the corpus: ceil(sqrt(parts)).
 pub fn depth(store: &Store) -> Result<usize> {
-    Ok(((part_count(store)? as f64).sqrt().ceil() as usize).max(1))
+    Ok(depth_of(part_count(store)?))
+}
+
+pub(crate) fn depth_of(parts: usize) -> usize {
+    ((parts as f64).sqrt().ceil() as usize).max(1)
 }
 
 /// Index of the last item kept: just before the largest relative drop between neighbours,
@@ -211,9 +215,29 @@ pub fn largest_drop(values: &[f64]) -> usize {
 pub fn candidates(store: &Store, query: &str, opts: &FindOpts, n: usize) -> Result<Vec<Hit>> {
     let words = searchable(query)?;
     // Reordering looks at the full depth, since the best part of this repo can sit below `n`; not beyond it.
-    let pool = n.max(depth(store)?);
+    let pool = if n == usize::MAX {
+        n
+    } else {
+        n.max(depth(store)?)
+    };
+    let mut hits = ordered(store, &words, opts, pool)?.0;
+    hits.truncate(n);
+    Ok(hits)
+}
+
+/// Every candidate in order, and how many parts matched under the filters, counted in the same pass.
+pub(crate) fn counted(store: &Store, query: &str, opts: &FindOpts) -> Result<(Vec<Hit>, usize)> {
+    ordered(store, &searchable(query)?, opts, usize::MAX)
+}
+
+fn ordered(
+    store: &Store,
+    words: &[String],
+    opts: &FindOpts,
+    pool: usize,
+) -> Result<(Vec<Hit>, usize)> {
     let (table, rank) = word_index(store)?;
-    let mut hits = matching(store, table, rank, fts(&words), opts, pool)?;
+    let (mut hits, matched) = matching(store, table, rank, fts(words), opts, pool)?;
     let wants_tests = words.iter().any(|w| w == "test" || w == "tests");
     for h in &mut hits {
         if opts
@@ -228,8 +252,7 @@ pub fn candidates(store: &Store, query: &str, opts: &FindOpts, n: usize) -> Resu
         }
     }
     hits.sort_by(|a, b| b.score.total_cmp(&a.score));
-    hits.truncate(n);
-    Ok(hits)
+    Ok((hits, matched))
 }
 
 fn searchable(query: &str) -> Result<Vec<String>> {
@@ -261,22 +284,6 @@ fn word_index(store: &Store) -> Result<(&'static str, &'static str)> {
     })
 }
 
-/// How many parts match `query` under `opts`, whatever a search then leaves out.
-pub(crate) fn match_count(store: &Store, query: &str, opts: &FindOpts) -> Result<usize> {
-    let (table, _) = word_index(store)?;
-    let mut sql = format!(
-        "SELECT count(*) FROM {table} JOIN parts p ON p.id = {table}.rowid JOIN files f ON f.id = p.file_id
-         WHERE {table} MATCH ?1"
-    );
-    let mut args: Vec<String> = vec![fts(&searchable(query)?)];
-    filters(opts, &mut sql, &mut args)?;
-    let n: i64 = store
-        .conn
-        .query_row(&sql, params_from_iter(args.iter()), |r| r.get(0))?;
-    Ok(n.max(0) as usize)
-}
-
-/// The conditions `opts` puts on the part `p` and its file `f`.
 fn filters(opts: &FindOpts, sql: &mut String, args: &mut Vec<String>) -> std::fmt::Result {
     if let Some(k) = &opts.kind {
         args.push(k.clone());
@@ -311,7 +318,14 @@ fn matching(
     fts: String,
     opts: &FindOpts,
     n: usize,
-) -> Result<Vec<Hit>> {
+) -> Result<(Vec<Hit>, usize)> {
+    // A reference store has an index of what a match is filtered and grouped by, so that the row of a part that is
+    // not shown is never read.
+    let by = if store.has("reference_parts_match")? {
+        "INDEXED BY reference_parts_match"
+    } else {
+        ""
+    };
     let joined = format!(
         "FROM {table} JOIN parts p ON p.id = {table}.rowid JOIN files f ON f.id = p.file_id"
     );
@@ -321,8 +335,9 @@ fn matching(
         Some(_) => format!(
             "WITH m AS MATERIALIZED (SELECT rowid AS id, -bm25({rank}) AS s FROM {table}
                                      WHERE {table} MATCH ?1),
-             t AS (SELECT m.id, m.s, row_number() OVER (PARTITION BY f.repo ORDER BY m.s DESC) AS turn
-                   FROM m JOIN parts p ON p.id = m.id JOIN files f ON f.id = p.file_id WHERE 1"
+             t AS (SELECT m.id, m.s, count(*) OVER () AS matched,
+                          row_number() OVER (PARTITION BY f.repo ORDER BY m.s DESC, m.id) AS turn
+                   FROM m JOIN parts p {by} ON p.id = m.id JOIN files f ON f.id = p.file_id WHERE 1"
         ),
     };
     let mut args: Vec<String> = vec![fts];
@@ -331,19 +346,28 @@ fn matching(
         None => write!(sql, " ORDER BY s DESC LIMIT {}", n.min(i64::MAX as usize))?,
         Some(k) => write!(
             sql,
-            ") SELECT {HIT_COLS}, t.s FROM t JOIN parts p ON p.id = t.id JOIN files f ON f.id = p.file_id
+            ") SELECT {HIT_COLS}, t.s, t.matched FROM t JOIN parts p ON p.id = t.id JOIN files f ON f.id = p.file_id
              WHERE t.turn <= {} ORDER BY t.s DESC",
             k.min(i64::MAX as usize)
         )?,
     }
     let mut st = store.conn.prepare(&sql)?;
+    let mut matched = 0i64;
     let rows = st.query_map(params_from_iter(args.iter()), |r| {
+        if opts.per_repo.is_some() {
+            matched = r.get(HIT_COLS_LEN + 1)?;
+        }
         Ok(Hit {
             score: r.get(HIT_COLS_LEN)?,
             ..hit_row(r)?
         })
     })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let hits = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    let matched = match opts.per_repo {
+        Some(_) => matched.max(0) as usize,
+        None => hits.len(),
+    };
+    Ok((hits, matched))
 }
 
 pub fn find(store: &Store, query: &str, opts: &FindOpts) -> Result<Vec<Hit>> {

@@ -32,7 +32,27 @@ CREATE TABLE IF NOT EXISTS reference_pending(name TEXT PRIMARY KEY);
 -- A row says a run indexed every repo and found no source file in any, so the empty index is not one to refill. A
 -- rebuild of the store drops the table.
 CREATE TABLE IF NOT EXISTS reference_empty(found_nothing INTEGER PRIMARY KEY);
+-- Parts and bytes per repo, so that reading them does not count the index. Parts change only along with their
+-- file's row, so these triggers drop a repo's size in the same transaction, whichever brickyard writes: one that
+-- does not know the table, or one that dies before it records the new size, leaves no row rather than a wrong one.
+CREATE TABLE IF NOT EXISTS reference_sizes(name TEXT PRIMARY KEY, parts INTEGER NOT NULL, bytes INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS reference_sizes_file_added AFTER INSERT ON files BEGIN
+  DELETE FROM reference_sizes WHERE name = new.repo;
+END;
+CREATE TRIGGER IF NOT EXISTS reference_sizes_file_gone AFTER DELETE ON files BEGIN
+  DELETE FROM reference_sizes WHERE name = old.repo;
+END;
+CREATE TRIGGER IF NOT EXISTS reference_sizes_file_changed AFTER UPDATE OF repo, size, hash ON files
+  WHEN old.repo IS NOT new.repo OR old.size IS NOT new.size OR old.hash IS NOT new.hash BEGIN
+  DELETE FROM reference_sizes WHERE name IN (old.repo, new.repo);
+END;
+-- What a match is filtered and grouped by: a search then reads a part's row only for the parts it shows.
+CREATE INDEX IF NOT EXISTS reference_parts_match ON parts(id, file_id, kind, lang);
 ";
+
+const PARTS: &str =
+    "(SELECT count(*) FROM parts p JOIN files f ON f.id = p.file_id WHERE f.repo = ?1)";
+const BYTES: &str = "(SELECT coalesce(sum(size), 0) FROM files WHERE repo = ?1)";
 
 /// In every tree we put under `clones/`: its name and commit. A folder without it, or with another name in it,
 /// is not ours to delete unless the list records it.
@@ -385,9 +405,11 @@ impl References {
                         gone.path.display()
                     );
                 }
-                self.store
-                    .conn
-                    .execute("DELETE FROM reference_pending WHERE name=?1", [name])?;
+                for table in ["reference_pending", "reference_sizes"] {
+                    self.store
+                        .conn
+                        .execute(&format!("DELETE FROM {table} WHERE name=?1"), [name])?;
+                }
                 continue;
             };
             let commit = if repo.is_archive() {
@@ -411,6 +433,7 @@ impl References {
             if let Some(declared) = declared {
                 replace_licences(&tx, "reference_file_licences", "path", name, &declared)?;
             }
+            record_size(&tx, name)?;
             tx.execute("DELETE FROM reference_pending WHERE name=?1", [name])?;
             tx.commit()?;
             if scan.symlinks + scan.errors > 0 {
@@ -430,6 +453,16 @@ impl References {
         let mut files = 0;
         for name in &scope {
             files += st.query_row([name], |r| r.get::<_, i64>(0))?;
+        }
+        // Repos listed before sizes were recorded, and repos whose folder is gone.
+        let unrecorded: Vec<String> = self
+            .store
+            .conn
+            .prepare("SELECT name FROM reference_repos WHERE name NOT IN (SELECT name FROM reference_sizes)")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for name in unrecorded {
+            record_size(&self.store.conn, &name)?;
         }
         self.store.conn.execute_batch(
             "DELETE FROM reference_empty;
@@ -827,13 +860,20 @@ impl References {
     fn table(&self, only: Option<&[String]>) -> Result<String> {
         let licences = self.licences()?;
         let mut out = String::from("name\tsource\tcommit\tlicence\tparts\tbytes\ttopics\tfrom\n");
-        let mut counts = self.store.conn.prepare(
-            "SELECT (SELECT count(*) FROM parts p JOIN files f ON f.id = p.file_id WHERE f.repo = ?1),
-                    (SELECT coalesce(sum(size), 0) FROM files WHERE repo = ?1),
+        let (parts, bytes) = if self.store.has("reference_sizes")? {
+            let recorded = |column: &str, count: &str| {
+                format!("coalesce((SELECT {column} FROM reference_sizes WHERE name = ?1), {count})")
+            };
+            (recorded("parts", PARTS), recorded("bytes", BYTES))
+        } else {
+            (PARTS.into(), BYTES.into())
+        };
+        let mut counts = self.store.conn.prepare(&format!(
+            "SELECT {parts}, {bytes},
                     (SELECT coalesce(group_concat(topic, ', ' ORDER BY topic), '')
                        FROM reference_topics WHERE name = ?1),
                     (SELECT learned_from FROM reference_repos WHERE name = ?1)",
-        )?;
+        ))?;
         for r in self.repos()? {
             if only.is_some_and(|o| !o.contains(&r.name)) {
                 continue;
@@ -901,10 +941,25 @@ impl References {
             return Ok(false);
         }
         // A store that no writer has opened since the table came has none.
-        Ok(
-            !is("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='reference_empty')")?
-                || !is("SELECT EXISTS(SELECT 1 FROM reference_empty)")?,
-        )
+        Ok(!self.store.has("reference_empty")?
+            || !is("SELECT EXISTS(SELECT 1 FROM reference_empty)")?)
+    }
+
+    /// What `query::depth` gives, from the recorded sizes when every repo has one: counting the parts reads an index
+    /// of all of them.
+    fn depth(&self) -> Result<usize> {
+        if self.store.has("reference_sizes")? {
+            let (recorded, parts): (i64, i64) = self.store.conn.query_row(
+                "SELECT count(*), coalesce(sum(parts), 0) FROM reference_sizes
+                 WHERE name IN (SELECT name FROM reference_repos)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if recorded as usize == self.store.roots.len() {
+                return Ok(query::depth_of(parts as usize));
+            }
+        }
+        query::depth(&self.store)
     }
 
     fn origins(&self) -> Result<Origins> {
@@ -928,12 +983,17 @@ impl References {
             (None, 0) => self.store.roots.len(),
             (None, n) => n,
         };
-        let share = query::depth(&self.store)?.div_ceil(repos.max(1));
+        let share = self.depth()?.div_ceil(repos.max(1));
         let opts = FindOpts {
             per_repo: Some(share.max(opts.limit.unwrap_or(0))),
             ..opts.clone()
         };
-        let found = query::candidates(&self.store, words, &opts, usize::MAX)?;
+        let (mut found, matched) = query::counted(&self.store, words, &opts)?;
+        // Equal scores come in whatever order the query plan reads them.
+        found.sort_by(|a, b| {
+            let place = (&a.repo, &a.path, a.start_line).cmp(&(&b.repo, &b.path, b.start_line));
+            b.score.total_cmp(&a.score).then(place)
+        });
         let mut seen: HashMap<String, usize> = HashMap::new();
         let mut turns: Vec<(usize, Hit)> = found
             .into_iter()
@@ -954,7 +1014,7 @@ impl References {
             query::largest_drop(&scores) + 1
         });
         let hits: Vec<Hit> = turns.into_iter().take(limit).map(|(_, h)| h).collect();
-        let left_out = query::match_count(&self.store, words, &opts)?.saturating_sub(hits.len());
+        let left_out = matched.saturating_sub(hits.len());
         Ok((hits, left_out))
     }
 
@@ -1102,6 +1162,14 @@ impl References {
             }
         })
     }
+}
+
+fn record_size(conn: &Connection, name: &str) -> Result<()> {
+    conn.execute(
+        &format!("INSERT OR REPLACE INTO reference_sizes SELECT ?1, {PARTS}, {BYTES}"),
+        [name],
+    )?;
+    Ok(())
 }
 
 #[derive(Serialize)]

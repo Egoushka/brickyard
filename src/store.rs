@@ -745,6 +745,15 @@ impl Store {
 
     pub(crate) const SCHEMA: i64 = SCHEMA_VERSION;
 
+    /// Whether the database has a table or index of this name.
+    pub(crate) fn has(&self, name: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name=?1)",
+            [name],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn open(root: &Path, db: Option<&Path>) -> Result<Store> {
         let root = root
             .canonicalize()
@@ -808,7 +817,7 @@ impl Store {
                      DROP TABLE IF EXISTS external_findings;
                      DROP TABLE IF EXISTS design_misses; DROP TABLE IF EXISTS design_taken; DROP TABLE IF EXISTS design_evidence;
                      DROP TABLE IF EXISTS design_token_uses; DROP TABLE IF EXISTS design_rationale; DROP TABLE IF EXISTS design_notes; DROP TABLE IF EXISTS design_parts; DROP TABLE IF EXISTS design_files;
-                     DROP TABLE IF EXISTS reference_empty;",
+                     DROP TABLE IF EXISTS reference_empty; DROP TABLE IF EXISTS reference_sizes;",
                 )?;
                 conn.execute_batch(SCHEMA)?;
                 conn.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION};"))?;
@@ -1155,7 +1164,10 @@ impl Store {
             })
             .collect();
         refused.extend(unread.into_inner().unwrap_or_default());
-        self.refused = refused;
+        // A run over some repos learns nothing about the others, so what they refused still stands.
+        self.refused
+            .retain(|(repo, _)| only.is_some_and(|o| !o.contains(repo)));
+        self.refused.extend(refused);
         let mut out = Refresh {
             walked,
             ..Default::default()
@@ -1328,4 +1340,58 @@ fn drop_file_parts(tx: &rusqlite::Transaction, file_id: i64) -> Result<()> {
     tx.execute("DELETE FROM syntax_errors WHERE file_id=?1", [file_id])?;
     tx.execute("DELETE FROM parts WHERE file_id=?1", [file_id])?;
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_scoped_refresh_keeps_what_the_other_repos_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let shut = |name: &str| dir.path().join(name).join("shut");
+        let mode = |path: PathBuf, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        let roots = ["one", "two"].map(|name| {
+            std::fs::create_dir_all(shut(name)).unwrap();
+            mode(shut(name), 0o000);
+            // Where permissions do not bind (a test run as root) there is nothing to refuse.
+            if std::fs::read_dir(shut(name)).is_ok() {
+                return None;
+            }
+            Some(Root {
+                name: name.into(),
+                path: dir.path().join(name),
+                skip: Vec::new(),
+                lazy: false,
+            })
+        });
+        let Some(roots) = roots.into_iter().collect::<Option<Vec<_>>>() else {
+            return;
+        };
+        let db = dir.path().join("index.db");
+        let mut store = Store::open_roots(roots, Some(&db)).unwrap();
+        let refused = |names: &[&str]| -> Vec<(String, String)> {
+            names
+                .iter()
+                .map(|n| (n.to_string(), "shut".into()))
+                .collect()
+        };
+        store.refresh().unwrap();
+        assert_eq!(store.refused, refused(&["one", "two"]));
+
+        let only = BTreeSet::from(["two".to_string()]);
+        store.refresh_in(Some(&only)).unwrap();
+        assert_eq!(store.refused, refused(&["one", "two"]));
+
+        mode(shut("two"), 0o755);
+        store.refresh_in(Some(&only)).unwrap();
+        assert_eq!(store.refused, refused(&["one"]));
+
+        mode(shut("one"), 0o755);
+        store.refresh().unwrap();
+        assert_eq!(store.refused, refused(&[]));
+    }
 }

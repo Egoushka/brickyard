@@ -1919,3 +1919,159 @@ fn no_match_with_a_local_folder_says_when_it_was_last_read() {
         assert!(!text.contains("local folders"), "{args:?}: {text}");
     }
 }
+
+#[test]
+fn list_reads_the_sizes_a_write_recorded_and_counts_where_there_are_none() {
+    let f = Fixture::new();
+    f.write("one/LICENSE", MIT);
+    f.write("one/a.py", "def first(x):\n    return x\n");
+    f.ok(&["references", "add", "one"]);
+    f.write("one/b.py", "def second(x):\n    return x\n");
+    f.ok(&["references", "update"]);
+    let listed = f.ok(&["references", "list"]);
+    assert!(listed.contains("\tMIT\t2\t"), "{listed}");
+
+    break_store(&f, "UPDATE reference_sizes SET parts = 999");
+    let recorded = f.ok(&["references", "list"]);
+    assert!(recorded.contains("\tMIT\t999\t"), "{recorded}");
+
+    // A store written before sizes were recorded.
+    break_store(&f, "DELETE FROM reference_sizes");
+    assert_eq!(f.ok(&["references", "list"]), listed);
+    f.ok(&["references", "update"]);
+    break_store(&f, "UPDATE reference_sizes SET parts = parts + 1");
+    let filled = f.ok(&["references", "list"]);
+    assert!(filled.contains("\tMIT\t3\t"), "{filled}");
+}
+
+#[test]
+fn parts_of_equal_score_come_in_the_order_of_their_places() {
+    const PART: &str = "def parse_feed(x):\n    return x\n";
+    let f = Fixture::new();
+    for repo in ["zed", "abc"] {
+        f.write(&format!("{repo}/LICENSE"), MIT);
+        f.write(&format!("{repo}/z.py"), PART);
+        f.ok(&["references", "add", repo]);
+    }
+    // Indexed later, so their rows come after those of the files they sort before.
+    for repo in ["zed", "abc"] {
+        f.write(&format!("{repo}/a.py"), PART);
+    }
+    f.ok(&["references", "update"]);
+    let order = || -> Vec<String> {
+        let found = f.ok(&["references", "find", "parse feed", "--limit", "4", "--json"]);
+        let hits: serde_json::Value = serde_json::from_str(&found).unwrap();
+        hits.as_array()
+            .unwrap()
+            .iter()
+            .map(|h| format!("{}:{}", h["repo"], h["path"]).replace('"', ""))
+            .collect()
+    };
+    let places = ["abc:a.py", "zed:a.py", "abc:z.py", "zed:z.py"];
+    assert_eq!(order(), places);
+    // Another plan reads the rows in another order.
+    break_store(&f, "DROP INDEX reference_parts_match");
+    assert_eq!(order(), places);
+}
+
+/// The listed parts and bytes of `name`.
+fn listed_size(f: &Fixture, name: &str) -> (String, String) {
+    let listed = f.ok(&["references", "list"]);
+    let row = listed
+        .lines()
+        .find(|l| l.split('\t').next() == Some(name))
+        .unwrap_or_else(|| panic!("{listed}"));
+    let cell: Vec<&str> = row.split('\t').collect();
+    (cell[4].to_string(), cell[5].to_string())
+}
+
+fn recorded_sizes(f: &Fixture) -> Vec<(String, i64)> {
+    let db = rusqlite::Connection::open(f.path("store/references.db")).unwrap();
+    let mut st = db
+        .prepare("SELECT name, parts FROM reference_sizes ORDER BY name")
+        .unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn a_writer_that_does_not_know_the_sizes_cannot_leave_them_wrong() {
+    const ONE: &str = "def first(x):\n    return x\n";
+    let f = Fixture::new();
+    f.write("one/LICENSE", MIT);
+    f.write("one/a.py", ONE);
+    f.ok(&["references", "add", "one"]);
+    assert_eq!(recorded_sizes(&f), [("one".to_string(), 1)]);
+
+    // An update by an older brickyard: the parts and the file's row change, and the sizes are never heard of.
+    break_store(
+        &f,
+        "INSERT INTO parts(file_id, lang, kind, name, qname, sig, doc, start_line, end_line, start_byte,
+                           end_byte, chash, shash)
+         SELECT file_id, lang, kind, 'second', 'second', sig, doc, 4, 5, start_byte, end_byte, chash, shash
+         FROM parts;
+         UPDATE files SET size = size * 2, hash = 'changed';",
+    );
+    let doubled = (ONE.len() * 2).to_string();
+    assert_eq!(listed_size(&f, "one"), ("2".to_string(), doubled));
+
+    // Its remove, and the same name added again.
+    f.ok(&["references", "update"]);
+    assert_eq!(recorded_sizes(&f), [("one".to_string(), 1)]);
+    break_store(
+        &f,
+        "DELETE FROM parts_fts; DELETE FROM parts; DELETE FROM files; DELETE FROM reference_repos;",
+    );
+    assert_eq!(recorded_sizes(&f), []);
+    f.write("one/b.py", ONE);
+    f.ok(&["references", "add", "one"]);
+    assert_eq!(listed_size(&f, "one").0, "2");
+}
+
+#[test]
+fn a_writer_that_dies_before_it_records_a_size_leaves_none() {
+    let f = Fixture::new();
+    f.write("one/LICENSE", MIT);
+    f.write("one/a.py", "def first(x):\n    return x\n");
+    f.ok(&["references", "add", "one"]);
+
+    // The refresh commits, and the run ends at the next statement.
+    break_store(
+        &f,
+        "CREATE TRIGGER die BEFORE INSERT ON reference_sizes BEGIN SELECT RAISE(ABORT, 'killed'); END",
+    );
+    f.write("one/b.py", "def second(x):\n    return x\n");
+    let (ok, text) = ends(&f, &["references", "update"]);
+    assert!(!ok && text.contains("killed"), "{text}");
+    assert_eq!(recorded_sizes(&f), []);
+    assert_eq!(listed_size(&f, "one").0, "2");
+
+    break_store(&f, "DROP TRIGGER die");
+    f.ok(&["references", "update"]);
+    assert_eq!(recorded_sizes(&f), [("one".to_string(), 2)]);
+}
+
+#[test]
+fn a_size_left_of_a_repo_that_is_not_listed_is_not_counted() {
+    let f = Fixture::new();
+    f.write("one/LICENSE", MIT);
+    let many: String = (0..16)
+        .map(|i| format!("def parse_feed_{i}(x):\n    return x\n\n\n"))
+        .collect();
+    f.write("one/a.py", &many);
+    f.write("two/LICENSE", MIT);
+    f.write("two/b.py", "def unrelated(x):\n    return x\n");
+    f.ok(&["references", "add", "one"]);
+    f.ok(&["references", "add", "two"]);
+    let found = || f.ok(&["references", "find", "parse feed", "--json"]);
+    let right = found();
+    // As many rows as listed repos, and one of them nobody's.
+    break_store(
+        &f,
+        "DELETE FROM reference_sizes WHERE name = 'one';
+         INSERT INTO reference_sizes VALUES('gone', 1000000, 0);",
+    );
+    assert_eq!(found(), right);
+}
