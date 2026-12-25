@@ -26,6 +26,15 @@ struct Caller {
     more: usize,
 }
 
+/// A line that is only a comment names things without using them.
+fn comment(lang: Lang, line: &str) -> bool {
+    let line = line.trim_start();
+    match lang {
+        Lang::Python => line.starts_with('#'),
+        _ => ["//", "/*", "* ", "*/"].iter().any(|m| line.starts_with(m)),
+    }
+}
+
 /// Where `word` stands as a whole identifier in `line`.
 fn word_at(line: &str, word: &str) -> Option<usize> {
     let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
@@ -61,7 +70,7 @@ fn mentions(
     let mut found: BTreeMap<Option<usize>, Caller> = BTreeMap::new();
     for (i, line) in content.lines().enumerate() {
         let number = i + 1;
-        let Some(at) = word_at(line, word) else {
+        let Some(at) = word_at(line, word).filter(|_| !comment(lang, line)) else {
             continue;
         };
         if declared.contains(&(source.repo.clone(), source.path.clone(), number)) {

@@ -386,7 +386,7 @@ fn callers_marks_exact_and_by_name_uses_and_names_the_tests_that_import() {
     );
     write(
         "src/other.py",
-        "def holds_all(x):\n    return x.holds_not\n",
+        "# holds is described here\ndef holds_all(x):\n    return x.holds_not\n",
     );
     // Enough parts that the derived depth covers every caller.
     let filler: String = (0..40)
