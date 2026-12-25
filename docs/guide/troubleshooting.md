@@ -15,7 +15,7 @@ Fix: install one (for example `build-essential` on Debian and Ubuntu, or the Xco
 
 ## cargo complains about edition 2024
 
-Cause: your Rust toolchain is older than 1.85, the first version with edition 2024 (see [Cargo.toml](../../Cargo.toml)). The exact message depends on the toolchain and was not verified.
+Cause: your Rust toolchain is older than 1.95, which the WebAssembly runtime needs (edition 2024 alone needs 1.85) (see [Cargo.toml](../../Cargo.toml)). The exact message depends on the toolchain and was not verified.
 
 Fix: update with `rustup update stable`, then build again.
 

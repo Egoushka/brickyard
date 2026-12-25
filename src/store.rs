@@ -188,8 +188,10 @@ CREATE TABLE IF NOT EXISTS proof_files(root TEXT NOT NULL, path TEXT NOT NULL, s
   mtime INTEGER NOT NULL, ctime INTEGER NOT NULL, ino INTEGER NOT NULL, hash TEXT NOT NULL,
   PRIMARY KEY(root, path)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS components_pending(one INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS file_language(repo TEXT NOT NULL, path TEXT NOT NULL, revision TEXT NOT NULL,
+  PRIMARY KEY(repo, path)) WITHOUT ROWID;
 ";
-const ADDED_TABLE_NAMES: [&str; 2] = ["proof_files", "components_pending"];
+const ADDED_TABLE_NAMES: [&str; 3] = ["proof_files", "components_pending", "file_language"];
 const ADDED_PROOF_COLUMNS: [&str; 2] = ["tree_hash", "evidence_hash"];
 
 fn missing_additions(conn: &Connection) -> Result<(bool, Vec<&'static str>)> {
@@ -319,6 +321,29 @@ pub fn manifest_roots(manifest: &Path) -> Result<Vec<Root>> {
     Ok(with_worktrees(roots))
 }
 
+/// The nearest `repos.toml` in the current directory or above it that lists something to index.
+fn found_manifest() -> Result<Option<(PathBuf, Vec<Root>)>> {
+    for dir in std::env::current_dir()?.ancestors() {
+        let m = dir.join("repos.toml");
+        if m.is_file() {
+            let r = manifest_roots(&m)?;
+            if !r.is_empty() {
+                return Ok(Some((m, r)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The manifest `resolve_roots` reads for the same arguments.
+pub fn manifest_in_use(roots: &[PathBuf], manifest: Option<&Path>) -> Result<Option<PathBuf>> {
+    match manifest {
+        Some(m) => Ok(Some(m.to_path_buf())),
+        None if roots.is_empty() => Ok(found_manifest()?.map(|(m, _)| m)),
+        None => Ok(None),
+    }
+}
+
 /// Pick what to index: explicit `--root`s win, then `--manifest`, then a `repos.toml` in the current
 /// directory or above it, then the current directory alone.
 pub fn resolve_roots(roots: &[PathBuf], manifest: Option<&Path>) -> Result<Vec<Root>> {
@@ -332,15 +357,8 @@ pub fn resolve_roots(roots: &[PathBuf], manifest: Option<&Path>) -> Result<Vec<R
         }
         return Ok(r);
     }
-    let cwd = std::env::current_dir()?;
-    for dir in cwd.ancestors() {
-        let m = dir.join("repos.toml");
-        if m.is_file() {
-            let r = manifest_roots(&m)?;
-            if !r.is_empty() {
-                return Ok(r);
-            }
-        }
+    if let Some((_, r)) = found_manifest()? {
+        return Ok(r);
     }
     let mut r = plain_roots(&[PathBuf::from(".")])?;
     r[0].name.clear();
@@ -607,10 +625,12 @@ fn sync_root(
         match stamp(&path) {
             Some((mtime, size)) => {
                 let (_, had_mtime, had_size, _) = known[&key];
-                if (mtime, size) != (had_mtime, had_size)
-                    && let Some(lang) = Lang::from_path(rel)
-                {
-                    moved.candidates.push((key, path, lang, mtime, size));
+                if (mtime, size) != (had_mtime, had_size) {
+                    match Lang::from_path(rel) {
+                        Some(lang) => moved.candidates.push((key, path, lang, mtime, size)),
+                        // Its language is no longer configured.
+                        None => moved.removed.push(key),
+                    }
                 }
             }
             None => {
@@ -847,14 +867,20 @@ pub(crate) fn could_not_read<'a>(paths: impl Iterator<Item = (&'a str, &'a str)>
 
 type FileRows = HashMap<(String, String), (i64, i64, i64, String)>;
 
-/// What the index holds of each file, of the repos in `only` when given.
+/// What the index holds of each file, of the repos in `only` when given. One parsed under another description of its
+/// language than today's has a stamp and hash that no file has, so it is read again.
 fn known_files(conn: &Connection, only: Option<&BTreeSet<String>>) -> rusqlite::Result<FileRows> {
-    let all = "SELECT repo, path, id, mtime, size, hash FROM files";
+    let all = "SELECT repo, path, id, mtime, size, hash, revision FROM files
+               LEFT JOIN file_language USING(repo, path)";
     let row = |r: &rusqlite::Row| {
-        Ok((
-            (r.get(0)?, r.get(1)?),
-            (r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?),
-        ))
+        let path: String = r.get(1)?;
+        let parsed_as: Option<String> = r.get(6)?;
+        let held = if parsed_as.as_deref() == Lang::from_path(&path).and_then(Lang::revision) {
+            (r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)
+        } else {
+            (r.get(2)?, -1, -1, String::new())
+        };
+        Ok(((r.get(0)?, path), held))
     };
     let Some(repos) = only else {
         return conn.prepare(all)?.query_map([], row)?.collect();
@@ -1189,18 +1215,23 @@ impl Store {
         Ok(indexed && crate::words::ready(&self.conn)?)
     }
 
-    /// Whether any of these files is not the one the index read: changed since, gone, or source it has never read.
+    /// Whether any of these files is not the one the index read: changed since, gone, parsed under
+    /// another description of its language, or source it has never read.
     pub(crate) fn moved(&self, files: &[(String, String)]) -> Result<bool> {
-        let mut had = self
-            .conn
-            .prepare("SELECT mtime, size FROM files WHERE repo = ?1 AND path = ?2")?;
+        let mut had = self.conn.prepare(
+            "SELECT mtime, size, revision FROM files LEFT JOIN file_language USING(repo, path)
+             WHERE repo = ?1 AND path = ?2",
+        )?;
         let files: std::collections::BTreeSet<&(String, String)> = files.iter().collect();
         for (repo, path) in files {
-            let row: Option<(i64, i64)> = had
-                .query_row([repo, path], |r| Ok((r.get(0)?, r.get(1)?)))
+            let row: Option<(i64, i64, Option<String>)> = had
+                .query_row([repo, path], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                 .optional()?;
             let read = match row {
-                Some(row) => stamp(&self.abs(repo, path)) == Some(row),
+                Some((mtime, size, parsed_as)) => {
+                    stamp(&self.abs(repo, path)) == Some((mtime, size))
+                        && parsed_as.as_deref() == Lang::from_path(path).and_then(Lang::revision)
+                }
                 None => crate::parse::Lang::from_path(path).is_none(),
             };
             if !read {
@@ -1300,6 +1331,7 @@ impl Store {
                 components |= crate::design::is_component_source(&key.1);
                 drop_file_parts(&tx, *id)?;
                 tx.execute("DELETE FROM files WHERE id=?1", [id])?;
+                forget_language(&tx, key)?;
             }
         }
         if components {
@@ -1507,6 +1539,7 @@ impl Store {
                 }
                 drop_file_parts(&tx, *id)?;
                 tx.execute("DELETE FROM files WHERE id=?1", [id])?;
+                forget_language(&tx, key)?;
                 changed.insert(key.0.clone());
                 out.removed += 1;
             }
@@ -1637,7 +1670,16 @@ fn write_parsed(
             params![p.repo, p.rel],
             |r| r.get(0),
         )?;
-        for e in &p.errors {
+        match p.lang.revision() {
+            Some(revision) => tx.execute(
+                "INSERT OR REPLACE INTO file_language(repo, path, revision) VALUES(?1,?2,?3)",
+                [&p.repo, &p.rel, revision],
+            )?,
+            None => forget_language(tx, &key)?,
+        };
+        // Community grammars miss new syntax: their errors speak of the grammar as often as of the file.
+        let errors = p.errors.iter().filter(|_| p.lang.revision().is_none());
+        for e in errors {
             tx.execute(
                 "INSERT INTO syntax_errors(file_id, line, col, end_line, end_col, kind, missing, text)
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
@@ -1702,6 +1744,11 @@ fn write_parsed(
         }
     }
     Ok(components_changed)
+}
+
+fn forget_language(tx: &rusqlite::Transaction, (repo, path): &(String, String)) -> Result<usize> {
+    let sql = "DELETE FROM file_language WHERE repo=?1 AND path=?2";
+    Ok(tx.prepare_cached(sql)?.execute([repo, path])?)
 }
 
 fn drop_file_parts(tx: &rusqlite::Transaction, file_id: i64) -> Result<()> {

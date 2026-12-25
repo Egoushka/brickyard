@@ -40,6 +40,7 @@ fn comment(lang: Option<Lang>, path: &str, line: &str) -> bool {
     let line = line.trim_start();
     match lang {
         Some(Lang::Python) => line.starts_with('#'),
+        Some(Lang::Added(def)) => def.comments.iter().any(|m| line.starts_with(m.as_str())),
         Some(_) => ["//", "/*", "* ", "*/"].iter().any(|m| line.starts_with(m)),
         None => !prose(path) && (line.starts_with('#') || line.starts_with("//")),
     }

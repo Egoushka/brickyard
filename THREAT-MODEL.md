@@ -196,6 +196,20 @@ The clone's size is looked at between git's writes, so it can pass the cap by wh
 git follows a server's redirect on its first request, so another host can still send a clone to github.com, with no
 credential of ours. Adding a repo is the owner's choice. The archive is not signed: it is trusted as far as TLS to github.com goes.
 
+## Added languages (untrusted grammars)
+
+A grammar is a third party's compiled parser. It runs as WebAssembly in wasmtime with no imports beyond the C library
+stubs tree-sitter gives it: no files, network, environment or host memory.
+
+- **A swapped download.** Every entry pins a SHA-256; the hash is checked at the fetch and again at each load, before the
+  bytes reach the runtime. Only `https` addresses are fetched, and only by `brickyard languages fetch`.
+- **A repository that brings its own entry.** Configuration is read from `$BRICKYARD_LANGUAGES`, from beside the workspace
+  manifest and from the user's configuration directory, never from an indexed repository.
+- **A hostile or broken grammar.** It can return wrong parts, or loop and hang the process that parses; no time limit
+  stops it. Added languages do not record syntax errors, and `rename` refuses them.
+- **An entry that claims secret files.** A file whose name marks it as secret (`secrets.sh`, `prod.key`) is never parsed
+  for an added language, and `text` withholds its content as before.
+
 ## Accepted risks
 
 None recorded for this change. Only the owner's words in the security ledger accept a risk.

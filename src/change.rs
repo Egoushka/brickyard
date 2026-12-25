@@ -204,7 +204,7 @@ fn execute(store: &mut Store, req: &Request) -> Result<Outcome> {
 
     // 1. Syntax: tree-sitter errors and missing nodes in the new content refuse the whole request.
     if let Some(lang) = lang {
-        let errs = parse::errors(lang, new_text.as_bytes());
+        let errs = parse::new_errors(lang, old_text.as_bytes(), new_text.as_bytes());
         if !errs.is_empty() {
             let details: Vec<String> = errs
                 .iter()
@@ -564,6 +564,17 @@ fn rename_op(store: &mut Store, req: &Request) -> Result<Outcome> {
         return Err(refuse(op, at, "part span is outside the file; retry", &[]));
     }
     let lang = Lang::from_path(&p.path);
+    if let Some(Lang::Added(def)) = lang {
+        return Err(refuse(
+            op,
+            at,
+            &format!(
+                "{} is an added language, whose callers are found by name only: rename it with `replace`",
+                def.name
+            ),
+            &[],
+        ));
+    }
     let def_ranges = lang
         .and_then(|l| parse::definition_name_span(l, text.as_bytes(), start, end, &old_name))
         .into_iter()
@@ -683,7 +694,7 @@ fn rename_op(store: &mut Store, req: &Request) -> Result<Outcome> {
         let mut ranges = edit.replacements.clone();
         let new_text = apply_file_edit(&edit.original, &mut ranges, new_name);
         if let Some(lang) = Lang::from_path(&key.1) {
-            let errs = parse::errors(lang, new_text.as_bytes());
+            let errs = parse::new_errors(lang, edit.original.as_bytes(), new_text.as_bytes());
             if !errs.is_empty() {
                 let details: Vec<String> = errs
                     .iter()
@@ -826,7 +837,7 @@ fn delete_op(store: &mut Store, req: &Request) -> Result<Outcome> {
     }
     let new_text = format!("{}{}", &text[..start], &text[end..]);
     if let Some(lang) = Lang::from_path(&p.path) {
-        let errs = parse::errors(lang, new_text.as_bytes());
+        let errs = parse::new_errors(lang, text.as_bytes(), new_text.as_bytes());
         if !errs.is_empty() {
             let details: Vec<String> = errs
                 .iter()
@@ -971,18 +982,23 @@ fn move_op(store: &mut Store, req: &Request) -> Result<Outcome> {
         Some(existing) if existing.ends_with('\n') => format!("{existing}\n{source_part}"),
         Some(existing) => format!("{existing}\n\n{source_part}"),
     };
-    for (path, lang, new_text, display) in [
-        (&p.path, Lang::from_path(&p.path), &new_source, &display),
+    let dest_before = dest_old.as_deref().unwrap_or("");
+    for (lang, old_text, new_text, display) in [
         (
-            &dest_rel,
+            Lang::from_path(&p.path),
+            text.as_str(),
+            &new_source,
+            &display,
+        ),
+        (
             Lang::from_path(&dest_rel),
+            dest_before,
             &new_dest,
             &dest_display,
         ),
     ] {
-        let _ = path;
         if let Some(lang) = lang {
-            let errs = parse::errors(lang, new_text.as_bytes());
+            let errs = parse::new_errors(lang, old_text.as_bytes(), new_text.as_bytes());
             if !errs.is_empty() {
                 let details: Vec<String> = errs
                     .iter()

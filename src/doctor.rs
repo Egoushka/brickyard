@@ -1,7 +1,7 @@
 //! `brickyard doctor`: one paste-able markdown report for a bug report. Prints to stdout and sends nothing anywhere.
 //! Every line goes through [`Redactor`] first: home path, secrets, credentials in URLs, private addresses and host names.
 
-use crate::{parse, store};
+use crate::{languages, parse, store};
 use rusqlite::Connection;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -309,6 +309,32 @@ fn check_grammars() -> Check {
     }
 }
 
+fn check_languages() -> Check {
+    let (source, problem) = languages::source();
+    let all = languages::statuses();
+    let bad: Vec<String> = all
+        .iter()
+        .filter_map(|s| Some(format!("{}: {}", s.name, s.problem.as_ref()?)))
+        .collect();
+    let ready: Vec<&str> = all.iter().filter(|s| s.ready).map(|s| s.name).collect();
+    Check {
+        name: "added languages",
+        ok: problem.is_none() && bad.is_empty(),
+        detail: match problem {
+            Some(p) => p.to_string(),
+            None if !bad.is_empty() => bad.join("; "),
+            None => format!(
+                "{} of {} fetched and tried on their samples{}{}; configuration: {}",
+                ready.len(),
+                all.len(),
+                if ready.is_empty() { "" } else { ": " },
+                ready.join(", "),
+                source.map_or("none".into(), |p| p.display().to_string())
+            ),
+        },
+    }
+}
+
 fn check_root(root: &Path) -> Check {
     let r = root
         .canonicalize()
@@ -391,6 +417,7 @@ pub fn report(root: &Path, db: Option<&Path>) -> (String, bool) {
     let checks = [
         check_fts5(),
         check_grammars(),
+        check_languages(),
         check_root(root),
         check_store(root, db),
     ];

@@ -34,7 +34,7 @@ Something wrong? `brickyard doctor` prints a redacted report to paste into an is
 
 ## Quickstart
 
-You need a Rust toolchain (1.85 or newer), a C compiler and git. This builds from source; the first build compiles the grammars and SQLite and takes a few minutes. Then brickyard indexes its own source
+You need a Rust toolchain (1.95 or newer), a C compiler and git. This builds from source; the first build compiles the grammars and SQLite and takes a few minutes. Then brickyard indexes its own source
 and answers a question about it.
 
 ```sh
@@ -91,6 +91,9 @@ one repo and `brickyard show repo:path:line` takes the same prefix.
   `[exact]` (resolved inside one file or through an import that names one file) or `[by-name]` (several parts share
   the name, or `x.f()` where the receiver's type is unknown: a guess from names, not types). Calls never cross
   languages. A test part's call to a non-test part is also a `tests` edge. Imports of C# are not resolved yet.
+- **Takes new languages as configuration.** An entry names the file extensions, a WebAssembly grammar pinned by its
+  SHA-256, a tree-sitter query and a sample that proves they fit. `brickyard languages fetch kotlin` turns on one of the
+  14 entries that ship with it. See [docs/guide/languages.md](docs/guide/languages.md).
 - **Finds renamed-variable clones.** `brickyard dups` groups parts with the same shape hash, most duplicated lines
   first.
 - **Triages bugs from evidence.** `brickyard bug add` stores a symptom, repro and stack trace; `brickyard correlate`
@@ -130,7 +133,8 @@ repositories the first hit is not always the best one. See the [reference](docs/
   but a question phrased in words the code does not use can still miss.
 - It does not run code, so it cannot tell that two differently shaped functions behave the same.
 - It has no server process, web page or UI: the command line and the MCP server are the whole interface.
-- It reads only the six languages above; other files are skipped.
+- It has parts for the six languages above and for those you [add by configuration](docs/guide/languages.md); any other
+  text file is only searched as text.
 
 ## Docs
 

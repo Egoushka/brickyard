@@ -31,6 +31,7 @@ Brickyard keeps a repository's code as a database of parts. A part is one defini
 ## Where to go next
 
 - [Quickstart](quickstart.md): build it, index a repo, run the first query.
+- [Add a language](languages.md): turn on a shipped language or describe a new one.
 - [How it works](how-it-works.md): parts, hashes, the store and the refresh.
 - [Reference](reference.md): every command and option.
 - [MCP server](mcp.md): the tools and a client config.

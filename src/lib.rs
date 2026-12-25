@@ -10,6 +10,7 @@ pub mod doctor;
 pub mod fresh;
 mod git;
 pub mod graph;
+pub mod languages;
 pub mod lookup;
 pub mod mcp;
 pub mod parse;
