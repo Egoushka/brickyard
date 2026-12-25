@@ -57,6 +57,7 @@ fn a3_initialize_list_and_call_find() {
             "bug_close",
             "bug_list",
             "bug_show",
+            "callers",
             "campaign_apply",
             "campaign_pause",
             "campaign_plan",
@@ -100,6 +101,7 @@ fn a3_initialize_list_and_call_find() {
             "rules",
             "show",
             "tests_import",
+            "text",
             "waive"
         ]
     );
@@ -108,6 +110,7 @@ fn a3_initialize_list_and_call_find() {
         "audit",
         "bug_list",
         "bug_show",
+        "callers",
         "campaign_status",
         "claims",
         "context",
@@ -128,6 +131,7 @@ fn a3_initialize_list_and_call_find() {
         "map",
         "rules",
         "show",
+        "text",
     ];
     let destructive = [
         "campaign_apply",

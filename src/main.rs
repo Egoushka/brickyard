@@ -32,6 +32,9 @@ enum Cmd {
     Index,
     /// Find parts by what they do.
     Find {
+        /// What the part should do, then the words its code probably uses (likely parts of its name, synonyms of
+        /// the main verb and noun): "refresh git remote state when no watcher runs fetch sync poll update remote
+        /// tracking".
         words: Vec<String>,
         #[arg(long)]
         kind: Option<String>,
@@ -47,9 +50,42 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Print one part's source, by path:line or name.
+    /// Lines holding any of the literals, under the part around each: one call for a chain of greps.
+    Text {
+        /// Each argument is one literal; give alternatives as separate arguments, and put `--` before ones that
+        /// start with `-`.
+        #[arg(required = true)]
+        literals: Vec<String>,
+        /// Only this repo; without it the current directory's repo answers when it has a match.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Only this file, directory or file name.
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(short, long)]
+        ignore_case: bool,
+        /// Print every matching line.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Parts that call or use a name (exact or by-name, as `map` marks them) and the files that import its module.
+    Callers {
+        /// A part, `path:line`, or a module (file name, stem or path).
+        name: String,
+        /// Only this repo; without it the current directory's repo answers when it defines the name.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Print every caller.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Print a part's source (by path:line or name) or a file's outline (by path); several targets at once.
     Show {
-        at: String,
+        #[arg(required = true)]
+        at: Vec<String>,
+        /// List the file's open codex findings in full, not just their count.
+        #[arg(long)]
+        findings: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -625,7 +661,9 @@ fn cli_mentions(cli: &Cli) -> Vec<String> {
         | Cmd::Proof {
             repo: Some(repo), ..
         } => out.push(repo.clone()),
-        Cmd::Show { at, .. } => out.push(at.clone()),
+        Cmd::Show { at, .. } => out.extend(at.iter().cloned()),
+        Cmd::Callers { name, repo, .. } => out.extend(repo.iter().chain([name]).cloned()),
+        Cmd::Text { repo, path, .. } => out.extend(repo.iter().chain(path).cloned()),
         Cmd::Map {
             target: Some(target),
             ..
@@ -704,8 +742,26 @@ fn cli_mentions(cli: &Cli) -> Vec<String> {
     out
 }
 
+/// The lookups asked from a linked worktree are answered from it, unless a flag chose what to read.
+fn in_worktree(cli: &mut Cli, workspace: &Store) -> Result<Option<(Store, String)>> {
+    if !cli.root.is_empty() || cli.manifest.is_some() || cli.db.is_some() {
+        return Ok(None);
+    }
+    let mut none = None;
+    let (targets, repo, whole_repo): (Vec<&mut String>, _, _) = match &mut cli.cmd {
+        Cmd::Show { at, .. } => (at.iter_mut().collect(), &mut none, false),
+        Cmd::Map { target, .. } => (target.iter_mut().collect(), &mut none, true),
+        Cmd::Text { repo, path, .. } => (path.iter_mut().collect(), repo, false),
+        Cmd::Callers { name, repo, .. } => (vec![name], repo, false),
+        _ => return Ok(None),
+    };
+    let here = std::env::current_dir().ok();
+    let mut targets = targets;
+    brickyard::worktree::answering(workspace, here.as_deref(), &mut targets, repo, whole_repo)
+}
+
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
     if let Cmd::Doctor = cli.cmd {
         let root = cli.root.first().cloned().unwrap_or_else(|| ".".into());
         let (report, ok) = brickyard::doctor::report(&root, cli.db.as_deref());
@@ -765,12 +821,25 @@ fn main() -> Result<()> {
     let mut store = Store::open_roots(roots, cli.db.as_deref())?;
     store.activate_mentions(manifold_mentions);
     if let Cmd::Mcp = cli.cmd {
+        let flagless = cli.root.is_empty() && cli.manifest.is_none() && cli.db.is_none();
         let rt = tokio::runtime::Runtime::new()?;
-        return rt.block_on(brickyard::mcp::serve(store));
+        return rt.block_on(brickyard::mcp::serve(store, flagless));
     }
     if matches!(cli.cmd, Cmd::Index) {
         println!("{}", store.refresh()?);
         return Ok(());
+    }
+    if let Some((worktree, head)) = in_worktree(&mut cli, &store)? {
+        store = worktree;
+        // JSON stays parseable.
+        if matches!(
+            cli.cmd,
+            Cmd::Show { json: true, .. } | Cmd::Map { json: true, .. }
+        ) {
+            eprint!("{head}");
+        } else {
+            print!("{head}");
+        }
     }
     if !cli.no_refresh {
         store.refresh()?;
@@ -799,8 +868,32 @@ fn main() -> Result<()> {
                 query::lines(&hits)
             }
         }
-        Cmd::Show { at, json: true } => pretty(&query::show_parts(&store, &at)?)?,
-        Cmd::Show { at, .. } => query::show(&store, &at)?,
+        Cmd::Text {
+            literals,
+            repo,
+            path,
+            ignore_case,
+            all,
+        } => brickyard::text::search(
+            &store,
+            &brickyard::text::Search {
+                literals,
+                repo,
+                path,
+                ignore_case,
+                all,
+            },
+            std::env::current_dir().ok().as_deref(),
+        )?,
+        Cmd::Callers { name, repo, all } => brickyard::callers::callers(
+            &store,
+            &name,
+            repo.as_deref(),
+            std::env::current_dir().ok().as_deref(),
+            all,
+        )?,
+        Cmd::Show { at, json: true, .. } => pretty(&brickyard::lookup::show_parts(&store, &at)?)?,
+        Cmd::Show { at, findings, .. } => brickyard::lookup::show(&store, &at, findings)?,
         Cmd::Dups { all, json: true } => pretty(&query::dups(&store, all)?)?,
         Cmd::Dups { all, .. } => query::dup_lines(&query::dups(&store, all)?),
         Cmd::Stats => query::stats(&store)?,

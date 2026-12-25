@@ -480,7 +480,7 @@ pub fn resolved_import_specs(
 }
 
 /// Calls do not cross languages: a Rust `run()` never reaches a Python `run`.
-fn family(path: &str) -> &'static str {
+pub(crate) fn family(path: &str) -> &'static str {
     match path.rsplit('.').next().unwrap_or("") {
         "rs" => "rust",
         "py" => "python",
@@ -664,6 +664,11 @@ fn edges_of(r: &Repo) -> Vec<Edge> {
 /// `map`: modules, units and edges of one repo (or a path prefix of it); a workspace store without a target
 /// lists its repos.
 pub fn map(store: &Store, target: Option<&str>) -> Result<String> {
+    if let Some(t) = target
+        && let [(repo, path)] = crate::lookup::files_named(store, t)?.as_slice()
+    {
+        return file_map(store, repo, path);
+    }
     let mut out = String::new();
     let Some((repos, prefix)) = map_scope(store, target) else {
         for c in repo_counts(store)? {
@@ -688,6 +693,35 @@ pub fn map(store: &Store, target: Option<&str>) -> Result<String> {
     }
     if out.is_empty() {
         return Ok(format!("nothing under {}\n", target.unwrap_or(".")));
+    }
+    Ok(out)
+}
+
+/// One file: its outline and imports. Call edges are only counted, since matching by name links every `x.read()`
+/// to every `read` and one file's edges then run to hundreds of kilobytes.
+fn file_map(store: &Store, repo: &str, path: &str) -> Result<String> {
+    let mut out = crate::lookup::outline(store, repo, path)?;
+    let (mut exact, mut by_name) = (0, 0);
+    let from_here = |id: &str| id.split("::").next() == Some(path);
+    for e in edges(store, repo)? {
+        match e.kind {
+            "imports" if e.from == path => writeln!(out, "imports {} [{}]", e.to, e.how)?,
+            "imports" if e.to == path => writeln!(out, "imported by {} [{}]", e.from, e.how)?,
+            "calls" if from_here(&e.from) || from_here(&e.to) => {
+                if e.how == "exact" {
+                    exact += 1;
+                } else {
+                    by_name += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    if exact + by_name > 0 {
+        writeln!(
+            out,
+            "call edges from or to this file, not listed: {exact} exact, {by_name} by-name (`callers NAME` lists one part's)"
+        )?;
     }
     Ok(out)
 }

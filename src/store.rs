@@ -27,6 +27,9 @@ pub struct Store {
     pub conn: Connection,
     /// A store of other people's code: no design indexing and no findings on it.
     pub code_only: bool,
+    /// (repo, path) the last refresh was refused; an empty path is the repo's own folder. The index holds
+    /// nothing current of them, so a lookup that finds nothing has to name them.
+    pub(crate) refused: Vec<(String, String)>,
     activated: std::collections::HashSet<String>,
 }
 
@@ -636,6 +639,41 @@ fn ensure_wal(conn: &Connection) -> Result<()> {
     }
 }
 
+/// The path, inside `root`, a walk was refused. None for an error that hides no file: one that vanished
+/// between listing and reading, or a bad ignore rule.
+pub(crate) fn refusal(e: &ignore::Error, root: &Path) -> Option<String> {
+    fn path(e: &ignore::Error) -> Option<&Path> {
+        match e {
+            ignore::Error::WithPath { path, .. } => Some(path),
+            ignore::Error::WithDepth { err, .. } | ignore::Error::WithLineNumber { err, .. } => {
+                path(err)
+            }
+            _ => None,
+        }
+    }
+    if e.io_error()?.kind() == std::io::ErrorKind::NotFound {
+        return None;
+    }
+    let at = path(e).unwrap_or(root);
+    let rel = at.strip_prefix(root).unwrap_or(at);
+    Some(rel.to_string_lossy().replace('\\', "/"))
+}
+
+/// The line naming what an answer could not look in, or nothing. `repo` alone is the repo's own folder.
+pub(crate) fn could_not_read<'a>(paths: impl Iterator<Item = (&'a str, &'a str)>) -> String {
+    let named: std::collections::BTreeSet<String> = paths
+        .map(|(repo, rel)| match (repo, rel) {
+            (repo, "") => repo.to_string(),
+            (repo, rel) => crate::lookup::place(repo, rel),
+        })
+        .collect();
+    if named.is_empty() {
+        return String::new();
+    }
+    let named: Vec<String> = named.into_iter().collect();
+    format!("could not be read: {}\n", named.join(", "))
+}
+
 impl Store {
     pub fn open(root: &Path, db: Option<&Path>) -> Result<Store> {
         let root = root
@@ -718,6 +756,7 @@ impl Store {
             roots,
             conn,
             code_only: false,
+            refused: Vec::new(),
             activated: std::collections::HashSet::new(),
         })
     }
@@ -824,6 +863,22 @@ impl Store {
         root.join(rel)
     }
 
+    /// Directories under `root` that are not its own: a root nested inside is read as its own repo, not twice.
+    pub(crate) fn left_out(&self, root: &Root) -> Vec<PathBuf> {
+        self.roots
+            .iter()
+            .filter(|o| o.path != root.path && o.path.starts_with(&root.path))
+            .map(|o| o.path.clone())
+            .chain(root.skip.iter().map(|s| {
+                if s.is_absolute() {
+                    s.clone()
+                } else {
+                    root.path.join(s)
+                }
+            }))
+            .collect()
+    }
+
     /// Bring the store in line with the files on disk; only changed files are reparsed.
     pub fn refresh(&mut self) -> Result<Refresh> {
         let t0 = Instant::now();
@@ -858,6 +913,7 @@ impl Store {
             Vec<Manifest>,
             Vec<crate::design::DesignFile>,
             Vec<(String, String, String)>,
+            Vec<(String, String)>,
         );
         // Each root is an independent tree: walk them in parallel, then merge in root order.
         let walked_roots: Vec<WalkOut> = active
@@ -868,6 +924,7 @@ impl Store {
                 let mut manifests: Vec<Manifest> = Vec::new();
                 let mut design_files: Vec<crate::design::DesignFile> = Vec::new();
                 let mut design_notes: Vec<(String, String, String)> = Vec::new();
+                let mut refused: Vec<(String, String)> = Vec::new();
                 // Indexed design/manifest rows also mean this lazy root was active; refresh them normally.
                 // A root nested inside this one is walked as its own repo, not twice.
                 let nested: Vec<PathBuf> = self
@@ -886,7 +943,16 @@ impl Store {
                 let walker = ignore::WalkBuilder::new(&root.path)
                     .filter_entry(move |e| !nested.iter().any(|n| e.path() == n))
                     .build();
-                for entry in walker.flatten() {
+                for entry in walker {
+                    let entry = match entry {
+                        Ok(entry) => entry,
+                        Err(e) => {
+                            if let Some(rel) = refusal(&e, &root.path) {
+                                refused.push((root.name.clone(), rel));
+                            }
+                            continue;
+                        }
+                    };
                     if !entry.file_type().is_some_and(|t| t.is_file()) {
                         continue;
                     }
@@ -903,7 +969,15 @@ impl Store {
                     if lang.is_none() && !manifest && !design && !unsupported_design {
                         continue;
                     }
-                    let Ok(meta) = entry.metadata() else { continue };
+                    let meta = match entry.metadata() {
+                        Ok(meta) => meta,
+                        Err(e) => {
+                            if refusal(&e, &root.path).is_some() {
+                                refused.push((root.name.clone(), rel));
+                            }
+                            continue;
+                        }
+                    };
                     let mtime = meta
                         .modified()
                         .ok()
@@ -943,7 +1017,14 @@ impl Store {
                         _ => candidates.push((key, path.to_path_buf(), lang, mtime, size)),
                     }
                 }
-                (seen, candidates, manifests, design_files, design_notes)
+                (
+                    seen,
+                    candidates,
+                    manifests,
+                    design_files,
+                    design_notes,
+                    refused,
+                )
             })
             .collect();
         let mut seen: Vec<Key> = Vec::new();
@@ -951,7 +1032,9 @@ impl Store {
         let mut manifests: Vec<Manifest> = Vec::new();
         let mut design_files: Vec<crate::design::DesignFile> = Vec::new();
         let mut design_notes: Vec<(String, String, String)> = Vec::new();
-        for (s, c, m, d, n) in walked_roots {
+        let mut refused: Vec<(String, String)> = Vec::new();
+        for (s, c, m, d, n, r) in walked_roots {
+            refused.extend(r);
             seen.extend(s);
             candidates.extend(c);
             manifests.extend(m);
@@ -959,11 +1042,22 @@ impl Store {
             design_notes.extend(n);
         }
         let walked = seen.len();
+        let unread = std::sync::Mutex::new(Vec::new());
         let parsed: Vec<(Parsed, f64)> = candidates
             .into_par_iter()
             .filter_map(|((repo, rel), path, lang, mtime, size)| {
                 let t = Instant::now();
-                let src = std::fs::read(&path).ok()?;
+                let src = match std::fs::read(&path) {
+                    Ok(src) => src,
+                    Err(e) => {
+                        if e.kind() != std::io::ErrorKind::NotFound
+                            && let Ok(mut unread) = unread.lock()
+                        {
+                            unread.push((repo, rel));
+                        }
+                        return None;
+                    }
+                };
                 let hash = blake3::hash(&src).to_hex()[..32].to_string();
                 let parsed = match known.get(&(repo.clone(), rel.clone())) {
                     Some((_, _, _, h)) if *h == hash => None,
@@ -989,6 +1083,8 @@ impl Store {
                 ))
             })
             .collect();
+        refused.extend(unread.into_inner().unwrap_or_default());
+        self.refused = refused;
         let mut out = Refresh {
             walked,
             ..Default::default()

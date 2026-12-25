@@ -44,11 +44,11 @@ Re-indexes files that changed and prints one line, for example `walked 14 repars
 
 ### JSON output
 
-`find`, `show`, `dups`, `map`, `context`, `audit`, `proof` and `design stats|find|show|map|dups|verdict` take `--json`. Exit codes stay the same and errors stay on stderr.
+`find`, `show`, `dups`, `map`, `context`, `audit`, `proof` and `design stats|find|show|map|dups|verdict` take `--json` (`text` and `callers` print text only). Exit codes stay the same and errors stay on stderr.
 
 - A code part has `repo`, `path`, `line`, `end_line`, `kind`, `name`, `qname`, `language`, `signature`, `bytes`, `shape_hash` and `content_hash`. A design part has `level`, `value`, `doc`, `used_by` and `approved_by` instead of `end_line`, `language` and `bytes`.
 - `find` and `design find` print a list of parts with `rank` (from 1) and `score`; no match is `[]`.
-- `show` prints a list. `source` is set only when one part matches and its file is unchanged since the index (`stale` is `false`).
+- `show` prints a list. `source` is set only when one part matches and its file is unchanged since the index (`stale` is `false`); a file target lists its parts without source.
 - `dups` and `design dups` print groups with their `parts`; `map` prints one object per repo; `context` and `design stats` print one object; `design verdict` prints one object per repo.
 
 ### find
@@ -59,7 +59,7 @@ brickyard find WORDS... [--kind KIND] [--lang LANG] [--limit N]
 
 | Option | Meaning |
 |---|---|
-| `WORDS...` | What the code does, in plain words or identifiers. Words are joined into one query. |
+| `WORDS...` | What the part should do, then the words its code probably uses (likely parts of its name, synonyms of the main verb and noun), for example `refresh git remote state when no watcher runs fetch sync poll update remote tracking`. Words are joined into one query. |
 | `--kind KIND` | Only this kind: `fn`, `method`, `class`, `struct`, `trait`, `interface`, `type`, `enum`, `impl`. |
 | `--lang LANG` | Only this language: `rust`, `python`, `typescript`, `javascript`, `go`, `csharp`. |
 | `--limit N` | Return exactly N results. Without it, the count is cut at the largest score drop. |
@@ -69,16 +69,39 @@ Output is one line per part: `path:start-end kind qname  signature`. If nothing 
 ### show
 
 ```bash
-brickyard show AT
+brickyard show AT... [--findings]
 ```
 
-`AT` is `path:line` (the smallest part that contains that line) or a name (a qualified name, a name, or the tail of a qualified name after a dot). Output is `path:start-end` followed by the part's source.
+`AT` is `path:line` (the smallest part that contains that line), a name (a qualified name, a name, or the tail of a qualified name after a dot) or a file (`[repo:]path`, absolute, relative or the end of a path). A part prints as `path:start-end` followed by its source; a file prints as an outline: every part and module-level constant with its lines and signature, nested ones indented. Several `AT` answer in one call. Open codex findings of the file are counted in one line; `--findings` lists them.
 
 | Situation | Output |
 |---|---|
 | No part matches | `no part at AT` (exit code 0) |
 | Several parts have that name | `N parts named AT; show one by path:line`, then their locations |
+| Several files match the path | `N files match AT; name one in full`, then their paths |
 | The file changed after it was indexed | `<path> changed since the index; refresh and retry` |
+
+`brickyard map PATH` of one file prints the same outline, the file's imports and a count of its call edges.
+
+### text
+
+```bash
+brickyard text LITERAL... [--repo NAME] [--path PATH] [-i] [--all]
+```
+
+Each argument is one literal; a line holding any of them matches. Put `--` before literals that start with `-`, after the options. The current content of every indexed file is read (source, package manifests, design files; other files are not searched). Each line comes with its number under `start-end kind qname` of the part around it, or `outside parts`. Without `--repo` the current directory's repo answers when it has a match. Each literal prints at most ceil(sqrt(parts in the store)) lines and very long lines are cut around the match; the last line says what was left out and `--all` prints everything.
+
+### callers
+
+```bash
+brickyard callers NAME [--repo NAME] [--all]
+```
+
+`NAME` is a part, `path:line` or a module (file name, stem or path). It prints where the name is defined, the files that import that module (tests apart) and one line per part that calls or uses it: `[exact]` and `[by-name]` as `map` marks edges, `[by-name use]` for a mention without a call, `[by-name mention]` for a line in another language or in a file no parser reads (scripts, documents). Every visible repo's git-tracked and new text files that hold the name are read, whether or not the repo defines it; lines in a repo that defines its own part of the name are counted, not listed, when the caller's repo has one. The end of the answer says what was searched: ignored files and other worktrees are not. A file or folder that could not be read is listed under `could not be read:` and its repo counts as searched only in part; `text` lists the same. Under `--no-refresh` a definition in a changed file is marked instead of given line numbers. Exact callers are all printed; the rest are cut at ceil(sqrt(parts)) and counted.
+
+### Linked worktrees
+
+`show`, `map`, `text` and `callers` run inside a linked git worktree of a repo in the store (or given an absolute path in one) answer from that worktree's files and print `root: PATH (worktree of REPO)` first (on stderr with `--json`). The index is kept in the worktree's git directory and goes away with the worktree; waivers and bug records stay in the main store. A target or `--repo` naming another repo is answered by the main store. `--root`, `--manifest` and `--db` turn this off. `find` is not affected.
 
 ### dups
 

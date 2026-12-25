@@ -47,7 +47,7 @@ brickyard dups
 
 ### Use it from your coding agent
 
-`brickyard mcp` is an MCP server on stdio with 50 tools: code and design queries, checked change requests (`edit`,
+`brickyard mcp` is an MCP server on stdio with 52 tools: code and design queries, checked change requests (`edit`,
 `add`, `replace`, `rename`, `delete`, `move`), executable codex rules/audit/context/waivers, bug records, root-cause
 groups and deterministic correlation, imported external findings, per-test failures, coverage and git history, shared
 claims and ledger, proof-backed campaigns and board notifications. Every tool has truthful MCP annotations and rejects
@@ -67,9 +67,23 @@ one repo and `brickyard show repo:path:line` takes the same prefix.
 ## What it does
 
 - **Finds parts by what they do.** `brickyard find "parse config file"` searches names, signatures, doc comments and
-  paths with SQLite full-text search and prints `path:lines kind name signature`, one line per part.
-- **Shows one part.** `brickyard show src/config.rs:42` or `brickyard show parse_config` prints that part's current
-  source.
+  paths with SQLite full-text search and prints `path:lines kind name signature`, one line per part. Say what the part
+  should do and add the words its code probably uses (likely parts of its name, synonyms of the main verb and noun):
+  `brickyard find "refresh git remote state when no watcher runs fetch sync poll update remote tracking"`.
+- **Shows parts and outlines files.** `brickyard show src/config.rs:42` or `brickyard show parse_config` prints that
+  part's current source; several targets answer in one call. `brickyard show src/config.rs` lists every part and
+  module-level constant of the file with its lines and signature. Open codex findings of the file are counted in one
+  line; `--findings` lists them.
+- **Searches literals.** `brickyard text "connection refused" RETRY_LIMIT` prints every line of the current files that
+  holds one of the literals, with its number, under the part around it. It reads every indexed file (source, package
+  manifests, design files), prefers the current directory's repo and says how many lines it left out.
+- **Lists callers.** `brickyard callers parse_config` prints the parts that call or use a name, each `[exact]`,
+  `[by-name]`, `[by-name use]` (named without a call) or `[by-name mention]` (another language, a script, a document),
+  and the files that import its module, tests apart. It reads every repo that mentions the name and ends by saying
+  what it searched.
+- **Reads your worktree.** `show`, `map`, `text` and `callers` run inside a linked git worktree of an indexed repo
+  read that worktree, keep its index in the worktree's git directory and print the root that answered. Waivers and bug
+  records stay in the main store. `--root`, `--manifest` and `--db` turn this off.
 - **Maps what a repo is made of.** `brickyard map REPO` (or `repo:path/prefix`, or a path prefix) prints its modules
   (from `Cargo.toml`, `package.json`, `pyproject.toml`, `*.csproj`, `go.mod`), its units (files, and any class,
   struct or impl that holds other parts) and the `imports`, `calls` and `tests` edges between them. Each edge ends in

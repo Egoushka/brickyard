@@ -31,13 +31,16 @@ fn strict_empty_schema() -> std::sync::Arc<serde_json::Map<String, serde_json::V
 
 pub struct Server {
     store: Mutex<Store>,
+    /// Lookups about a linked worktree are answered from it; off when flags chose what to read.
+    worktrees: bool,
     tool_router: ToolRouter<Self>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FindArgs {
-    /// What the code does, in plain words or identifiers ("retry with backoff", "parseConfig").
+    /// What the part should do, then the words its code probably uses (likely parts of its name, synonyms of the
+    /// main verb and noun): "refresh git remote state when no watcher runs fetch sync poll update remote tracking".
     query: String,
     /// Only this part kind: fn, method, class, struct, trait, interface, type, enum, impl.
     kind: Option<String>,
@@ -51,9 +54,38 @@ pub struct FindArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct TextArgs {
+    /// Literal strings; a line holding any of them matches.
+    literals: Vec<String>,
+    /// Only this repo.
+    repo: Option<String>,
+    /// Only this file, directory or file name.
+    path: Option<String>,
+    ignore_case: Option<bool>,
+    /// Print every matching line.
+    all: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CallersArgs {
+    /// A part name, `path:line`, or a module (file name, stem or path).
+    name: String,
+    /// Only this repo.
+    repo: Option<String>,
+    /// Print every caller.
+    all: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ShowArgs {
-    /// `[repo:]path:line` from a find result, or a part's (qualified) name.
+    /// `[repo:]path:line` from a find result, a part's (qualified) name, or a file path for its outline.
     at: String,
+    /// More targets to answer in the same call.
+    also: Option<Vec<String>>,
+    /// List the file's open codex findings in full, not just their count.
+    findings: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -534,6 +566,41 @@ impl Server {
         self.with_store(true, mentions, f)
     }
 
+    /// The store of the worktree a lookup is about, see `worktree::answering`.
+    fn worktree(
+        &self,
+        targets: &mut [&mut String],
+        repo: &mut Option<String>,
+        whole_repo: bool,
+    ) -> anyhow::Result<Option<(Store, String)>> {
+        if !self.worktrees {
+            return Ok(None);
+        }
+        let store = match self.store.lock() {
+            Ok(s) => s,
+            Err(p) => p.into_inner(),
+        };
+        let here = std::env::current_dir().ok();
+        crate::worktree::answering(&store, here.as_deref(), targets, repo, whole_repo)
+    }
+
+    /// Answer a lookup from the worktree's store when it is about one, else from the server's.
+    fn read<F: FnOnce(&Store) -> anyhow::Result<String>>(
+        &self,
+        worktree: anyhow::Result<Option<(Store, String)>>,
+        mentions: &[&str],
+        f: F,
+    ) -> String {
+        match worktree {
+            Ok(None) => self.with_mentions(mentions, |s| f(s)),
+            Ok(Some((mut store, head))) => {
+                let answer = store.refresh().and_then(|_| f(&store));
+                head + &answer.unwrap_or_else(|e| format!("error: {e:#}\n"))
+            }
+            Err(e) => format!("error: {e:#}\n"),
+        }
+    }
+
     fn run_change(&self, req: &crate::change::Request) -> String {
         // change::run_fresh activates the request's own mentions then refreshes once.
         self.with_store(false, &[], |s| Ok(crate::change::run_fresh(s, req)?.text))
@@ -549,12 +616,13 @@ impl Server {
     pub fn new(store: Store) -> Self {
         Server {
             store: Mutex::new(store),
+            worktrees: false,
             tool_router: Self::tool_router(),
         }
     }
 
     #[tool(
-        description = "Find existing code parts (functions, methods, types) by what they do. Call this before writing a new function. One line per part: [repo:]path:lines kind name signature; the repo prefix appears when several repos are indexed. Search every repo of the owner before writing, reuse over rewrite.",
+        description = "Find existing code parts (functions, methods, types) by what they do. Call this before writing a new function. In query, say what the part should do and add the words its code probably uses (likely function name parts, synonyms of the main verb and noun). One line per part: [repo:]path:lines kind name signature; the repo prefix appears when several repos are indexed. Search every repo of the owner before writing, reuse over rewrite.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1223,7 +1291,57 @@ impl Server {
     }
 
     #[tool(
-        description = "Show the current source of one part, by path:line or name.",
+        description = "List the parts that call or use a name, each marked exact or by-name as map marks edges, with the line that does it, and the files (tests apart) that import its module. Reads every repo, language and script that mentions the name; the last line says what was searched and what was not. Use instead of grepping for `name(` or an import.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn callers(&self, Parameters(a): Parameters<CallersArgs>) -> String {
+        let (mut name, mut repo) = (a.name, a.repo);
+        let worktree = self.worktree(&mut [&mut name], &mut repo, false);
+        let mentions: Vec<&str> = repo.iter().chain([&name]).map(String::as_str).collect();
+        self.read(worktree, &mentions, |s| {
+            crate::callers::callers(
+                s,
+                &name,
+                repo.as_deref(),
+                std::env::current_dir().ok().as_deref(),
+                a.all.unwrap_or(false),
+            )
+        })
+    }
+
+    #[tool(
+        description = "Search the current content of indexed files (source, package manifests, design files) for literal strings, several alternatives at once; each match comes with its line number and the part around it. Use instead of grep for error messages, literals and config keys; search by what code does with find.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn text(&self, Parameters(a): Parameters<TextArgs>) -> String {
+        let (mut repo, mut path) = (a.repo, a.path);
+        let mut named: Vec<&mut String> = path.iter_mut().collect();
+        let worktree = self.worktree(&mut named, &mut repo, false);
+        let q = crate::text::Search {
+            literals: a.literals,
+            repo,
+            path,
+            ignore_case: a.ignore_case.unwrap_or(false),
+            all: a.all.unwrap_or(false),
+        };
+        let mentions: Vec<&str> = q.repo.iter().chain(&q.path).map(String::as_str).collect();
+        self.read(worktree, &mentions, |s| {
+            crate::text::search(s, &q, std::env::current_dir().ok().as_deref())
+        })
+    }
+
+    #[tool(
+        description = "Show the current source of one part (by path:line or name), or a file's outline (by path: every part and constant with its lines and signature; use it before reading a file in ranges). `also` answers more targets in the same call. The file's open codex findings are counted in one line; set findings to list them.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1232,7 +1350,14 @@ impl Server {
         )
     )]
     async fn show(&self, Parameters(a): Parameters<ShowArgs>) -> String {
-        self.with_mentions(&[&a.at], |s| query::show(s, &a.at))
+        let mut targets = vec![a.at];
+        targets.extend(a.also.unwrap_or_default());
+        let mut named: Vec<&mut String> = targets.iter_mut().collect();
+        let worktree = self.worktree(&mut named, &mut None, false);
+        let mentions: Vec<&str> = targets.iter().map(String::as_str).collect();
+        self.read(worktree, &mentions, |s| {
+            crate::lookup::show(s, &targets, a.findings.unwrap_or(false))
+        })
     }
 
     #[tool(
@@ -1258,8 +1383,11 @@ impl Server {
         )
     )]
     async fn map(&self, Parameters(a): Parameters<MapArgs>) -> String {
-        self.with_mentions(&[a.target.as_deref().unwrap_or("")], |s| {
-            crate::graph::map(s, a.target.as_deref())
+        let mut target = a.target;
+        let mut named: Vec<&mut String> = target.iter_mut().collect();
+        let worktree = self.worktree(&mut named, &mut None, true);
+        self.read(worktree, &[target.as_deref().unwrap_or("")], |s| {
+            crate::graph::map(s, target.as_deref())
         })
     }
 
@@ -1408,13 +1536,15 @@ impl Server {
 impl ServerHandler for Server {
     fn get_info(&self) -> InitializeResult {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "brickyard: a database of code parts across the owner's repos. Before writing a function, call find with what it should do; reuse a hit via show. Call rules and audit or context before changing code. Change code through edit, add, replace, rename, delete and move, not hand edits: they refuse syntax errors, duplicate-shaped parts and unsafe renames/deletes, and answer with changed parts, callers, tests, refreshed index and remaining codex findings. Use claim/claims/release before parallel work and ledger to see what others changed. Plan and apply mechanical campaigns with campaign_plan/campaign_apply (per-tree rollback, proven/unproven labels); prove with proof and file only new high-impact findings with notify. Record bugs with bug_add and investigate them with correlate; import diff-check findings from agent-checks with findings_import instead of duplicating its rules. Group shared root causes with group_create/group_label, import failing tests, coverage and git history with tests_import/coverage_import/history_refresh. Waive a finding only with a recorded reason; invariants must be fixed.",
+            "brickyard: a database of code parts across the owner's repos. Before writing a function, call find with what it should do plus the words its code probably uses; reuse a hit via show. Before grepping or reading a file in ranges: show <path> outlines a file and show takes several names at once, text searches literals under the part around them, callers lists who uses a name and which tests import a module; inside a linked git worktree these and map read the worktree. Call rules and audit or context before changing code. Change code through edit, add, replace, rename, delete and move, not hand edits: they refuse syntax errors, duplicate-shaped parts and unsafe renames/deletes, and answer with changed parts, callers, tests, refreshed index and remaining codex findings. Use claim/claims/release before parallel work and ledger to see what others changed. Plan and apply mechanical campaigns with campaign_plan/campaign_apply (per-tree rollback, proven/unproven labels); prove with proof and file only new high-impact findings with notify. Record bugs with bug_add and investigate them with correlate; import diff-check findings from agent-checks with findings_import instead of duplicating its rules. Group shared root causes with group_create/group_label, import failing tests, coverage and git history with tests_import/coverage_import/history_refresh. Waive a finding only with a recorded reason; invariants must be fixed.",
         )
     }
 }
 
-pub async fn serve(store: Store) -> anyhow::Result<()> {
-    let service = Server::new(store).serve(rmcp::transport::stdio()).await?;
+pub async fn serve(store: Store, worktrees: bool) -> anyhow::Result<()> {
+    let mut server = Server::new(store);
+    server.worktrees = worktrees;
+    let service = server.serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;
     Ok(())
 }

@@ -221,3 +221,208 @@ mod doctor {
         assert!(text.contains("repo root: fail"), "{text}");
     }
 }
+
+#[test]
+fn show_of_a_file_lists_every_part_and_constant_and_map_of_it_stays_short() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |rel: &str, text: &str| {
+        std::fs::create_dir_all(dir.path().join(rel).parent().unwrap()).unwrap();
+        std::fs::write(dir.path().join(rel), text).unwrap();
+    };
+    write(
+        "src/store.py",
+        "LIMIT = 3\n\n\nclass Store:\n    def read(self, key):\n        return key\n\n\ndef load(path):\n    inner = 1\n    return Store().read(path)\n",
+    );
+    write(
+        "web/rail.ts",
+        "export const RAIL_WIDE_PX = 320;\nconst pick = (a: number) => a;\nexport function wide() { const local = 1; return RAIL_WIDE_PX + local; }\n",
+    );
+    write(
+        "src/use.py",
+        "from store import load\n\n\ndef go(f):\n    return f.read(), load(f)\n",
+    );
+    let s = open(dir.path());
+    let one = |at: &str| brickyard::lookup::show(&s, &[at.to_string()], false).unwrap();
+    assert_eq!(
+        one("src/store.py"),
+        "src/store.py  lines 11, parts 3, constants 1\n  1-1 LIMIT = 3\n  4-6 class Store:\n    5-6 def read(self, key):\n  9-11 def load(path):\n"
+    );
+    // The end of a path is enough, and only module-level values are listed.
+    let rail = one("rail.ts");
+    assert!(
+        rail.contains("1-1 export const RAIL_WIDE_PX = 320;"),
+        "{rail}"
+    );
+    assert!(rail.contains("2-2 const pick = (a: number) =>"), "{rail}");
+    assert!(!rail.contains("local"), "{rail}");
+    assert!(one("store.py:5").contains("return key"));
+    let two = brickyard::lookup::show(&s, &["load".into(), "Store.read".into()], false).unwrap();
+    assert!(
+        two.contains("return Store().read(path)") && two.contains("return key"),
+        "{two}"
+    );
+
+    let map = brickyard::graph::map(&s, Some("src/store.py")).unwrap();
+    assert!(map.contains("5-6 def read(self, key):"), "{map}");
+    assert!(map.contains("imported by src/use.py"), "{map}");
+    assert!(
+        map.contains("not listed:") && !map.contains("calls src/"),
+        "{map}"
+    );
+}
+
+#[test]
+fn constants_of_every_language_are_the_module_level_ones() {
+    use brickyard::parse::{Lang, constants};
+    let lines = |lang: Lang, src: &str| -> Vec<String> {
+        constants(lang, src.as_bytes())
+            .into_iter()
+            .map(|c| c.text)
+            .collect()
+    };
+    let rust = "const A: u8 = 1;\nimpl S {\n    const B: u8 = 2;\n    fn f() { const C: u8 = 3; }\n}\nstatic D: u8 = 4;\n";
+    assert_eq!(
+        lines(Lang::Rust, rust),
+        ["const A: u8 = 1;", "const B: u8 = 2;", "static D: u8 = 4;"]
+    );
+    let go = "package p\nconst (\n\tA = 1\n\tB = 2\n)\nvar C = 3\nfunc f() { const d = 4 }\n";
+    assert_eq!(lines(Lang::Go, go), ["A = 1", "B = 2", "var C = 3"]);
+    let cs = "namespace N;\nclass K {\n    public const int A = 1;\n    static readonly string B = \"x\";\n    int c;\n}\n";
+    assert_eq!(
+        lines(Lang::CSharp, cs),
+        [
+            "public const int A = 1;",
+            "static readonly string B = \"x\";"
+        ]
+    );
+}
+
+#[test]
+fn text_finds_literals_inside_parts_and_outside_them_with_their_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |rel: &str, text: &str| {
+        std::fs::create_dir_all(dir.path().join(rel).parent().unwrap()).unwrap();
+        std::fs::write(dir.path().join(rel), text).unwrap();
+    };
+    write(
+        "src/a.py",
+        "KEY = \"no such key\"\n\n\nclass Store:\n    def read(self, k):\n        raise KeyError(\"no such key\")\n        # subworldRevisionX\n",
+    );
+    write(
+        "tests/test_a.py",
+        "def test_read():\n    assert \"no such key\"\n",
+    );
+    write("package.json", "{\n  \"name\": \"worldRevision\"\n}\n");
+    // Enough parts that the derived depth covers every match below.
+    let filler: String = (0..40)
+        .map(|i| format!("def f{i}():\n    pass\n"))
+        .collect();
+    write("src/filler.py", &filler);
+    let s = open(dir.path());
+    let ask = |literals: &[&str], ignore_case: bool| {
+        brickyard::text::search(
+            &s,
+            &brickyard::text::Search {
+                literals: literals.iter().map(|l| l.to_string()).collect(),
+                ignore_case,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap()
+    };
+    // Infixes count, non-test files come first and every line sits under the part around it.
+    assert_eq!(
+        ask(&["no such key", "worldRevision"], false),
+        "5 matching lines for \"no such key\", \"worldRevision\"\nsrc/a.py\n  outside parts\n    1: KEY = \"no such key\"\n  5-7 fn Store.read\n    6: raise KeyError(\"no such key\")\n    7: # subworldRevisionX\npackage.json\n  outside parts\n    2: \"name\": \"worldRevision\"\ntests/test_a.py\n  1-2 fn test_read\n    2: assert \"no such key\"\n"
+    );
+    assert!(ask(&["NO SUCH"], false).starts_with("no match"));
+    assert!(ask(&["NO SUCH"], true).contains("6: raise KeyError"));
+}
+
+#[test]
+fn text_cuts_each_literal_on_its_own_and_says_how_much_it_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let many: String = (0..40)
+        .map(|i| format!("    x = {i}  # common\n"))
+        .collect();
+    std::fs::write(
+        dir.path().join("a.py"),
+        format!("def f():\n{many}    return 1  # rare\n"),
+    )
+    .unwrap();
+    let s = open(dir.path());
+    let q = |all| brickyard::text::Search {
+        literals: vec!["common".into(), "rare".into()],
+        all,
+        ..Default::default()
+    };
+    // One part in the store, so one line per literal is derived.
+    let cut = brickyard::text::search(&s, &q(false), None).unwrap();
+    assert!(cut.contains("# common") && cut.contains("# rare"), "{cut}");
+    assert!(cut.contains("left out: 39 matching lines"), "{cut}");
+    let all = brickyard::text::search(&s, &q(true), None).unwrap();
+    assert_eq!(all.matches("# common").count(), 40);
+}
+
+#[test]
+fn callers_marks_exact_and_by_name_uses_and_names_the_tests_that_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |rel: &str, text: &str| {
+        std::fs::create_dir_all(dir.path().join(rel).parent().unwrap()).unwrap();
+        std::fs::write(dir.path().join(rel), text).unwrap();
+    };
+    write(
+        "src/lock.py",
+        "def holds(path):\n    return path\n\n\ndef twice(p):\n    return holds(holds(p))\n",
+    );
+    write(
+        "src/run.py",
+        "from lock import holds\n\n\ndef run(p):\n    return holds(p)\n\n\ndef table():\n    return [holds]\n",
+    );
+    write(
+        "tests/test_lock.py",
+        "from lock import holds\n\n\ndef test_holds():\n    assert holds(1) == 1\n",
+    );
+    write(
+        "src/other.py",
+        "# holds is described here\ndef holds_all(x):\n    return x.holds_not\n",
+    );
+    // Enough parts that the derived depth covers every caller.
+    let filler: String = (0..40)
+        .map(|i| format!("def f{i}():\n    pass\n"))
+        .collect();
+    write("src/filler.py", &filler);
+    let s = open(dir.path());
+    let ask = |name: &str| brickyard::callers::callers(&s, name, None, None, false).unwrap();
+    let out = ask("holds");
+    assert!(out.contains("defines src/lock.py:1-2 fn holds"), "{out}");
+    assert!(
+        out.contains("[by-name] src/run.py:5 run: return holds(p)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("[by-name, test] tests/test_lock.py:5 test_holds:"),
+        "{out}"
+    );
+    assert!(
+        out.contains("[by-name use] src/run.py:9 table: return [holds]"),
+        "{out}"
+    );
+    assert!(
+        out.contains("tests importing src/lock.py: tests/test_lock.py"),
+        "{out}"
+    );
+    assert!(out.contains("imported by src/lock.py: src/run.py"), "{out}");
+    assert!(out.contains("[exact] src/lock.py:6 twice:"), "{out}");
+    assert!(
+        !out.contains("other.py") && !out.contains("top level"),
+        "{out}"
+    );
+    let module = ask("lock");
+    assert!(
+        module.contains("tests importing src/lock.py: tests/test_lock.py"),
+        "{module}"
+    );
+    assert!(ask("nothing_at_all").starts_with("no indexed part or module"));
+}

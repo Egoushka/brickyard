@@ -313,8 +313,8 @@ pub struct Shown {
     pub open_findings: Vec<crate::codex::Finding>,
 }
 
-/// Parts at `path:line` or with a (qualified) name; source and findings only when exactly one matches.
-pub fn show_parts(store: &Store, at: &str) -> Result<Vec<Shown>> {
+/// Parts at `path:line` or with a (qualified) name, with their byte spans.
+pub(crate) fn parts_at(store: &Store, at: &str) -> Result<Vec<(Hit, i64, i64)>> {
     let base = format!(
         "SELECT {HIT_COLS}, p.start_byte, p.end_byte FROM parts p JOIN files f ON f.id = p.file_id"
     );
@@ -351,6 +351,12 @@ pub fn show_parts(store: &Store, at: &str) -> Result<Vec<Shown>> {
             }
         }
     };
+    Ok(rows)
+}
+
+/// The parts `at` names; source and findings only when exactly one matches.
+pub fn show_parts(store: &Store, at: &str) -> Result<Vec<Shown>> {
+    let rows = parts_at(store, at)?;
     let only = rows.len() == 1;
     rows.into_iter()
         .map(|(part, a, b)| {
@@ -387,7 +393,7 @@ pub fn show_parts(store: &Store, at: &str) -> Result<Vec<Shown>> {
         .collect()
 }
 
-fn split_repo<'a>(store: &Store, at: &'a str) -> (Option<String>, &'a str) {
+pub(crate) fn split_repo<'a>(store: &Store, at: &'a str) -> (Option<String>, &'a str) {
     match at.split_once(':') {
         Some((r, rest)) if !r.is_empty() && store.roots.iter().any(|x| x.name == r) => {
             (Some(r.to_string()), rest)
@@ -398,6 +404,12 @@ fn split_repo<'a>(store: &Store, at: &'a str) -> (Option<String>, &'a str) {
 
 /// Source of one part, addressed by `path:line` or by (qualified) name.
 pub fn show(store: &Store, at: &str) -> Result<String> {
+    show_with(store, at, false)
+}
+
+/// `show`, with the file's open codex findings written out when `findings` is set and only counted otherwise: they
+/// were most of what `show` printed, and a reader asking for one part rarely wants the whole file's.
+pub fn show_with(store: &Store, at: &str, findings: bool) -> Result<String> {
     let shown = show_parts(store, at)?;
     let at = split_repo(store, at).1;
     Ok(match shown.as_slice() {
@@ -408,11 +420,19 @@ pub fn show(store: &Store, at: &str) -> Result<String> {
                 Some(body) => {
                     let mut out =
                         format!("{}:{}-{}\n{}\n", h.place(), h.start_line, h.end_line, body);
-                    crate::codex::append_findings(
-                        &mut out,
-                        &one.open_findings,
-                        "codex open findings",
-                    );
+                    let open = one.open_findings.len();
+                    if findings {
+                        crate::codex::append_findings(
+                            &mut out,
+                            &one.open_findings,
+                            "codex open findings",
+                        );
+                    } else if open > 0 {
+                        writeln!(
+                            out,
+                            "  codex open findings in this file: {open} (--findings lists them)"
+                        )?;
+                    }
                     out
                 }
                 None => format!("{} changed since the index; refresh and retry\n", h.place()),
