@@ -152,7 +152,7 @@ pub fn record(
     agent: &str,
     detail: &str,
 ) -> Result<()> {
-    store.conn.execute(
+    store.facts()?.execute(
         "INSERT INTO ledger(kind, repo, path, finding_id, agent, detail, at) VALUES(?1,?2,?3,?4,?5,?6,?7)",
         params![
             kind,
@@ -172,7 +172,7 @@ pub fn ledger(store: &Store, limit: Option<usize>) -> Result<String> {
         Some(n) => n,
         None => crate::query::depth(store)?,
     };
-    let mut st = store.conn.prepare(
+    let mut st = store.facts()?.prepare(
         "SELECT at, kind, repo, path, finding_id, agent, detail FROM ledger ORDER BY id DESC LIMIT ?1",
     )?;
     let rows = st.query_map([n as i64], |r| {

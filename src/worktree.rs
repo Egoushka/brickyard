@@ -117,8 +117,13 @@ pub fn answering(
         }
     }
     let roots = resolve_roots(std::slice::from_ref(&worktree.top), None)?;
-    let mut store = Store::open_roots(roots.clone(), Some(&worktree.gitdir.join("brickyard.db")))
-        .or_else(|_| Store::open_roots(roots, None))?;
+    let facts = workspace.facts_path().map(Path::to_path_buf);
+    let mut store = Store::open_with(
+        roots.clone(),
+        Some(&worktree.gitdir.join("brickyard.db")),
+        facts.clone(),
+    )
+    .or_else(|_| Store::open_with(roots, None, facts))?;
     store.background = workspace.background.as_ref().map(|_| Background {
         program: None,
         flags: vec!["--root".into(), worktree.top.clone().into_os_string()],

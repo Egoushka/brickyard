@@ -61,7 +61,7 @@ fn external_from_row(r: &rusqlite::Row) -> rusqlite::Result<ExternalFinding> {
 }
 
 fn all_external(store: &Store) -> Result<Vec<ExternalFinding>> {
-    let mut st = store.conn.prepare(
+    let mut st = store.facts()?.prepare(
         "SELECT id, source, rule, level, repo, path, line, text, detail, message, at
          FROM external_findings ORDER BY repo, path, line, rule, id",
     )?;
@@ -162,7 +162,7 @@ fn import_value(
     let text = get("text");
     let detail = get("detail");
     let message = get("message");
-    store.conn.execute(
+    store.facts()?.execute(
         "INSERT INTO external_findings(id, source, rule, level, repo, path, line, text, detail, message, at)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
          ON CONFLICT(id) DO UPDATE SET source=excluded.source, rule=excluded.rule, level=excluded.level,
@@ -363,7 +363,7 @@ fn bug_from_row(r: &rusqlite::Row) -> rusqlite::Result<Bug> {
 
 fn get_bug(store: &Store, id: &str) -> Result<Option<Bug>> {
     Ok(store
-        .conn
+        .facts()?
         .query_row(
             "SELECT id, title, symptom, repro, stack, status, repo, path, fix_proof, created_at, closed_at, group_id
              FROM bugs WHERE id=?1",
@@ -383,7 +383,7 @@ struct BugLink {
 }
 
 fn bug_links(store: &Store, id: &str) -> Result<Vec<BugLink>> {
-    let mut st = store.conn.prepare(
+    let mut st = store.facts()?.prepare(
         "SELECT kind, target, repo, path, detail FROM bug_links WHERE bug_id=?1
          ORDER BY kind, target",
     )?;
@@ -408,7 +408,7 @@ fn add_link(
     path: &str,
     detail: &str,
 ) -> Result<()> {
-    store.conn.execute(
+    store.facts()?.execute(
         "INSERT INTO bug_links(bug_id, kind, target, repo, path, detail) VALUES(?1,?2,?3,?4,?5,?6)
          ON CONFLICT(bug_id, kind, target) DO UPDATE SET repo=excluded.repo, path=excluded.path,
            detail=excluded.detail",
@@ -465,7 +465,7 @@ pub fn bug_add(store: &Store, new: NewBug) -> Result<String> {
         &blake3::hash(format!("{title}\n{}\n{}", new.symptom, now_nanos()).as_bytes()).to_hex()
             [..10]
     );
-    store.conn.execute(
+    store.facts()?.execute(
         "INSERT INTO bugs(id, title, symptom, repro, stack, status, repo, path, created_at)
          VALUES(?1,?2,?3,?4,?5,'open',?6,?7,?8)",
         params![
@@ -497,7 +497,7 @@ pub fn bug_add(store: &Store, new: NewBug) -> Result<String> {
             }
             if !path.is_empty() {
                 add_link(store, &id, "path", &path, &repo, &path, "")?;
-                store.conn.execute(
+                store.facts()?.execute(
                     "UPDATE bugs SET repo=?1, path=?2 WHERE id=?3",
                     params![repo, path, id],
                 )?;
@@ -529,7 +529,7 @@ pub fn bug_add(store: &Store, new: NewBug) -> Result<String> {
     {
         repo = r;
         path = p;
-        store.conn.execute(
+        store.facts()?.execute(
             "UPDATE bugs SET repo=?1, path=?2 WHERE id=?3",
             params![repo, path, id],
         )?;
@@ -563,7 +563,7 @@ pub fn bug_list(store: &Store, status: Option<&str>) -> Result<String> {
     if !matches!(status.as_str(), "open" | "closed" | "all") {
         bail!("bug list --status must be open, closed or all");
     }
-    let mut st = store.conn.prepare(
+    let mut st = store.facts()?.prepare(
         "SELECT id, title, symptom, repro, stack, status, repo, path, fix_proof, created_at, closed_at, group_id
          FROM bugs ORDER BY created_at DESC, id",
     )?;
@@ -741,7 +741,7 @@ pub fn bug_close(store: &Store, id: &str, proof: Option<&str>, parts: &[String])
         }
     }
     let closed_at = now_millis();
-    store.conn.execute(
+    store.facts()?.execute(
         "UPDATE bugs SET status='closed', closed_at=?1, fix_proof=?2 WHERE id=?3",
         params![closed_at, proof, id],
     )?;
@@ -1094,7 +1094,7 @@ fn group_from_row(r: &rusqlite::Row) -> rusqlite::Result<RootCauseGroup> {
 
 fn get_group(store: &Store, id: &str) -> Result<Option<RootCauseGroup>> {
     Ok(store
-        .conn
+        .facts()?
         .query_row(
             "SELECT id, title, status, proof, created_at, updated_at
              FROM root_cause_groups WHERE id=?1",
@@ -1105,7 +1105,7 @@ fn get_group(store: &Store, id: &str) -> Result<Option<RootCauseGroup>> {
 }
 
 fn group_members(store: &Store, id: &str) -> Result<Vec<GroupMember>> {
-    let mut st = store.conn.prepare(
+    let mut st = store.facts()?.prepare(
         "SELECT kind, target, repo, path, detail FROM root_cause_members
          WHERE group_id=?1 ORDER BY kind, target",
     )?;
@@ -1122,7 +1122,7 @@ fn group_members(store: &Store, id: &str) -> Result<Vec<GroupMember>> {
 }
 
 fn groups_for_target(store: &Store, kind: &str, target: &str) -> Result<Vec<RootCauseGroup>> {
-    let mut st = store.conn.prepare(
+    let mut st = store.facts()?.prepare(
         "SELECT g.id, g.title, g.status, g.proof, g.created_at, g.updated_at
          FROM root_cause_groups g JOIN root_cause_members m ON m.group_id=g.id
          WHERE m.kind=?1 AND m.target=?2 ORDER BY g.created_at, g.id",
@@ -1191,7 +1191,7 @@ fn resolve_group_members(
 }
 
 fn store_group_member(store: &Store, group_id: &str, member: &GroupMember) -> Result<()> {
-    store.conn.execute(
+    store.facts()?.execute(
         "INSERT INTO root_cause_members(group_id, kind, target, repo, path, detail)
          VALUES(?1,?2,?3,?4,?5,?6)
          ON CONFLICT(group_id, kind, target) DO UPDATE SET repo=excluded.repo,
@@ -1206,7 +1206,7 @@ fn store_group_member(store: &Store, group_id: &str, member: &GroupMember) -> Re
         ],
     )?;
     if member.kind == "bug" {
-        store.conn.execute(
+        store.facts()?.execute(
             "UPDATE bugs SET group_id=?1 WHERE id=?2",
             params![group_id, member.target],
         )?;
@@ -1231,7 +1231,7 @@ pub fn group_create(
         "rc-{}",
         &blake3::hash(format!("{title}\n{}", now_nanos()).as_bytes()).to_hex()[..10]
     );
-    store.conn.execute(
+    store.facts()?.execute(
         "INSERT INTO root_cause_groups(id, title, status, proof, created_at, updated_at)
          VALUES(?1,?2,'candidate','',?3,?3)",
         params![id, title, now],
@@ -1271,7 +1271,7 @@ pub fn group_add(
         store_group_member(store, &group.id, m)?;
     }
     let now = now_millis();
-    store.conn.execute(
+    store.facts()?.execute(
         "UPDATE root_cause_groups SET updated_at=?1 WHERE id=?2",
         params![now, group.id],
     )?;
@@ -1312,7 +1312,7 @@ pub fn group_label(
     };
     let new_proof = validate_proof_key(store, &raw_proof, &format!("confirming {group_id}"))?;
     let now = now_millis();
-    store.conn.execute(
+    store.facts()?.execute(
         "UPDATE root_cause_groups SET status=?1, proof=?2, updated_at=?3 WHERE id=?4",
         params![status, new_proof, now, group.id],
     )?;
@@ -1378,7 +1378,7 @@ pub fn group_list(store: &Store, status: Option<&str>) -> Result<String> {
     ) {
         bail!("group list --status must be candidate, confirmed, rejected or all");
     }
-    let mut st = store.conn.prepare(
+    let mut st = store.facts()?.prepare(
         "SELECT id, title, status, proof, created_at, updated_at
          FROM root_cause_groups ORDER BY updated_at DESC, id",
     )?;
@@ -1393,7 +1393,7 @@ pub fn group_list(store: &Store, status: Option<&str>) -> Result<String> {
         if n == 0 {
             out.push_str(&format!("groups ({status}):\n"));
         }
-        let count: i64 = store.conn.query_row(
+        let count: i64 = store.facts()?.query_row(
             "SELECT count(*) FROM root_cause_members WHERE group_id=?1",
             [&g.id],
             |r| r.get(0),
@@ -1707,7 +1707,7 @@ pub fn import_test_failures(store: &Store, repo: Option<&str>, input: &str) -> R
             "tf-{}",
             &blake3::hash(format!("{repo}\n{}\n{}", f.name, f.path).as_bytes()).to_hex()[..12]
         );
-        store.conn.execute(
+        store.facts()?.execute(
             "INSERT INTO test_failures(id, repo, name, path, line, reason, message, at)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
              ON CONFLICT(id) DO UPDATE SET repo=excluded.repo, name=excluded.name,
@@ -1924,7 +1924,7 @@ pub fn import_coverage(store: &Store, repo: Option<&str>, input: &str) -> Result
     let mut files: BTreeSet<String> = BTreeSet::new();
     for ((path, line), hits) in &rows {
         files.insert(path.clone());
-        store.conn.execute(
+        store.facts()?.execute(
             "INSERT INTO coverage(repo, path, line, hits, at) VALUES(?1,?2,?3,?4,?5)
              ON CONFLICT(repo, path, line) DO UPDATE SET hits=excluded.hits, at=excluded.at",
             params![repo, path, line, hits, at],
@@ -2196,7 +2196,7 @@ fn add_groups_for(
 
 fn coverage_for_path(store: &Store, repo: &str, path: &str) -> Result<Vec<(i64, i64)>> {
     let mut st = store
-        .conn
+        .facts()?
         .prepare("SELECT repo, path, line, hits FROM coverage ORDER BY repo, path, line")?;
     let mut exact: Vec<(i64, i64)> = Vec::new();
     let mut other: Vec<(i64, i64)> = Vec::new();
@@ -2457,7 +2457,7 @@ pub fn correlate(store: &Store, opts: &CorrelateOpts) -> Result<String> {
     let mut ledger_map: BTreeMap<i64, (String, String, String, String, String, String)> =
         BTreeMap::new();
     for (repo, path) in &files {
-        let mut st = store.conn.prepare(
+        let mut st = store.facts()?.prepare(
             "SELECT id, at, kind, repo, path, finding_id, agent, detail FROM ledger
              WHERE repo=?1 AND (path=?2 OR path LIKE ?2 || '/%' OR path LIKE '%/' || ?2)
              ORDER BY id DESC",
@@ -2481,7 +2481,7 @@ pub fn correlate(store: &Store, opts: &CorrelateOpts) -> Result<String> {
         }
     }
     for fid in &linked_findings {
-        let mut st = store.conn.prepare(
+        let mut st = store.facts()?.prepare(
             "SELECT id, at, kind, repo, path, finding_id, agent, detail FROM ledger
              WHERE finding_id=?1 ORDER BY id DESC",
         )?;
@@ -2531,7 +2531,7 @@ pub fn correlate(store: &Store, opts: &CorrelateOpts) -> Result<String> {
 
     // Related bugs sharing a file, finding, part or stack frame.
     let mut related_bugs: Vec<(Bug, Vec<String>)> = Vec::new();
-    let mut st = store.conn.prepare(
+    let mut st = store.facts()?.prepare(
         "SELECT id, title, symptom, repro, stack, status, repo, path, fix_proof, created_at, closed_at, group_id
          FROM bugs ORDER BY created_at DESC, id",
     )?;
@@ -2740,7 +2740,7 @@ pub fn correlate(store: &Store, opts: &CorrelateOpts) -> Result<String> {
         .collect();
     let mut failing_tests: Vec<(String, String, String, String, i64, String, String)> = Vec::new();
     let mut seen_failures: HashSet<String> = HashSet::new();
-    let mut st = store.conn.prepare(
+    let mut st = store.facts()?.prepare(
         "SELECT id, repo, name, path, line, reason, message FROM test_failures
          ORDER BY repo, path, name, id",
     )?;

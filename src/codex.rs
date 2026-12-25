@@ -257,7 +257,7 @@ fn describe_syntax(e: &parse::SyntaxError) -> String {
 
 fn active_waiver(store: &Store, id: &str, now: i64) -> Result<Option<String>> {
     Ok(store
-        .conn
+        .facts()?
         .query_row(
             "SELECT reason FROM codex_waivers
              WHERE finding_id=?1 AND (expires_at IS NULL OR expires_at > ?2)",
@@ -1128,7 +1128,7 @@ pub fn waive_until(
             target.rule
         );
     }
-    store.conn.execute(
+    store.facts()?.execute(
         "INSERT INTO codex_waivers(finding_id, rule_id, reason, scope, at, expires_at)
          VALUES(?1,?2,?3,?4,?5,?6)
          ON CONFLICT(finding_id) DO UPDATE SET
@@ -1176,7 +1176,7 @@ pub fn notify(store: &Store, target: Option<&str>, dry_run: bool) -> Result<Stri
         if f.severity > Severity::Policy || f.waived.is_some() {
             continue;
         }
-        let seen: i64 = store.conn.query_row(
+        let seen: i64 = store.facts()?.query_row(
             "SELECT EXISTS(SELECT 1 FROM notified_findings WHERE finding_id=?1)",
             [&f.id],
             |r| r.get(0),
@@ -1194,7 +1194,7 @@ pub fn notify(store: &Store, target: Option<&str>, dry_run: bool) -> Result<Stri
             continue;
         }
         // Reserve atomically before running the board command so concurrent notify runs file once.
-        let reserved = store.conn.execute(
+        let reserved = store.facts()?.execute(
             "INSERT OR IGNORE INTO notified_findings(finding_id, at) VALUES(?1,?2)",
             params![f.id, now_millis()],
         )?;
@@ -1224,14 +1224,14 @@ pub fn notify(store: &Store, target: Option<&str>, dry_run: bool) -> Result<Stri
             Ok(run) => run,
             Err(e) => {
                 store
-                    .conn
+                    .facts()?
                     .execute("DELETE FROM notified_findings WHERE finding_id=?1", [&f.id])?;
                 return Err(e).with_context(|| format!("run board command {command:?}"));
             }
         };
         if !run.status.success() {
             store
-                .conn
+                .facts()?
                 .execute("DELETE FROM notified_findings WHERE finding_id=?1", [&f.id])?;
             let err = String::from_utf8_lossy(&run.stderr);
             bail!(

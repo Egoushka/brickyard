@@ -122,9 +122,9 @@ fn insert_campaign(
     let now = now_millis();
     let plan_json = serde_json::to_string(&plan)?;
     store
-        .conn
+        .facts()?
         .execute("DELETE FROM campaign_items WHERE campaign_id=?1", [name])?;
-    store.conn.execute(
+    store.facts()?.execute(
         "INSERT INTO campaigns(id, name, status, plan_json, detail, proof_cmd, at, updated_at)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?7)
          ON CONFLICT(id) DO UPDATE SET name=excluded.name, status=excluded.status,
@@ -133,7 +133,7 @@ fn insert_campaign(
         params![name, name, status, plan_json, detail, proof_cmd, now],
     )?;
     for it in items {
-        store.conn.execute(
+        store.facts()?.execute(
             "INSERT INTO campaign_items(campaign_id, idx, repo, path, at, op, new_name, detail,
                proof_required, tests, status) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
             params![
@@ -156,7 +156,7 @@ fn insert_campaign(
 
 fn load_campaign(store: &Store, name: &str) -> Result<Campaign> {
     let row: Option<(String, String, String, String, String)> = store
-        .conn
+        .facts()?
         .query_row(
             "SELECT id, status, detail, proof_cmd, name FROM campaigns WHERE id=?1",
             [name],
@@ -166,7 +166,7 @@ fn load_campaign(store: &Store, name: &str) -> Result<Campaign> {
     let Some((id, status, detail, proof_cmd, cname)) = row else {
         bail!("no campaign {name:?}; run brickyard campaign plan");
     };
-    let mut st = store.conn.prepare(
+    let mut st = store.facts()?.prepare(
         "SELECT idx, repo, path, at, op, new_name, detail, proof_required, tests, status
          FROM campaign_items WHERE campaign_id=?1 ORDER BY idx",
     )?;
@@ -197,7 +197,7 @@ fn load_campaign(store: &Store, name: &str) -> Result<Campaign> {
 }
 
 fn update_item(store: &Store, campaign: &str, idx: i64, status: &str, detail: &str) -> Result<()> {
-    store.conn.execute(
+    store.facts()?.execute(
         "UPDATE campaign_items SET status=?1, detail=?2 WHERE campaign_id=?3 AND idx=?4",
         params![status, detail, campaign, idx],
     )?;
@@ -229,7 +229,7 @@ fn recompute_status(store: &Store, campaign: &str) -> Result<(String, String)> {
         count("unproven"),
         count("conflict")
     );
-    store.conn.execute(
+    store.facts()?.execute(
         "UPDATE campaigns SET status=?1, detail=?2, updated_at=?3 WHERE id=?4",
         params![status, detail, now_millis(), campaign],
     )?;
@@ -796,7 +796,7 @@ pub fn status(store: &Store, name: Option<&str>) -> Result<String> {
         return render_campaign(store, name);
     }
     let mut st = store
-        .conn
+        .facts()?
         .prepare("SELECT id, status, detail FROM campaigns ORDER BY id")?;
     let rows = st.query_map([], |r| {
         Ok((
@@ -821,7 +821,7 @@ pub fn pause(store: &Store, name: &str) -> Result<String> {
     if c.status == "paused" {
         return Ok(format!("campaign {name} already paused\n"));
     }
-    store.conn.execute(
+    store.facts()?.execute(
         "UPDATE campaigns SET status='paused', updated_at=?1 WHERE id=?2",
         params![now_millis(), name],
     )?;
