@@ -497,3 +497,41 @@ fn a_shared_language_alone_does_not_pick_among_same_named_parts() {
         "{out}"
     );
 }
+
+/// A tracked link with an open name, whose target's path even holds the word asked for.
+#[cfg(unix)]
+fn linked_secret() -> tempfile::TempDir {
+    let dir = checkout();
+    let d = dir.path();
+    write(d, "conf/TOKEN_NAME.env", "TOKEN_NAME=hunter2-linked\n");
+    std::os::unix::fs::symlink("conf/TOKEN_NAME.env", d.join("notes.txt")).unwrap();
+    std::os::unix::fs::symlink("conf/TOKEN_NAME.env", d.join("notes.py")).unwrap();
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-qm", "links"]);
+    dir
+}
+
+#[cfg(unix)]
+#[test]
+fn show_withholds_a_secret_behind_an_open_link() {
+    let dir = linked_secret();
+    for args in [
+        &["show", "notes.txt"][..],
+        &["show", "notes.py"],
+        &["show", "notes.txt:1"],
+        &["show", "notes.txt:1-1"],
+    ] {
+        let (_, out) = call(dir.path(), args);
+        assert!(!out.contains("hunter2"), "{args:?}: {out}");
+    }
+    let out = run(dir.path(), &["show", "notes.txt"]);
+    assert!(out.contains("withheld"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn callers_withholds_a_secret_behind_an_open_link() {
+    let dir = linked_secret();
+    let (_, out) = call(dir.path(), &["callers", "TOKEN_NAME"]);
+    assert!(!out.contains("hunter2"), "{out}");
+}
