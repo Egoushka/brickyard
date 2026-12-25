@@ -496,7 +496,7 @@ fn a_secret_design_file_leaves_the_index() {
             "{answer}"
         );
     }
-    let store = rusqlite::Connection::open(db).unwrap();
+    let store = rusqlite::Connection::open(b.dir.path().join("index.db")).unwrap();
     let left: i64 = store
         .query_row(
             "SELECT count(*) FROM design_parts WHERE path = 'secrets.css'",
