@@ -4,6 +4,7 @@ use crate::fresh::{self, Answer};
 use crate::query::{self, FindOpts};
 use crate::references::References;
 use crate::store::Store;
+use crate::toolset::Toolset;
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -746,6 +747,14 @@ impl Server {
         }
     }
 
+    /// Offer only these tools: the rest are neither listed nor callable.
+    fn offer(&mut self, tools: &Toolset) {
+        let names: Vec<_> = self.tool_router.map.keys().cloned().collect();
+        for name in names.iter().filter(|n| !tools.has(n)) {
+            self.tool_router.remove_route(name);
+        }
+    }
+
     #[tool(
         description = "Search public repos you did not write (added with `brickyard references add`), to see how others solved a problem. Use before building something new or choosing an approach, not for your own code (that is find). The best hit of each repo comes first, with commit, licence, topics and a link.",
         annotations(
@@ -981,7 +990,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Run the built-in code checks (the codex, see rules) over a repo, path prefix or whole store. Returns stable-ID findings with facts and one next step; waive a finding only with a recorded reason.",
+        description = "Run the built-in code checks (the codex) over a repo, path prefix or whole store. Returns stable-ID findings with facts and one next step; waive a finding only with a recorded reason.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1484,7 +1493,7 @@ impl Server {
     }
 
     #[tool(
-        description = "List the parts that call or use a name, each marked exact or by-name as map marks edges, with the line that does it, and the files (tests apart) that import its module. Reads every repo, language and script that mentions the name; the last line says what was searched and what was not. Use instead of grepping for `name(` or an import.",
+        description = "List the parts that call or use a name, each marked exact or by-name, with the line that does it, and the files (tests apart) that import its module. Reads every repo, language and script that mentions the name; the last line says what was searched and what was not. Use instead of grepping for `name(` or an import.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1754,14 +1763,16 @@ impl Server {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
     fn get_info(&self) -> InitializeResult {
-        InitializeResult::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "brickyard: a database of the functions, methods and types in the indexed repos. Before writing a function, call find with what it should do plus the words its code probably uses; reuse a hit via show. Before grepping or reading a file in ranges: show <path> outlines a file and show takes several names at once, text searches literals under the part around them, callers lists who uses a name and which tests import a module; inside a linked git worktree these and map read the worktree. Before building something new or choosing an approach, call references_find to see how public repos did it. Before changing code call rules (the built-in code checks, the codex) and audit or context. Change code through edit, add, replace, rename, delete and move, not hand edits (in a repo with more than one checkout pass `dir`, the absolute path of yours, or an absolute path): they refuse syntax errors, duplicate-shaped parts and unsafe renames/deletes, and answer with changed parts, callers, tests, refreshed index and remaining codex findings. Use claim/claims/release before parallel work and ledger to see what others changed. Plan and apply one rename or clean-up across repos with campaign_plan/campaign_apply (per-tree rollback, proven/unproven labels); prove with proof and file only new high-impact findings with notify. Record bugs with bug_add and investigate them with correlate; import another checker's findings with findings_import. Group shared root causes with group_create/group_label, import failing tests, coverage and git history with tests_import/coverage_import/history_refresh. Waive a finding only with a recorded reason; invariants must be fixed.",
-        )
+        InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
+            .with_instructions(crate::toolset::instructions(|t| {
+                self.tool_router.has_route(t)
+            }))
     }
 }
 
-pub async fn serve(store: Store, worktrees: bool) -> anyhow::Result<()> {
+pub async fn serve(store: Store, worktrees: bool, tools: Toolset) -> anyhow::Result<()> {
     let mut server = Server::new(store);
+    server.offer(&tools);
     server.worktrees = worktrees;
     // `worktrees` is set for a server started without flags: the only one whose roots were picked for it.
     let named = !worktrees || std::env::var_os("BRICKYARD_MANIFEST").is_some();

@@ -27,6 +27,7 @@ pub mod store;
 pub mod taste;
 pub mod testsmells;
 pub mod text;
+pub mod toolset;
 pub mod triage;
 pub mod twins;
 pub mod words;

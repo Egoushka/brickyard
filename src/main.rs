@@ -372,7 +372,12 @@ enum Cmd {
         json: bool,
     },
     /// MCP server on stdio.
-    Mcp,
+    Mcp {
+        /// Which tools to offer: all, or groups joined by commas: core, read, write, checks, references,
+        /// coordination, campaigns, triage, design.
+        #[arg(long, default_value = "all", value_parser = brickyard::toolset::parse)]
+        tools: brickyard::toolset::Toolset,
+    },
     /// Print a redacted, paste-able report for bug reports; exits 1 when a check fails. Sends nothing anywhere.
     Doctor,
     /// Languages added by configuration: what each covers, whether it works, and getting its grammar.
@@ -1324,10 +1329,10 @@ fn main() -> Result<()> {
         flags,
         flags_only: false,
     });
-    if let Cmd::Mcp = cli.cmd {
+    if let Cmd::Mcp { tools } = &cli.cmd {
         let flagless = cli.root.is_empty() && cli.manifest.is_none() && cli.db.is_none();
         let rt = tokio::runtime::Runtime::new()?;
-        return rt.block_on(brickyard::mcp::serve(store, flagless));
+        return rt.block_on(brickyard::mcp::serve(store, flagless, tools.clone()));
     }
     let named = !cli.root.is_empty() || manifest.is_some();
     let takeover = brickyard::indexed::takeover(named, &store.roots);
@@ -1877,7 +1882,7 @@ fn main() -> Result<()> {
             return Ok(());
         }
         Cmd::Index { .. }
-        | Cmd::Mcp
+        | Cmd::Mcp { .. }
         | Cmd::Doctor
         | Cmd::Languages { .. }
         | Cmd::Taste { .. }

@@ -21,6 +21,29 @@ them with `correlate`, group shared root causes with `group_create`/`group_label
 `tests_import`/`coverage_import`/`history_refresh`, change code
 through `edit`, `add`, `replace`, `rename`, `delete` and `move` instead of hand edits, coordinate through
 `claim`/`claims`/`release`/`ledger`, and plan mechanical campaigns with `campaign_plan`/`campaign_apply` plus `proof`.
+The instructions name only the tools the server offers.
+
+### Fewer tools
+
+A client loads the description of every tool it is offered into each session. `--tools` takes `all` (the default) or
+group names joined by commas; a tool outside them is neither listed nor callable, and an unknown group is an error.
+
+```bash
+brickyard mcp --tools core
+brickyard mcp --tools core,write,design
+```
+
+| Group | Tools |
+|---|---|
+| `core` | `find`, `show`, `callers`, `edit`, `audit` |
+| `read` | `text`, `map`, `dups`, `refresh` |
+| `write` | `add`, `replace`, `rename`, `delete`, `move`, `take` |
+| `checks` | `rules`, `context`, `waive`, `notify` |
+| `references` | `references_find`, `references_show`, `references_list` |
+| `coordination` | `claim`, `release`, `claims`, `ledger` |
+| `campaigns` | `campaign_plan`, `campaign_apply`, `campaign_status`, `campaign_pause`, `campaign_resume`, `proof` |
+| `triage` | `bug_add`, `bug_list`, `bug_show`, `bug_close`, `correlate`, `findings_import`, `findings_list`, `group_create`, `group_add`, `group_label`, `group_show`, `group_list`, `tests_import`, `coverage_import`, `history_refresh` |
+| `design` | `design_stats`, `design_find`, `design_show`, `design_map`, `design_dups`, `design_same`, `design_guard`, `design_take`, `design_verdict` |
 
 Every tool carries truthful MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) and
 an input schema with `additionalProperties: false`, so unknown arguments are rejected. Triage tools that append ledger
@@ -152,6 +175,6 @@ on the command line. These tools do not refresh, and every answer opens by sayin
 
 ## Check that it works
 
-Ask your client to list the server's tools. You should see 55 tools covering the groups above. A call to `find` returns
+Ask your client to list the server's tools. You should see 55 tools covering the groups above, or those of your `--tools` groups. A call to `find` returns
 lines like `path:start-end kind name  signature`; `rules` lists `validity.syntax [invariant]`. If the server does not
 start, see [Troubleshooting](troubleshooting.md).
