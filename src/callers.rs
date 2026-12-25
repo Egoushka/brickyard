@@ -274,7 +274,7 @@ pub fn callers(
     if defs.is_empty() && mods.is_empty() {
         writeln!(
             out,
-            "no indexed part or module is named {name}; lines that mention {word}:"
+            "no indexed part or module is named {name}; uses of {word}:"
         )?;
     }
     for d in defs.iter().take(budget) {
@@ -325,10 +325,7 @@ pub fn callers(
         }
     }
     if ranked.is_empty() {
-        writeln!(
-            out,
-            "no indexed source line outside the definitions mentions {word}"
-        )?;
+        writeln!(out, "no other indexed source line calls or uses {word}")?;
     }
     let exact = ranked.iter().filter(|(r, _)| *r == 0).count();
     let shown = exact.max(budget.min(ranked.len()));

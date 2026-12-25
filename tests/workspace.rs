@@ -175,3 +175,80 @@ fn a_root_nested_in_another_is_indexed_once() {
         .count();
     assert_eq!(n, 1, "{out}");
 }
+
+#[test]
+fn lookups_from_a_linked_worktree_read_its_files_without_a_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    let state = dir.path().join("state");
+    let write = |rel: &str, text: &str| {
+        std::fs::create_dir_all(ws.join(rel).parent().unwrap()).unwrap();
+        std::fs::write(ws.join(rel), text).unwrap();
+    };
+    write(
+        "repos.toml",
+        "[[repo]]\nname = \"alpha\"\npath = \"alpha\"\nkind = \"personal\"\nstatus = \"active\"\n\n[[repo]]\nname = \"boss\"\npath = \"boss\"\nkind = \"work\"\nstatus = \"active\"\n",
+    );
+    write("alpha/a.py", "def greet():\n    return \"from main\"\n");
+    // A linked worktree as git lays it out, of a listed repo and of one that is not.
+    for (repo, text) in [("alpha", "from the worktree"), ("boss", "secret")] {
+        let tree = format!("{repo}/.claude/worktrees/b");
+        let gitdir = ws.join(repo).join(".git/worktrees/b");
+        std::fs::create_dir_all(&gitdir).unwrap();
+        write(
+            &format!("{tree}/.git"),
+            &format!("gitdir: {}\n", gitdir.display()),
+        );
+        write(
+            &format!("{tree}/a.py"),
+            &format!("def greet():\n    return \"{text}\"\n"),
+        );
+    }
+    let ask = |cwd: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_brickyard"))
+            .args(args)
+            .current_dir(cwd)
+            .env("XDG_STATE_HOME", &state)
+            .env_remove("BRICKYARD_MANIFEST")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let tree = ws.join("alpha/.claude/worktrees/b").canonicalize().unwrap();
+    for args in [
+        &["show", "greet"][..],
+        &["show", "alpha:a.py:2"][..],
+        &["text", "from"][..],
+    ] {
+        let out = ask(&tree, args);
+        assert!(
+            out.starts_with(&format!("root: {} (worktree of alpha)\n", tree.display())),
+            "{out}"
+        );
+        assert!(
+            out.contains("from the worktree") && !out.contains("from main"),
+            "{out}"
+        );
+    }
+    let absolute = tree.join("a.py");
+    let out = ask(&ws, &["show", absolute.to_str().unwrap()]);
+    assert!(
+        out.starts_with("root: ") && out.contains("def greet"),
+        "{out}"
+    );
+    assert!(ask(&tree, &["callers", "greet"]).starts_with("root: "));
+    assert!(ask(&tree, &["map", "alpha"]).contains("a.py"));
+    // Outside a worktree, and in one of a repo the workspace does not list, the workspace store answers.
+    let main = ask(&ws.join("alpha"), &["show", "greet"]);
+    assert!(
+        main.contains("from main") && !main.contains("root:"),
+        "{main}"
+    );
+    let boss = ask(&ws.join("boss/.claude/worktrees/b"), &["text", "secret"]);
+    assert!(boss.starts_with("no match"), "{boss}");
+}

@@ -31,6 +31,8 @@ fn strict_empty_schema() -> std::sync::Arc<serde_json::Map<String, serde_json::V
 
 pub struct Server {
     store: Mutex<Store>,
+    /// Lookups about a linked worktree are answered from it; off when flags chose what to read.
+    worktrees: bool,
     tool_router: ToolRouter<Self>,
 }
 
@@ -563,6 +565,41 @@ impl Server {
         self.with_store(true, mentions, f)
     }
 
+    /// The store of the worktree a lookup is about, see `worktree::answering`.
+    fn worktree(
+        &self,
+        targets: &mut [&mut String],
+        repo: &mut Option<String>,
+        whole_repo: bool,
+    ) -> anyhow::Result<Option<(Store, String)>> {
+        if !self.worktrees {
+            return Ok(None);
+        }
+        let store = match self.store.lock() {
+            Ok(s) => s,
+            Err(p) => p.into_inner(),
+        };
+        let here = std::env::current_dir().ok();
+        crate::worktree::answering(&store, here.as_deref(), targets, repo, whole_repo)
+    }
+
+    /// Answer a lookup from the worktree's store when it is about one, else from the server's.
+    fn read<F: FnOnce(&Store) -> anyhow::Result<String>>(
+        &self,
+        worktree: anyhow::Result<Option<(Store, String)>>,
+        mentions: &[&str],
+        f: F,
+    ) -> String {
+        match worktree {
+            Ok(None) => self.with_mentions(mentions, |s| f(s)),
+            Ok(Some((mut store, head))) => {
+                let answer = store.refresh().and_then(|_| f(&store));
+                head + &answer.unwrap_or_else(|e| format!("error: {e:#}\n"))
+            }
+            Err(e) => format!("error: {e:#}\n"),
+        }
+    }
+
     fn run_change(&self, req: &crate::change::Request) -> String {
         // change::run_fresh activates the request's own mentions then refreshes once.
         self.with_store(false, &[], |s| Ok(crate::change::run_fresh(s, req)?.text))
@@ -578,6 +615,7 @@ impl Server {
     pub fn new(store: Store) -> Self {
         Server {
             store: Mutex::new(store),
+            worktrees: false,
             tool_router: Self::tool_router(),
         }
     }
@@ -1261,12 +1299,14 @@ impl Server {
         )
     )]
     async fn callers(&self, Parameters(a): Parameters<CallersArgs>) -> String {
-        let mentions: Vec<&str> = a.repo.iter().chain([&a.name]).map(String::as_str).collect();
-        self.with_mentions(&mentions, |s| {
+        let (mut name, mut repo) = (a.name, a.repo);
+        let worktree = self.worktree(&mut [&mut name], &mut repo, false);
+        let mentions: Vec<&str> = repo.iter().chain([&name]).map(String::as_str).collect();
+        self.read(worktree, &mentions, |s| {
             crate::callers::callers(
                 s,
-                &a.name,
-                a.repo.as_deref(),
+                &name,
+                repo.as_deref(),
                 std::env::current_dir().ok().as_deref(),
                 a.all.unwrap_or(false),
             )
@@ -1283,15 +1323,18 @@ impl Server {
         )
     )]
     async fn text(&self, Parameters(a): Parameters<TextArgs>) -> String {
+        let (mut repo, mut path) = (a.repo, a.path);
+        let mut named: Vec<&mut String> = path.iter_mut().collect();
+        let worktree = self.worktree(&mut named, &mut repo, false);
         let q = crate::text::Search {
             literals: a.literals,
-            repo: a.repo,
-            path: a.path,
+            repo,
+            path,
             ignore_case: a.ignore_case.unwrap_or(false),
             all: a.all.unwrap_or(false),
         };
         let mentions: Vec<&str> = q.repo.iter().chain(&q.path).map(String::as_str).collect();
-        self.with_mentions(&mentions, |s| {
+        self.read(worktree, &mentions, |s| {
             crate::text::search(s, &q, std::env::current_dir().ok().as_deref())
         })
     }
@@ -1308,8 +1351,10 @@ impl Server {
     async fn show(&self, Parameters(a): Parameters<ShowArgs>) -> String {
         let mut targets = vec![a.at];
         targets.extend(a.also.unwrap_or_default());
+        let mut named: Vec<&mut String> = targets.iter_mut().collect();
+        let worktree = self.worktree(&mut named, &mut None, false);
         let mentions: Vec<&str> = targets.iter().map(String::as_str).collect();
-        self.with_mentions(&mentions, |s| {
+        self.read(worktree, &mentions, |s| {
             crate::lookup::show(s, &targets, a.findings.unwrap_or(false))
         })
     }
@@ -1337,8 +1382,11 @@ impl Server {
         )
     )]
     async fn map(&self, Parameters(a): Parameters<MapArgs>) -> String {
-        self.with_mentions(&[a.target.as_deref().unwrap_or("")], |s| {
-            crate::graph::map(s, a.target.as_deref())
+        let mut target = a.target;
+        let mut named: Vec<&mut String> = target.iter_mut().collect();
+        let worktree = self.worktree(&mut named, &mut None, true);
+        self.read(worktree, &[target.as_deref().unwrap_or("")], |s| {
+            crate::graph::map(s, target.as_deref())
         })
     }
 
@@ -1492,8 +1540,10 @@ impl ServerHandler for Server {
     }
 }
 
-pub async fn serve(store: Store) -> anyhow::Result<()> {
-    let service = Server::new(store).serve(rmcp::transport::stdio()).await?;
+pub async fn serve(store: Store, worktrees: bool) -> anyhow::Result<()> {
+    let mut server = Server::new(store);
+    server.worktrees = worktrees;
+    let service = server.serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;
     Ok(())
 }

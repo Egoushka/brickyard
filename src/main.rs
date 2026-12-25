@@ -738,8 +738,26 @@ fn cli_mentions(cli: &Cli) -> Vec<String> {
     out
 }
 
+/// The lookups asked from a linked worktree are answered from it, unless a flag chose what to read.
+fn in_worktree(cli: &mut Cli, workspace: &Store) -> Result<Option<(Store, String)>> {
+    if !cli.root.is_empty() || cli.manifest.is_some() || cli.db.is_some() {
+        return Ok(None);
+    }
+    let mut none = None;
+    let (targets, repo, whole_repo): (Vec<&mut String>, _, _) = match &mut cli.cmd {
+        Cmd::Show { at, .. } => (at.iter_mut().collect(), &mut none, false),
+        Cmd::Map { target, .. } => (target.iter_mut().collect(), &mut none, true),
+        Cmd::Text { repo, path, .. } => (path.iter_mut().collect(), repo, false),
+        Cmd::Callers { name, repo, .. } => (vec![name], repo, false),
+        _ => return Ok(None),
+    };
+    let here = std::env::current_dir().ok();
+    let mut targets = targets;
+    brickyard::worktree::answering(workspace, here.as_deref(), &mut targets, repo, whole_repo)
+}
+
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
     if let Cmd::Doctor = cli.cmd {
         let root = cli.root.first().cloned().unwrap_or_else(|| ".".into());
         let (report, ok) = brickyard::doctor::report(&root, cli.db.as_deref());
@@ -799,12 +817,25 @@ fn main() -> Result<()> {
     let mut store = Store::open_roots(roots, cli.db.as_deref())?;
     store.activate_mentions(manifold_mentions);
     if let Cmd::Mcp = cli.cmd {
+        let flagless = cli.root.is_empty() && cli.manifest.is_none() && cli.db.is_none();
         let rt = tokio::runtime::Runtime::new()?;
-        return rt.block_on(brickyard::mcp::serve(store));
+        return rt.block_on(brickyard::mcp::serve(store, flagless));
     }
     if matches!(cli.cmd, Cmd::Index) {
         println!("{}", store.refresh()?);
         return Ok(());
+    }
+    if let Some((worktree, head)) = in_worktree(&mut cli, &store)? {
+        store = worktree;
+        // JSON stays parseable.
+        if matches!(
+            cli.cmd,
+            Cmd::Show { json: true, .. } | Cmd::Map { json: true, .. }
+        ) {
+            eprint!("{head}");
+        } else {
+            print!("{head}");
+        }
     }
     if !cli.no_refresh {
         store.refresh()?;
