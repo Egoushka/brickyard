@@ -58,9 +58,10 @@ fn main() -> anyhow::Result<()> {
         solo_max = solo_max.max(r.ms);
     }
 
-    // No-op and edit take turns, so a runner that slows down halfway slows both: with all no-ops first, a 0.6 ms drift
-    // failed main (2026-12-25). The edit is judged by its fastest run: a busy runner only adds time, so one slow sample
-    // says nothing, while a walk that really costs more than a no-op plus one file is slow in every sample.
+    // No-op and edit take turns, so a runner that slows down halfway slows both. The edit is judged by its fastest run:
+    // a busy runner only adds time, so one slow sample says nothing, while an edit that really costs more than a no-op
+    // plus one file is slow in every sample. Read a failure as that first: on 2026-12-25 a query on the write path read
+    // every part in the store, which was part of the slowdown that failed main.
     let original = std::fs::read_to_string(&target)?;
     let mut noop_max = 0f64;
     let mut edit_min = f64::INFINITY;

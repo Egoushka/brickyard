@@ -74,12 +74,14 @@ struct Part {
     end: i64,
 }
 
+/// Every refresh runs this, the queue empty or not, so it must cost by the queue and not by the store. CROSS JOIN
+/// fixes the order: left to itself SQLite reads every part to find the queued ones.
+const QUEUED_FILES: &str = "SELECT DISTINCT f.id, f.repo, f.path, f.hash FROM parts_words_todo t
+     CROSS JOIN parts p ON p.id = t.id CROSS JOIN files f ON f.id = p.file_id LIMIT ?1";
+
 /// The queued parts of up to `n` files.
 fn next_batch(conn: &Connection, n: usize) -> Result<Vec<Queued>> {
-    let mut files = conn.prepare(
-        "SELECT DISTINCT f.id, f.repo, f.path, f.hash FROM parts_words_todo t
-         JOIN parts p ON p.id = t.id JOIN files f ON f.id = p.file_id LIMIT ?1",
-    )?;
+    let mut files = conn.prepare(QUEUED_FILES)?;
     let mut parts = conn.prepare(
         "SELECT p.id, p.qname, p.sig, p.doc, p.start_byte, p.end_byte
          FROM parts p JOIN parts_words_todo t ON t.id = p.id WHERE p.file_id = ?1",
@@ -190,4 +192,30 @@ pub fn fill(conn: &Connection, roots: &[(String, PathBuf)]) -> Result<()> {
         conn.execute_batch("DROP TABLE IF EXISTS parts_words_filling")?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The order of the join is the cost: a plan that starts at `parts` or `files` reads the whole store.
+    #[test]
+    fn finding_queued_files_reads_the_queue_and_looks_the_rest_up() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.py"), "def f():\n    return 1\n").unwrap();
+        let db = dir.path().join("index.db");
+        let mut store = crate::store::Store::open(dir.path(), Some(&db)).unwrap();
+        store.refresh().unwrap();
+        let conn = Connection::open(&db).unwrap();
+        let mut plan = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {QUEUED_FILES}"))
+            .unwrap();
+        let steps: Vec<String> = plan
+            .query_map([1], |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let reads_all: Vec<&String> = steps.iter().filter(|s| s.starts_with("SCAN")).collect();
+        assert_eq!(reads_all, ["SCAN t"], "{steps:?}");
+    }
 }
