@@ -127,7 +127,7 @@ fn mentions(
         }
     }
     let mut found: Vec<Caller> = found.into_values().collect();
-    if text::secret(&source.path) {
+    if text::secret_at(&source.full, &source.path) {
         for c in &mut found {
             (c.text, c.at) = (text::WITHHELD.into(), 0);
         }

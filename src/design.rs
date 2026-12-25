@@ -105,7 +105,7 @@ fn skip_segment(rel: &str) -> bool {
 }
 
 pub fn is_design_file(rel: &str) -> bool {
-    if skip_segment(rel) {
+    if skip_segment(rel) || crate::text::secret(rel) {
         return false;
     }
     let leaf = rel.rsplit('/').next().unwrap_or(rel);

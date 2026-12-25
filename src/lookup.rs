@@ -487,7 +487,9 @@ impl<'a> Show<'a> {
             return Ok(format!("{head}: binary, {} bytes\n", bytes.len()));
         }
         let content = String::from_utf8_lossy(&bytes);
-        if text::secret(path) {
+        if text::secret(path)
+            || self.q.rev.is_none() && text::secret_at(&self.store.abs(repo, path), path)
+        {
             return Ok(Self::withheld(&head, &content, want));
         }
         let total = content.lines().count();
