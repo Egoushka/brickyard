@@ -861,6 +861,8 @@ mod tests {
             "secrets.kt",
             "secret.toml",
             ".secrets",
+            "service-account.json",
+            "service-account-prod.json",
         ] {
             assert!(secret(name), "{name} would be shown");
         }
