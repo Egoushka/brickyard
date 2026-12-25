@@ -383,6 +383,13 @@ pub fn find(store: &Store, query: &str, opts: &FindOpts) -> Result<Vec<Hit>> {
     Ok(hits)
 }
 
+/// The files a list of hits names.
+pub fn files_of(hits: &[Hit]) -> Vec<(String, String)> {
+    hits.iter()
+        .map(|h| (h.repo.clone(), h.path.clone()))
+        .collect()
+}
+
 pub fn lines(hits: &[Hit]) -> String {
     if hits.is_empty() {
         return "no match\n".into();
@@ -398,7 +405,8 @@ pub struct Shown {
     /// The file changed after it was indexed, so no source is given.
     pub stale: bool,
     pub source: Option<String>,
-    pub open_findings: Vec<crate::codex::Finding>,
+    /// None when the codex was not run.
+    pub open_findings: Option<Vec<crate::codex::Finding>>,
 }
 
 /// Parts at `path:line` or with a (qualified) name, with their byte spans.
@@ -430,20 +438,25 @@ pub(crate) fn parts_at(store: &Store, at: &str) -> Result<Vec<(Hit, i64, i64)>> 
             }
             None => {
                 st = store.conn.prepare(&format!(
-                    "{base} WHERE (p.qname = :at OR p.name = :at OR substr(p.qname, -(length(:at) + 1)) = '.' || :at)
+                    "{base} WHERE p.name IN (:at, :leaf)
+                       AND (p.qname = :at OR p.name = :at OR substr(p.qname, -(length(:at) + 1)) = '.' || :at)
                        AND (:repo IS NULL OR f.repo = :repo)
                      ORDER BY f.repo, f.path, p.start_line"
                 ))?;
-                st.query_map(rusqlite::named_params! {":at": at, ":repo": repo}, map)?
-                    .collect::<rusqlite::Result<_>>()?
+                let leaf = at.rsplit('.').next().unwrap_or(at);
+                st.query_map(
+                    rusqlite::named_params! {":at": at, ":leaf": leaf, ":repo": repo},
+                    map,
+                )?
+                .collect::<rusqlite::Result<_>>()?
             }
         }
     };
     Ok(rows)
 }
 
-/// The parts `at` names; source and findings only when exactly one matches.
-pub fn show_parts(store: &Store, at: &str) -> Result<Vec<Shown>> {
+/// The parts `at` names; source, and findings when asked for, only when exactly one matches.
+pub fn show_parts(store: &Store, at: &str, findings: bool) -> Result<Vec<Shown>> {
     let rows = parts_at(store, at)?;
     let only = rows.len() == 1;
     rows.into_iter()
@@ -452,7 +465,7 @@ pub fn show_parts(store: &Store, at: &str) -> Result<Vec<Shown>> {
                 part,
                 stale: false,
                 source: None,
-                open_findings: Vec::new(),
+                open_findings: None,
             };
             if !only {
                 return Ok(shown);
@@ -468,9 +481,11 @@ pub fn show_parts(store: &Store, at: &str) -> Result<Vec<Shown>> {
             match src.get(a as usize..b as usize) {
                 Some(span) if blake3::hash(&src).to_hex()[..32] == indexed => {
                     let source = String::from_utf8_lossy(span).into_owned();
-                    if !store.code_only {
-                        shown.open_findings = crate::codex::open_for_path(store, &h.repo, &h.path)
-                            .unwrap_or_default();
+                    if findings {
+                        shown.open_findings = Some(match store.code_only {
+                            true => Vec::new(),
+                            false => crate::codex::open_for_path(store, &h.repo, &h.path)?,
+                        });
                     }
                     shown.source = Some(source);
                 }
@@ -492,48 +507,7 @@ pub(crate) fn split_repo<'a>(store: &Store, at: &'a str) -> (Option<String>, &'a
 
 /// Source of one part, addressed by `path:line` or by (qualified) name.
 pub fn show(store: &Store, at: &str) -> Result<String> {
-    show_with(store, at, false)
-}
-
-/// `show`, with the file's open codex findings written out when `findings` is set and only counted otherwise: they
-/// were most of what `show` printed, and a reader asking for one part rarely wants the whole file's.
-pub fn show_with(store: &Store, at: &str, findings: bool) -> Result<String> {
-    let shown = show_parts(store, at)?;
-    let at = split_repo(store, at).1;
-    Ok(match shown.as_slice() {
-        [] => format!("no part at {at}\n"),
-        [one] => {
-            let h = &one.part;
-            match &one.source {
-                Some(body) => {
-                    let mut out =
-                        format!("{}:{}-{}\n{}\n", h.place(), h.start_line, h.end_line, body);
-                    let open = one.open_findings.len();
-                    if findings {
-                        crate::codex::append_findings(
-                            &mut out,
-                            &one.open_findings,
-                            "codex open findings",
-                        );
-                    } else if open > 0 {
-                        writeln!(
-                            out,
-                            "  codex open findings in this file: {open} (--findings lists them)"
-                        )?;
-                    }
-                    out
-                }
-                None => format!("{} changed since the index; refresh and retry\n", h.place()),
-            }
-        }
-        many => format!(
-            "{} parts named {at}; show one by path:line\n{}",
-            many.len(),
-            many.iter()
-                .map(|s| s.part.line() + "\n")
-                .collect::<String>()
-        ),
-    })
+    crate::lookup::show(store, &[at.to_string()], &Default::default())
 }
 
 #[derive(Serialize)]

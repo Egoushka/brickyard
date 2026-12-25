@@ -1,6 +1,7 @@
 //! Lookups asked from inside a linked git worktree are answered from its files: the workspace store holds the main
 //! checkout, so it would answer with code the caller is not working on.
 
+use crate::fresh::Background;
 use crate::store::{Store, resolve_roots};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
@@ -111,8 +112,13 @@ pub fn answering(
         }
     }
     let roots = resolve_roots(std::slice::from_ref(&worktree.top), None)?;
-    let store = Store::open_roots(roots.clone(), Some(&worktree.gitdir.join("brickyard.db")))
+    let mut store = Store::open_roots(roots.clone(), Some(&worktree.gitdir.join("brickyard.db")))
         .or_else(|_| Store::open_roots(roots, None))?;
+    store.background = workspace.background.as_ref().map(|_| Background {
+        program: None,
+        flags: vec!["--root".into(), worktree.top.clone().into_os_string()],
+        flags_only: true,
+    });
     for (target, new) in targets.iter_mut().zip(rewritten) {
         **target = new;
     }

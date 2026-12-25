@@ -213,7 +213,12 @@ fn text_without_the_flag_is_unchanged() {
     let golden = std::fs::read_to_string("tests/golden/read.txt").unwrap();
     let mut got = String::new();
     for line in golden.lines().filter_map(|l| l.strip_prefix("$ ")) {
-        got += &format!("$ {line}\n{}", run(d.path(), line, false));
+        // The line about an answer given before the check carries an age, which no golden file can.
+        let out = run(d.path(), line, false);
+        let kept = out
+            .split_inclusive('\n')
+            .filter(|l| !l.starts_with(brickyard::fresh::BEHIND));
+        got += &format!("$ {line}\n{}", kept.collect::<String>());
     }
     assert_eq!(got, golden);
 }

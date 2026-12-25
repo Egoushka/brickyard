@@ -1,9 +1,10 @@
 //! Who calls or uses a name, and what imports a module: the question behind grepping for `name(` and `import`.
 
+use crate::fresh::Answer;
 use crate::lookup::place;
 use crate::parse::{self, Lang};
-use crate::store::{Root, Store, base_repo, could_not_read, refusal};
-use crate::{git, graph, query, text};
+use crate::store::{Root, Store, base_repo, could_not_read, hidden};
+use crate::{budget, git, graph, query, text};
 use anyhow::Result;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -71,7 +72,7 @@ fn mentions(
         Err(e) => return Err(e),
     };
     let content = String::from_utf8_lossy(&bytes);
-    if !content.contains(word) {
+    if text::binary(&bytes) || !content.contains(word) {
         return Ok(Vec::new());
     }
     let lang = Lang::from_path(&source.path);
@@ -124,7 +125,13 @@ fn mentions(
             }
         }
     }
-    Ok(found.into_values().collect())
+    let mut found: Vec<Caller> = found.into_values().collect();
+    if text::secret(&source.path) {
+        for c in &mut found {
+            (c.text, c.at) = (text::WITHHELD.into(), 0);
+        }
+    }
+    Ok(found)
 }
 
 /// Every text file of a root that holds the word, indexed or not, and the paths in it that could not be read.
@@ -138,9 +145,9 @@ fn holders(root: &Root, left_out: &[PathBuf], word: &str) -> (Vec<Source>, Vec<S
         let full = root.path.join(rel);
         !left_out.iter().any(|d| full.starts_with(d))
     };
-    let hidden = |rel: &str| rel.split('/').any(|part| part.starts_with('.'));
+    let literal = [word.to_string()];
     let listed = git::checkout(&root.path)
-        .then(|| git::holding(&root.path, word))
+        .then(|| git::holding(&root.path, &literal, false, None))
         .flatten();
     let (files, mut unread) = match listed {
         Some((mut files, refused)) => {
@@ -150,7 +157,7 @@ fn holders(root: &Root, left_out: &[PathBuf], word: &str) -> (Vec<Source>, Vec<S
                     return whole();
                 };
                 let tracked: HashSet<String> = tracked.into_iter().collect();
-                files.retain(|f| !hidden(f) || tracked.contains(f));
+                files.retain(|f| !hidden(f) || tracked.contains(f) || text::secret(f));
             }
             (files, refused)
         }
@@ -171,21 +178,10 @@ fn holders(root: &Root, left_out: &[PathBuf], word: &str) -> (Vec<Source>, Vec<S
 
 /// Without git: the text files under a root, and the paths refused while looking.
 fn walked(root: &Path) -> (Vec<String>, Vec<String>) {
-    let (mut files, mut unread) = (Vec::new(), Vec::new());
-    for entry in ignore::WalkBuilder::new(root).build() {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(e) => {
-                unread.extend(refusal(&e, root));
-                continue;
-            }
-        };
-        if !entry.file_type().is_some_and(|t| t.is_file()) {
-            continue;
-        }
-        let rel = entry.path().strip_prefix(root).unwrap_or(entry.path());
-        let rel = rel.to_string_lossy().replace('\\', "/");
-        match std::fs::read(entry.path()) {
+    let (listed, mut unread) = text::walked(root);
+    let mut files = Vec::new();
+    for rel in listed {
+        match std::fs::read(root.join(&rel)) {
             Ok(bytes) if !bytes.contains(&0) => files.push(rel),
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -223,6 +219,29 @@ fn modules<'a>(files: &'a [(String, String)], name: &str) -> Vec<&'a (String, St
         .collect()
 }
 
+const MARKS: [&str; 4] = ["exact", "by-name", "by-name use", "by-name mention"];
+
+fn line(rank: u8, c: &Caller, width: usize) -> String {
+    let mark = MARKS[rank as usize];
+    let test = if c.test { ", test" } else { "" };
+    let holder = if c.qname.is_empty() {
+        "top level"
+    } else {
+        &c.qname
+    };
+    let more = if c.more > 0 {
+        format!("  (+{} lines)", c.more)
+    } else {
+        String::new()
+    };
+    format!(
+        "[{mark}{test}] {}:{} {holder}: {}{more}\n",
+        place(&c.repo, &c.path),
+        c.line,
+        text::window(&c.text, c.at, width)
+    )
+}
+
 /// `here` is the caller's directory: when its repo defines the name, only that repo is answered.
 pub fn callers(
     store: &Store,
@@ -231,6 +250,17 @@ pub fn callers(
     here: Option<&Path>,
     all: bool,
 ) -> Result<String> {
+    Ok(answer(store, name, repo, here, all)?.text)
+}
+
+/// `callers`, and what it leaned on in the index.
+pub fn answer(
+    store: &Store,
+    name: &str,
+    repo: Option<&str>,
+    here: Option<&Path>,
+    all: bool,
+) -> Result<Answer> {
     let name = name.trim().trim_end_matches("()");
     let (named_repo, rest) = query::split_repo(store, name);
     let repo = repo.map(str::to_string).or(named_repo);
@@ -383,7 +413,7 @@ pub fn callers(
     let suffix = format!("::{word}");
     let member = format!(".{word}");
     for r in &scope {
-        for e in graph::edges(store, r)? {
+        for e in graph::edges_naming(store, r, &word)? {
             if e.kind == "imports" {
                 imports.push((r.clone(), e.from, e.to));
             } else if def_ids.contains(&(r.as_str(), e.to.clone())) {
@@ -430,6 +460,7 @@ pub fn callers(
     // Uses in the defining repos come before the same kind of use elsewhere, and code before prose.
     ranked.sort_by_cached_key(|(rank, c)| {
         (
+            !local(&c.repo),
             *rank,
             !scope.contains(&c.repo),
             c.test,
@@ -441,37 +472,32 @@ pub fn callers(
     });
 
     let depth = query::depth(store)?;
-    let budget = if all { usize::MAX } else { depth };
-    let mut out = String::new();
-    if defs.is_empty() && mods.is_empty() {
-        writeln!(
-            out,
-            "no indexed part or module is named {name}; uses of {word}:"
-        )?;
-    }
-    for d in defs.iter().take(budget) {
-        if stale.contains(&(d.repo.as_str(), d.path.as_str())) {
-            writeln!(
-                out,
-                "defines {} {} {}: file changed after it was indexed; run a refresh",
-                place(&d.repo, &d.path),
-                d.kind,
-                d.qname
-            )?;
-            continue;
-        }
-        writeln!(
-            out,
-            "defines {}:{}-{} {} {}",
-            place(&d.repo, &d.path),
-            d.start_line,
-            d.end_line,
-            d.kind,
-            d.qname
-        )?;
-    }
-    if defs.len() > budget {
-        writeln!(out, "  {} more definitions left out", defs.len() - budget)?;
+    let width = if all {
+        usize::MAX
+    } else {
+        text::width(ranked.iter().map(|(_, c)| c.text.as_str()), depth)
+    };
+    let lines: Vec<String> = ranked
+        .iter()
+        .map(|(rank, c)| line(*rank, c, width))
+        .collect();
+    let mut definitions: Vec<(&str, String)> = Vec::new();
+    for d in &defs {
+        let at = place(&d.repo, &d.path);
+        definitions.push((
+            d.repo.as_str(),
+            if stale.contains(&(d.repo.as_str(), d.path.as_str())) {
+                format!(
+                    "defines {at} {} {}: file changed after it was indexed; run a refresh\n",
+                    d.kind, d.qname
+                )
+            } else {
+                format!(
+                    "defines {at}:{}-{} {} {}\n",
+                    d.start_line, d.end_line, d.kind, d.qname
+                )
+            },
+        ));
     }
     // Who imports the module asked for, or the files that define the part.
     let targets: BTreeSet<(&str, &str)> = if defs.is_empty() || module_like {
@@ -481,6 +507,7 @@ pub fn callers(
             .map(|d| (d.repo.as_str(), d.path.as_str()))
             .collect()
     };
+    let mut importing: Vec<(&str, String, Vec<&str>)> = Vec::new();
     for (repo, path) in &targets {
         let dir = path.rsplit_once('/').map_or("", |d| d.0);
         let package = (graph::family(path) == "go").then(|| format!("{dir}/"));
@@ -489,22 +516,84 @@ pub fn callers(
             .filter(|(r, _, to)| r == repo && (to == path || Some(to) == package.as_ref()))
             .map(|(_, from, _)| from.as_str())
             .collect();
-        if by.is_empty() {
-            continue;
-        }
         let (tests, code): (Vec<&str>, Vec<&str>) =
             by.into_iter().partition(|p| graph::is_test(p, "", ""));
         for (label, list) in [("tests importing", tests), ("imported by", code)] {
-            if list.is_empty() {
-                continue;
+            if !list.is_empty() {
+                importing.push((repo, format!("{label} {}: ", place(repo, path)), list));
             }
-            let shown: Vec<&str> = list.iter().copied().take(budget).collect();
-            write!(out, "{label} {}: {}", place(repo, path), shown.join(", "))?;
-            if list.len() > budget {
-                write!(out, " ({} more left out)", list.len() - budget)?;
-            }
-            out.push('\n');
         }
+    }
+    let whole: usize = definitions.iter().map(|d| d.1.len()).sum::<usize>()
+        + importing
+            .iter()
+            .map(|(_, label, list)| label.len() + list.iter().map(|p| p.len() + 2).sum::<usize>())
+            .sum::<usize>()
+        + lines.iter().map(String::len).sum::<usize>();
+    // A long answer: a quarter for what defines and imports, a quarter for the totals, the rest for lines.
+    let cut = !all && whole > budget::ANSWER;
+    let quarter = budget::ANSWER / 4;
+    let head = if cut { quarter } else { usize::MAX };
+    let mut command = format!("callers {}", budget::quoted(name));
+    if let Some(one) = &repo {
+        let _ = write!(command, " --repo {}", budget::quoted(one));
+    }
+
+    let mut out = String::new();
+    if defs.is_empty() && mods.is_empty() {
+        writeln!(
+            out,
+            "no indexed part or module is named {name}; uses of {word}:"
+        )?;
+    }
+    let printed = definitions
+        .iter()
+        .take_while(|(_, text)| {
+            let fits = out.len().saturating_add(text.len()) <= head;
+            if fits {
+                out.push_str(text);
+            }
+            fits
+        })
+        .count();
+    if printed < definitions.len() {
+        let mut names: BTreeSet<&str> = definitions[printed..].iter().map(|d| d.0).collect();
+        names.remove("");
+        writeln!(
+            out,
+            "  {} more definitions in {}: `{command} --all` prints them",
+            definitions.len() - printed,
+            names.into_iter().collect::<Vec<_>>().join(", ")
+        )?;
+    }
+    let mut unnamed = 0;
+    let mut importers: Vec<(String, String)> = Vec::new();
+    for (repo, label, list) in &importing {
+        let mut named = Vec::new();
+        let mut used = out.len() + label.len();
+        for p in list {
+            used = used.saturating_add(p.len() + 2);
+            if used > head {
+                break;
+            }
+            named.push(*p);
+        }
+        if named.is_empty() {
+            unnamed += list.len();
+            continue;
+        }
+        let more = match list.len() - named.len() {
+            0 => String::new(),
+            n => format!(" (+{n}: --all prints them)"),
+        };
+        writeln!(out, "{label}{}{more}", named.join(", "))?;
+        importers.extend(named.iter().map(|p| (repo.to_string(), p.to_string())));
+    }
+    if unnamed > 0 {
+        writeln!(
+            out,
+            "{unnamed} more importing files: `{command} --all` prints them"
+        )?;
     }
     if ranked.is_empty() && theirs == 0 {
         let looked_in = match in_part.is_empty() {
@@ -513,52 +602,48 @@ pub fn callers(
         };
         writeln!(out, "no other line calls or uses {word} in {looked_in}")?;
     }
-    let exact = ranked.iter().filter(|(r, _)| *r == 0).count();
-    let shown = exact.max(budget.min(ranked.len()));
-    let width = if all {
-        usize::MAX
-    } else {
-        text::width(
-            ranked.iter().take(shown).map(|(_, c)| c.text.as_str()),
-            depth,
-        )
-    };
-    for (rank, c) in ranked.iter().take(shown) {
-        let mark = ["exact", "by-name", "by-name use", "by-name mention"][*rank as usize];
-        let test = if c.test { ", test" } else { "" };
-        let holder = if c.qname.is_empty() {
-            "top level"
-        } else {
-            &c.qname
-        };
-        let more = if c.more > 0 {
-            format!("  (+{} lines)", c.more)
-        } else {
-            String::new()
-        };
-        writeln!(
-            out,
-            "[{mark}{test}] {}:{} {holder}: {}{more}",
-            place(&c.repo, &c.path),
-            c.line,
-            text::window(&c.text, c.at, width)
-        )?;
-    }
-    if ranked.len() > shown {
-        let repos: BTreeSet<&str> = ranked[shown..]
+    let mut shown = lines.len();
+    if cut {
+        let mut by_mark = [0usize; 4];
+        let mut counts = budget::Counts::new();
+        for (rank, c) in &ranked {
+            by_mark[*rank as usize] += 1;
+            *counts
+                .entry(c.repo.clone())
+                .or_default()
+                .entry(c.path.clone())
+                .or_default() += 1;
+        }
+        let marks: Vec<String> = MARKS
             .iter()
-            .map(|(_, c)| c.repo.as_str())
-            .filter(|r| !r.is_empty())
+            .zip(by_mark)
+            .filter(|(_, n)| *n > 0)
+            .map(|(mark, n)| format!("{mark} {n}"))
             .collect();
-        let within = match repos.into_iter().collect::<Vec<_>>().join(", ") {
-            names if names.is_empty() => names,
-            names => format!(" in {names}"),
-        };
-        writeln!(
-            out,
-            "left out: {} more callers{within} (--all prints them)",
-            ranked.len() - shown
-        )?;
+        writeln!(out, "{} callers: {}", ranked.len(), marks.join(", "))?;
+        out.push_str(&budget::totals(&counts, mine, quarter));
+        shown = 0;
+        for text in &lines {
+            // At least one line, however long what came before it.
+            if shown > 0 && out.len() + text.len() > budget::ANSWER {
+                break;
+            }
+            out.push_str(text);
+            shown += 1;
+        }
+        let mut left = budget::Counts::new();
+        for (_, c) in &ranked[shown..] {
+            *left
+                .entry(c.repo.clone())
+                .or_default()
+                .entry(c.path.clone())
+                .or_default() += 1;
+        }
+        if !left.is_empty() {
+            out.push_str(&budget::rest(&left, mine, &command, repo.is_none()));
+        }
+    } else {
+        out.extend(lines.iter().map(String::as_str));
     }
     // Under --no-refresh the files shown may have moved on: their lines are current, their marks are not.
     let moved: BTreeSet<String> = ranked
@@ -625,5 +710,18 @@ pub fn callers(
     out.push_str(&could_not_read(
         unread.iter().map(|(r, p)| (r.as_str(), p.as_str())),
     ));
-    Ok(out)
+    // Marks come from the edges of the definitions and of the files listed; an answer about a module may name
+    // nothing but it and the files that import it.
+    let used = defs
+        .iter()
+        .map(|d| (d.repo.clone(), d.path.clone()))
+        .chain(ranked.iter().map(|(_, c)| (c.repo.clone(), c.path.clone())))
+        .chain(mods.iter().map(|&m| m.clone()))
+        .chain(importers)
+        .collect();
+    Ok(Answer {
+        text: out,
+        used,
+        missed: defs.is_empty() && mods.is_empty(),
+    })
 }

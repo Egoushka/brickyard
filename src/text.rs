@@ -1,13 +1,16 @@
-//! Literal text in the current content of every indexed file: what a chain of greps does, answered with the
-//! enclosing part. Every file is read, so a match inside a longer word or outside any part cannot be missed.
+//! Literal text in the checkout's text files, or in a commit: what a chain of greps does, answered with what holds
+//! each line. git names the files that hold a literal, so no tree is walked and nothing is indexed first; the lines
+//! come from the content itself.
 
-use crate::lookup::{inside_root, place};
+use crate::lookup::{below_root, inside_root, place};
 use crate::parse::{self, Lang};
 use crate::query;
-use crate::store::{Store, base_repo, could_not_read};
+use crate::sections;
+use crate::store::{Root, Store, base_repo, could_not_read, hidden, refusal};
+use crate::{budget, git, graph};
 use anyhow::{Result, bail};
 use rayon::prelude::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
@@ -19,9 +22,16 @@ pub struct Search {
     /// A file, a directory or a file name.
     pub path: Option<String>,
     pub ignore_case: bool,
-    /// Print every match.
+    /// Print every match, in every repo.
     pub all: bool,
+    /// Search this commit instead of the checkout, without checking it out.
+    pub rev: Option<String>,
+    /// Where a long line is windowed; None takes it from the store's size.
+    pub depth: Option<usize>,
 }
+
+/// Lines shown before and after a match in a file that has no structure to name.
+const AROUND: usize = 2;
 
 struct Line {
     number: usize,
@@ -29,35 +39,33 @@ struct Line {
     /// Which literals it holds, and the byte where the first of them starts.
     holds: Vec<usize>,
     at: usize,
-    /// (start, end, `kind qname`) of the innermost part around it.
+    /// (start, end, label) of the innermost part or section around it.
     part: Option<(usize, usize, String)>,
 }
 
 struct Matched {
     repo: String,
     path: String,
+    /// 0 source, 1 configuration and scripts, 2 prose, 3 data.
+    class: u8,
     test: bool,
+    content: String,
     lines: Vec<Line>,
 }
 
-/// Every indexed file as (repo, path): source, package manifests and design files.
-pub(crate) fn indexed_files(store: &Store) -> Result<Vec<(String, String)>> {
-    let mut st = store.conn.prepare(
-        "SELECT repo, path FROM files UNION SELECT repo, path FROM manifests
-         UNION SELECT repo, path FROM design_files ORDER BY 1, 2",
-    )?;
-    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+fn class(path: &str) -> u8 {
+    if Lang::from_path(path).is_some() {
+        return 0;
+    }
+    let leaf = path.rsplit('/').next().unwrap_or(path);
+    match leaf.rsplit_once('.').map_or("", |(_, e)| e) {
+        "md" | "markdown" | "mdx" | "txt" | "rst" => 2,
+        "json" | "jsonl" | "csv" | "tsv" | "lock" | "log" | "snap" | "svg" => 3,
+        _ => 1,
+    }
 }
 
-fn matching(path: &Path, needles: &[String], ignore_case: bool) -> std::io::Result<Vec<Line>> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        // Indexed and since removed: nothing in it to miss.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e),
-    };
-    let content = String::from_utf8_lossy(&bytes);
+fn matching(content: &str, needles: &[String], ignore_case: bool) -> Vec<Line> {
     let fold = |s: &str| {
         if ignore_case {
             s.to_lowercase()
@@ -65,11 +73,11 @@ fn matching(path: &Path, needles: &[String], ignore_case: bool) -> std::io::Resu
             s.to_string()
         }
     };
-    let whole = fold(&content);
+    let whole = fold(content);
     if !needles.iter().any(|n| whole.contains(n.as_str())) {
-        return Ok(Vec::new());
+        return Vec::new();
     }
-    Ok(content
+    content
         .lines()
         .enumerate()
         .filter_map(|(i, text)| {
@@ -88,24 +96,239 @@ fn matching(path: &Path, needles: &[String], ignore_case: bool) -> std::io::Resu
                 part: None,
             })
         })
-        .collect())
+        .collect()
 }
 
-fn attribute(path: &Path, lines: &mut [Line]) {
-    let Some(lang) = path.to_str().and_then(Lang::from_path) else {
-        return;
-    };
-    let Ok(src) = std::fs::read(path) else {
-        return;
-    };
-    let parts = parse::parse_file(lang, &src).parts;
-    for line in lines {
-        line.part = parts
-            .iter()
-            .filter(|p| p.start_line <= line.number && line.number <= p.end_line)
-            .min_by_key(|p| (p.end_line - p.start_line, usize::MAX - p.start_byte))
-            .map(|p| (p.start_line, p.end_line, format!("{} {}", p.kind, p.qname)));
+/// Name what holds each line. False when the file has nothing to name it by, so its neighbours are worth showing.
+fn attribute(f: &mut Matched) -> bool {
+    // Named by line number alone.
+    if secret(&f.path) {
+        return true;
     }
+    if let Some(lang) = Lang::from_path(&f.path) {
+        let parts = parse::parse_file(lang, f.content.as_bytes()).parts;
+        for line in &mut f.lines {
+            line.part = parts
+                .iter()
+                .filter(|p| p.start_line <= line.number && line.number <= p.end_line)
+                .min_by_key(|p| (p.end_line - p.start_line, usize::MAX - p.start_byte))
+                .map(|p| (p.start_line, p.end_line, format!("{} {}", p.kind, p.qname)));
+        }
+        return true;
+    }
+    let found = sections::sections(&f.path, &f.content);
+    for line in &mut f.lines {
+        line.part =
+            sections::around(&found, line.number).map(|s| (s.start, s.end, s.label.clone()));
+    }
+    !found.is_empty()
+}
+
+/// Printed in place of a line of a secret file.
+pub(crate) const WITHHELD: &str = "[withheld: the file's name marks it as secret]";
+
+/// Whether a file's name says it holds secrets. Its path and line numbers may be named, its content never printed.
+pub(crate) fn secret(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let parts: Vec<&str> = name.split('.').collect();
+    // Source files are code whatever they are called, and a template is written to be shared.
+    if crate::parse::Lang::from_path(&name).is_some()
+        || ["example", "sample", "template", "dist"]
+            .iter()
+            .any(|t| parts.contains(t))
+    {
+        return false;
+    }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    let env =
+        parts.iter().skip(1).any(|p| *p == "env") || matches!(name.as_str(), ".env" | ".envrc");
+    let key = matches!(
+        last,
+        "pem" | "key" | "p12" | "pfx" | "ppk" | "jks" | "keystore" | "tfvars" | "tfstate"
+    ) || (matches!(first, "id_rsa" | "id_dsa" | "id_ecdsa" | "id_ed25519")
+        && last != "pub")
+        || matches!(
+            name.as_str(),
+            ".netrc"
+                | "_netrc"
+                | ".npmrc"
+                | ".pypirc"
+                | ".git-credentials"
+                | ".htpasswd"
+                | "kubeconfig"
+        );
+    let stem = first
+        .is_empty()
+        .then(|| parts.get(1).copied())
+        .flatten()
+        .unwrap_or(first);
+    // A document about secrets is not one.
+    let holds = matches!(stem, "credentials" | "secrets" | "secret")
+        && !matches!(last, "md" | "rst" | "adoc" | "html");
+    env || key || holds || name.starts_with("service-account") && last == "json"
+}
+
+/// git's test for a binary file.
+pub(crate) fn binary(bytes: &[u8]) -> bool {
+    bytes.iter().take(8000).any(|&b| b == 0)
+}
+
+pub(crate) fn walked(root: &Path) -> (Vec<String>, Vec<String>) {
+    let (mut files, mut unread) = (Vec::new(), Vec::new());
+    for entry in ignore::WalkBuilder::new(root).build() {
+        match entry {
+            Ok(e) if e.file_type().is_some_and(|t| t.is_file()) => {
+                let rel = e.path().strip_prefix(root).unwrap_or(e.path());
+                files.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+            Ok(_) => {}
+            Err(e) => unread.extend(refusal(&e, root)),
+        }
+    }
+    (files, unread)
+}
+
+/// Every text file a root holds in the checkout: what git lists, or the walk for a plain directory. With the paths
+/// that could not be listed.
+pub(crate) fn root_files(root: &Path) -> (Vec<String>, Vec<String>) {
+    git::checkout(root)
+        .then(|| git::files(root))
+        .flatten()
+        .unwrap_or_else(|| walked(root))
+}
+
+/// One root to search.
+struct Scope {
+    repo: String,
+    top: PathBuf,
+    left_out: Vec<PathBuf>,
+}
+
+/// What one root answered.
+struct Answer {
+    found: Vec<Matched>,
+    /// (repo, `abc1234, date`) of the commit the matches were read from.
+    commit: Option<(String, String)>,
+    /// (repo, path) that could not be read; an empty path is the repo's own folder.
+    unread: Vec<(String, String)>,
+}
+
+/// None for a root without the ref.
+type Found = Option<Answer>;
+
+/// The content of a listed file, or of `rev`'s copy of it. None for nothing to search, an error for a file that is
+/// there and cannot be read.
+fn content(top: &Path, path: &str, rev: Option<&str>) -> std::io::Result<Option<Vec<u8>>> {
+    if let Some(rev) = rev {
+        let blob = git::blob(top, rev, path);
+        return blob
+            .map(Some)
+            .ok_or_else(|| std::io::ErrorKind::Other.into());
+    }
+    let full = top.join(path);
+    // A link's target is listed, and searched, under its own name.
+    let read = std::fs::symlink_metadata(&full)
+        .and_then(|m| m.is_file().then(|| std::fs::read(&full)).transpose());
+    match read {
+        // Gone since it was listed: nothing in it to miss.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        read => read,
+    }
+}
+
+fn search_root(root: &Scope, needles: &[String], q: &Search, wanted: &str) -> Result<Found> {
+    let answer = |found, commit, paths: Vec<String>| {
+        let unread = paths.into_iter().map(|p| (root.repo.clone(), p)).collect();
+        Some(Answer {
+            found,
+            commit,
+            unread,
+        })
+    };
+    // A folder that cannot be opened would pass for one with nothing in it, or for a repo without the ref.
+    if std::fs::read_dir(&root.top).is_err() {
+        return Ok(answer(Vec::new(), None, vec![String::new()]));
+    }
+    let commit = match &q.rev {
+        None => None,
+        Some(rev) => {
+            if !git::checkout(&root.top) {
+                return Ok(None);
+            }
+            let Some(commit) = git::commit(&root.top, rev)? else {
+                return Ok(None);
+            };
+            Some(commit)
+        }
+    };
+    let rev = commit.as_ref().map(|c| c.id.as_str());
+    let wanted = &within(&root.top, rev, wanted);
+    let holding = git::checkout(&root.top)
+        .then(|| git::holding(&root.top, &q.literals, q.ignore_case, rev))
+        .flatten();
+    let (mut files, mut unread) = match (holding, rev) {
+        (Some(held), _) => held,
+        (None, Some(rev)) => match git::tree(&root.top, rev) {
+            Some(files) => (files, Vec::new()),
+            None => (Vec::new(), vec![String::new()]),
+        },
+        (None, None) => root_files(&root.top),
+    };
+    let own = |rel: &str| {
+        let full = root.top.join(rel);
+        !root.left_out.iter().any(|d| full.starts_with(d))
+    };
+    files.retain(|rel| path_matches(rel, wanted) && own(rel));
+    // A folder that was refused may hold the path asked for.
+    unread.retain(|rel| {
+        own(rel)
+            && (rel.is_empty()
+                || path_matches(rel, wanted)
+                || wanted.starts_with(&format!("{rel}/")))
+    });
+    // A new dot file git does not ignore may hold a secret nobody meant to show; a tracked one is part of the code.
+    if rev.is_none() && git::checkout(&root.top) && files.iter().any(|f| hidden(f)) {
+        let tracked: HashSet<String> = git::tracked(&root.top)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        files.retain(|f| !hidden(f) || tracked.contains(f) || secret(f));
+    }
+    let read: Vec<(String, std::io::Result<Option<Matched>>)> = files
+        .into_par_iter()
+        .map(|path| {
+            let matched = content(&root.top, &path, rev).map(|bytes| {
+                let bytes = bytes.filter(|b| !binary(b))?;
+                let mut content = String::from_utf8_lossy(&bytes).into_owned();
+                let mut lines = matching(&content, needles, q.ignore_case);
+                // Dropped here, so that nothing later can print it.
+                if secret(&path) {
+                    content = String::new();
+                    for line in &mut lines {
+                        (line.text, line.at) = (WITHHELD.into(), 0);
+                    }
+                }
+                (!lines.is_empty()).then(|| Matched {
+                    repo: root.repo.clone(),
+                    class: class(&path),
+                    test: graph::is_test(&path, "", ""),
+                    path: path.clone(),
+                    content,
+                    lines,
+                })
+            });
+            (path, matched)
+        })
+        .collect();
+    let mut found = Vec::new();
+    for (path, matched) in read {
+        match matched {
+            Ok(matched) => found.extend(matched),
+            Err(_) => unread.push(path),
+        }
+    }
+    let commit = commit.map(|c| (root.repo.clone(), c.label));
+    Ok(answer(found, commit, unread))
 }
 
 /// The part of a long line around the match, `width` characters of it.
@@ -139,6 +362,51 @@ pub(crate) fn width<'a>(lines: impl Iterator<Item = &'a str>, floor: usize) -> u
     (high + (high - low) * 3 / 2).max(floor)
 }
 
+/// Every file of a root, in its checkout or in the commit `rev`.
+fn listing(top: &Path, rev: Option<&str>) -> Vec<String> {
+    match rev {
+        Some(rev) => git::tree(top, rev).unwrap_or_default(),
+        None => root_files(top).0,
+    }
+}
+
+/// `wanted` as this root writes it: a path no file here matches, that starts with the folders leading to the root,
+/// was typed from above it.
+fn within(top: &Path, rev: Option<&str>, wanted: &str) -> String {
+    match below_root(top, wanted) {
+        Some(below) if !listing(top, rev).iter().any(|f| path_matches(f, wanted)) => below,
+        _ => wanted.to_string(),
+    }
+}
+
+/// When `wanted` names no file in any root searched, the path as the roots would write it.
+fn no_file(scopes: &[Scope], rev: Option<&str>, wanted: &str) -> Result<Option<String>> {
+    let mut named = wanted.to_string();
+    for scope in scopes {
+        let commit = match rev {
+            None => None,
+            Some(rev) => match git::checkout(&scope.top) {
+                true => match git::commit(&scope.top, rev)? {
+                    Some(commit) => Some(commit.id),
+                    None => continue,
+                },
+                false => continue,
+            },
+        };
+        let here = within(&scope.top, commit.as_deref(), wanted);
+        if listing(&scope.top, commit.as_deref())
+            .iter()
+            .any(|f| path_matches(f, &here))
+        {
+            return Ok(None);
+        }
+        if here != wanted {
+            named = here;
+        }
+    }
+    Ok(Some(named))
+}
+
 /// The repo and path prefix (or end) `--path` names.
 fn path_filter(store: &Store, path: &str) -> (Option<String>, String) {
     match inside_root(store, Path::new(path)) {
@@ -159,15 +427,166 @@ fn path_matches(path: &str, wanted: &str) -> bool {
         || path.ends_with(&format!("/{wanted}"))
 }
 
+fn under_parts(out: &mut String, f: &Matched, width: usize) -> Result<()> {
+    if secret(&f.path) {
+        for line in &f.lines {
+            writeln!(out, "  line {}: {WITHHELD}", line.number)?;
+        }
+        return Ok(());
+    }
+    let mut current = None;
+    for line in &f.lines {
+        if current.as_ref() != Some(&line.part) {
+            match &line.part {
+                Some((start, end, name)) => writeln!(out, "  {start}-{end} {name}")?,
+                None if Lang::from_path(&f.path).is_some() => writeln!(out, "  outside parts")?,
+                None => writeln!(out, "  top level")?,
+            }
+            current = Some(line.part.clone());
+        }
+        writeln!(
+            out,
+            "    {}: {}",
+            line.number,
+            window(&line.text, line.at, width)
+        )?;
+    }
+    Ok(())
+}
+
+/// A file with nothing to name a line by: each match with the lines beside it, marked as `grep -C` does.
+fn with_neighbours(out: &mut String, f: &Matched, width: usize) -> Result<()> {
+    let content: Vec<&str> = f.content.lines().collect();
+    let matched: BTreeMap<usize, &Line> = f.lines.iter().map(|l| (l.number, l)).collect();
+    let mut shown: BTreeSet<usize> = BTreeSet::new();
+    for &n in matched.keys() {
+        shown.extend(n.saturating_sub(AROUND).max(1)..=(n + AROUND).min(content.len()));
+    }
+    for n in shown {
+        match matched.get(&n) {
+            Some(line) => writeln!(out, "  {n}: {}", window(&line.text, line.at, width))?,
+            None => writeln!(out, "  {n}- {}", window(content[n - 1], 0, width))?,
+        }
+    }
+    Ok(())
+}
+
+/// About what a matching line takes in the answer: its text, its number and indent.
+fn cost(text: &str, width: usize) -> usize {
+    text.trim().len().min(width) + 10
+}
+
+/// About what a file takes besides its lines: its path.
+fn heading(f: &Matched) -> usize {
+    f.repo.len() + f.path.len() + 2
+}
+
+/// The lines, as (file, line) positions, that fit in `room`: each literal takes its next nearest line in turn, so a
+/// common one cannot crowd out a rare one.
+fn nearest(
+    found: &[Matched],
+    literals: usize,
+    width: usize,
+    room: usize,
+    named: &[Option<bool>],
+) -> HashSet<(usize, usize)> {
+    let mut queues: Vec<_> = (0..literals)
+        .map(|k| {
+            found.iter().enumerate().flat_map(move |(i, f)| {
+                f.lines
+                    .iter()
+                    .enumerate()
+                    .filter(move |(_, l)| l.holds.contains(&k))
+                    .map(move |(n, _)| (i, n))
+            })
+        })
+        .collect();
+    let mut keep = HashSet::new();
+    let mut files = HashSet::new();
+    let mut parts = HashSet::new();
+    let mut used = 0;
+    loop {
+        let mut took = false;
+        for queue in &mut queues {
+            let Some((i, n)) = queue.find(|at| !keep.contains(at)) else {
+                continue;
+            };
+            let f = &found[i];
+            let line = &f.lines[n];
+            let mut more = cost(&line.text, width);
+            if files.insert(i) {
+                more += heading(f);
+            }
+            match named[i] {
+                Some(true) if parts.insert((i, &line.part)) => {
+                    more += line.part.as_ref().map_or(0, |p| p.2.len()) + 14;
+                }
+                // Printed with the lines beside it.
+                Some(false) => {
+                    more += f
+                        .content
+                        .lines()
+                        .skip(line.number.saturating_sub(AROUND + 1))
+                        .take(2 * AROUND + 1)
+                        .map(|l| cost(l, width))
+                        .sum::<usize>()
+                        .saturating_sub(cost(&line.text, width));
+                }
+                _ => {}
+            }
+            // At least one line of each literal, however little room is left.
+            if used + more > room && keep.len() >= literals {
+                return keep;
+            }
+            used += more;
+            keep.insert((i, n));
+            took = true;
+        }
+        if !took {
+            return keep;
+        }
+    }
+}
+
+/// The call that was made, without `--all`, as a shell reads it.
+fn command(q: &Search) -> String {
+    let mut out = String::from("text");
+    let dashed = q.literals.iter().any(|l| l.starts_with('-'));
+    let literals: String = q
+        .literals
+        .iter()
+        .map(|l| format!(" {}", budget::quoted(l)))
+        .collect();
+    if !dashed {
+        out.push_str(&literals);
+    }
+    for (flag, value) in [("--repo", &q.repo), ("--path", &q.path), ("--ref", &q.rev)] {
+        if let Some(value) = value {
+            let _ = write!(out, " {flag} {}", budget::quoted(value));
+        }
+    }
+    if q.ignore_case {
+        out.push_str(" -i");
+    }
+    if dashed {
+        let _ = write!(out, " --{literals}");
+    }
+    out
+}
+
 /// `here` is the caller's directory: its repo is reported first and alone when it has a match.
 pub fn search(store: &Store, q: &Search, here: Option<&Path>) -> Result<String> {
     if q.literals.iter().all(|l| l.is_empty()) {
         bail!("give at least one literal to search for");
     }
-    let needles: Vec<String> = q
+    let literals: Vec<String> = q
         .literals
         .iter()
         .filter(|l| !l.is_empty())
+        .cloned()
+        .collect();
+    let needles: Vec<String> = literals
+        .iter()
         .map(|l| {
             if q.ignore_case {
                 l.to_lowercase()
@@ -176,6 +595,15 @@ pub fn search(store: &Store, q: &Search, here: Option<&Path>) -> Result<String> 
             }
         })
         .collect();
+    let q = &Search {
+        literals,
+        repo: q.repo.clone(),
+        path: q.path.clone(),
+        ignore_case: q.ignore_case,
+        all: q.all,
+        rev: q.rev.clone(),
+        depth: q.depth,
+    };
     let mine = here
         .and_then(|d| store.repo_at(d))
         .filter(|r| !r.is_empty())
@@ -183,77 +611,54 @@ pub fn search(store: &Store, q: &Search, here: Option<&Path>) -> Result<String> 
     let standing = here
         .and_then(|d| inside_root(store, d))
         .map(|(repo, _)| repo);
-    let mut files = indexed_files(store)?;
-    if let Some(repo) = &q.repo {
-        if !store.roots.iter().any(|r| &r.name == repo) {
-            let names: Vec<&str> = store.roots.iter().map(|r| r.name.as_str()).collect();
-            bail!("no repo {repo}; repos: {}", names.join(", "));
-        }
-        files.retain(|(r, _)| r == repo);
-    } else {
-        files.retain(|(r, _)| !r.contains('@') || standing.as_deref() == Some(r.as_str()));
+    if let Some(repo) = &q.repo
+        && !store.roots.iter().any(|r| &r.name == repo)
+    {
+        let names: Vec<&str> = store.roots.iter().map(|r| r.name.as_str()).collect();
+        bail!("no repo {repo}; repos: {}", names.join(", "));
     }
-    if let Some(path) = &q.path {
-        let (repo, wanted) = path_filter(store, path);
-        files.retain(|(r, p)| repo.as_ref().is_none_or(|x| x == r) && path_matches(p, &wanted));
-    }
-    let searched = files.len();
-    // The store's connection cannot cross threads, so paths are resolved first.
-    let files: Vec<(String, String, PathBuf)> = files
-        .into_iter()
-        .map(|(repo, path)| {
-            let full = store.abs(&repo, &path);
-            (repo, path, full)
-        })
-        .collect();
-    // What the refresh was refused, inside the paths asked for.
-    let asked = q.path.as_deref().map(|p| path_filter(store, p));
-    let mut unread: Vec<(String, String)> = store
-        .refused
+    let (path_repo, wanted) = q
+        .path
+        .as_deref()
+        .map_or((None, String::new()), |p| path_filter(store, p));
+    let chosen = |r: &&Root| match q.repo.as_ref().or(path_repo.as_ref()) {
+        Some(repo) => &r.name == repo,
+        None => !r.lazy || standing.as_deref() == Some(r.name.as_str()),
+    };
+    let scopes: Vec<Scope> = store
+        .roots
         .iter()
-        .filter(|(r, _)| match &q.repo {
-            Some(wanted) => r == wanted,
-            None => !r.contains('@') || standing.as_deref() == Some(r.as_str()),
-        })
-        .filter(|(r, p)| {
-            asked.as_ref().is_none_or(|(repo, wanted)| {
-                repo.as_ref().is_none_or(|x| x == r)
-                    && (p.is_empty()
-                        || path_matches(p, wanted)
-                        || wanted.starts_with(&format!("{p}/")))
-            })
-        })
-        .cloned()
-        .collect();
-    let read: Vec<(String, String, std::io::Result<Vec<Line>>)> = files
-        .into_par_iter()
-        .map(|(repo, path, full)| {
-            let lines = matching(&full, &needles, q.ignore_case);
-            (repo, path, lines)
+        .filter(chosen)
+        .map(|r| Scope {
+            repo: r.name.clone(),
+            top: r.path.clone(),
+            left_out: store.left_out(r),
         })
         .collect();
+    let answers: Vec<Found> = scopes
+        .par_iter()
+        .map(|s| search_root(s, &needles, q, &wanted))
+        .collect::<Result<_>>()?;
+    let lacking = answers.iter().filter(|a| a.is_none()).count();
+    if let Some(rev) = &q.rev
+        && lacking == answers.len()
+    {
+        bail!("no searched repo has the ref {rev}");
+    }
+    let mut commits: BTreeMap<String, String> = BTreeMap::new();
     let mut found: Vec<Matched> = Vec::new();
-    let mut searched = searched;
-    for (repo, path, lines) in read {
-        match lines {
-            Err(_) => {
-                searched -= 1;
-                unread.push((repo, path));
-            }
-            Ok(lines) if !lines.is_empty() => found.push(Matched {
-                test: crate::graph::is_test(&path, "", ""),
-                repo,
-                path,
-                lines,
-            }),
-            Ok(_) => {}
-        }
+    let mut unread: Vec<(String, String)> = Vec::new();
+    for answer in answers.into_iter().flatten() {
+        found.extend(answer.found);
+        commits.extend(answer.commit);
+        unread.extend(answer.unread);
     }
     let missed = could_not_read(unread.iter().map(|(r, p)| (r.as_str(), p.as_str())));
 
     let mut out = String::new();
     let mut elsewhere: BTreeMap<String, usize> = BTreeMap::new();
-    if q.repo.is_none()
+    if !q.all
+        && q.repo.is_none()
         && q.path.is_none()
         && let Some(mine) = &mine
     {
@@ -273,10 +678,33 @@ pub fn search(store: &Store, q: &Search, here: Option<&Path>) -> Result<String> 
     }
     let quoted: Vec<String> = q.literals.iter().map(|l| format!("{l:?}")).collect();
     let quoted = quoted.join(", ");
+    if let Some(rev) = &q.rev {
+        let shown: BTreeSet<&str> = found.iter().map(|f| f.repo.as_str()).collect();
+        let at: Vec<String> = commits
+            .iter()
+            .filter(|(r, _)| shown.is_empty() || shown.contains(r.as_str()))
+            .map(|(r, c)| format!("{} {c}", if r.is_empty() { "commit" } else { r }))
+            .collect();
+        writeln!(out, "at {rev}: {}", at.join("; "))?;
+        if lacking > 0 {
+            writeln!(out, "not searched, no {rev}: {lacking} repos")?;
+        }
+    }
     if found.is_empty() {
+        if !wanted.is_empty()
+            && missed.is_empty()
+            && let Some(named) = no_file(&scopes, q.rev.as_deref(), &wanted)?
+        {
+            let at = q
+                .rev
+                .as_ref()
+                .map_or_else(String::new, |r| format!(" at {r}"));
+            writeln!(out, "no file matches {named}{at}")?;
+            return Ok(out);
+        }
         writeln!(
             out,
-            "no match for {quoted} in {searched} indexed files (source, package manifests, design files). Each argument is one literal: pass alternatives as separate arguments."
+            "no match for {quoted} in the text files (git-tracked and new ones) searched. Each argument is one literal: pass alternatives as separate arguments."
         )?;
         out.push_str(&missed);
         return Ok(out);
@@ -284,6 +712,7 @@ pub fn search(store: &Store, q: &Search, here: Option<&Path>) -> Result<String> 
     found.sort_by_cached_key(|f| {
         let distinct: HashSet<usize> = f.lines.iter().flat_map(|l| l.holds.clone()).collect();
         (
+            f.class,
             f.test,
             usize::MAX - distinct.len(),
             f.repo.clone(),
@@ -291,30 +720,11 @@ pub fn search(store: &Store, q: &Search, here: Option<&Path>) -> Result<String> 
         )
     });
 
-    let depth = query::depth(store)?;
-    let budget = if q.all { usize::MAX } else { depth };
+    let depth = match q.depth {
+        Some(depth) => depth,
+        None => query::depth(store)?,
+    };
     let total: usize = found.iter().map(|f| f.lines.len()).sum();
-    // Each literal has its own budget, so a common one cannot crowd out a rare one.
-    let mut used = vec![0usize; needles.len()];
-    let (mut cut_lines, mut cut_files) = (0, 0);
-    for f in &mut found {
-        let before = f.lines.len();
-        f.lines.retain(|l| {
-            let keep = l.holds.iter().any(|&k| used[k] < budget);
-            if keep {
-                for &k in &l.holds {
-                    used[k] += 1;
-                }
-            }
-            keep
-        });
-        cut_lines += before - f.lines.len();
-        cut_files += usize::from(f.lines.is_empty());
-    }
-    found.retain(|f| !f.lines.is_empty());
-    for f in &mut found {
-        attribute(&store.abs(&f.repo, &f.path), &mut f.lines);
-    }
     let width = if q.all {
         usize::MAX
     } else {
@@ -325,38 +735,80 @@ pub fn search(store: &Store, q: &Search, here: Option<&Path>) -> Result<String> 
             depth,
         )
     };
+    let command = command(q);
+    let whole: usize = found
+        .iter()
+        .map(|f| heading(f) + f.lines.iter().map(|l| cost(&l.text, width)).sum::<usize>())
+        .sum();
     writeln!(out, "{total} matching lines for {quoted}")?;
-    for f in &found {
-        writeln!(out, "{}", place(&f.repo, &f.path))?;
-        let mut current = None;
-        for line in &f.lines {
-            if current.as_ref() != Some(&line.part) {
-                match &line.part {
-                    Some((start, end, name)) => writeln!(out, "  {start}-{end} {name}")?,
-                    None => writeln!(out, "  outside parts")?,
-                }
-                current = Some(line.part.clone());
+    let mut left = budget::Counts::new();
+    if !q.all && whole > budget::ANSWER {
+        let mut counts = budget::Counts::new();
+        for f in &found {
+            *counts
+                .entry(f.repo.clone())
+                .or_default()
+                .entry(f.path.clone())
+                .or_default() += f.lines.len();
+        }
+        out.push_str(&budget::totals(
+            &counts,
+            mine.as_deref(),
+            budget::ANSWER / 4,
+        ));
+        // What holds a line is known only once its file is parsed: a first pick says which files to parse, the
+        // second counts the part names they add.
+        let room = budget::ANSWER.saturating_sub(out.len());
+        let mut named: Vec<Option<bool>> = vec![None; found.len()];
+        let reached = nearest(&found, needles.len(), width, room, &named);
+        let files: HashSet<usize> = reached.iter().map(|at| at.0).collect();
+        found
+            .par_iter_mut()
+            .zip(named.par_iter_mut())
+            .enumerate()
+            .filter(|(i, _)| files.contains(i))
+            .for_each(|(_, (f, named))| *named = Some(attribute(f)));
+        let keep = nearest(&found, needles.len(), width, room, &named);
+        for (i, f) in found.iter_mut().enumerate() {
+            let before = f.lines.len();
+            let mut n = 0;
+            f.lines.retain(|_| {
+                n += 1;
+                keep.contains(&(i, n - 1))
+            });
+            if before > f.lines.len() {
+                *left
+                    .entry(f.repo.clone())
+                    .or_default()
+                    .entry(f.path.clone())
+                    .or_default() += before - f.lines.len();
             }
-            writeln!(
-                out,
-                "    {}: {}",
-                line.number,
-                window(&line.text, line.at, width)
-            )?;
+        }
+        found.retain(|f| !f.lines.is_empty());
+    }
+    let named: Vec<bool> = found.par_iter_mut().map(attribute).collect();
+    for (f, named) in found.iter().zip(named) {
+        writeln!(out, "{}", place(&f.repo, &f.path))?;
+        if named {
+            under_parts(&mut out, f, width)?;
+        } else {
+            with_neighbours(&mut out, f, width)?;
         }
     }
-    if cut_lines > 0 {
-        writeln!(
-            out,
-            "left out: {cut_lines} matching lines ({cut_files} more files); --all prints them, --repo or --path narrows"
-        )?;
+    if !left.is_empty() {
+        out.push_str(&budget::rest(
+            &left,
+            mine.as_deref(),
+            &command,
+            q.repo.is_none(),
+        ));
     }
     if !elsewhere.is_empty() {
         let n: usize = elsewhere.values().sum();
-        let names: Vec<&str> = elsewhere.keys().map(String::as_str).collect();
+        let names: Vec<String> = elsewhere.iter().map(|(r, n)| format!("{r} {n}")).collect();
         writeln!(
             out,
-            "also {n} matching lines in other repos ({}): --repo NAME shows them",
+            "also {n} matching lines in other repos ({}): `{command} --repo NAME` prints one repo's, `{command} --all` everything",
             names.join(", ")
         )?;
     }

@@ -43,7 +43,11 @@ fn run(dir: &Path, state: &Path, args: &[&str]) -> String {
         .output()
         .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    String::from_utf8(o.stdout).unwrap()
+    let out = String::from_utf8(o.stdout).unwrap();
+    // Not part of the answer: how long ago the index was checked.
+    out.split_inclusive('\n')
+        .filter(|l| !l.starts_with(brickyard::fresh::BEHIND))
+        .collect()
 }
 
 #[test]

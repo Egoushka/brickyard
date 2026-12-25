@@ -57,7 +57,7 @@ struct Repo {
 }
 
 impl Repo {
-    fn load(store: &Store, repo: &str) -> Result<Repo> {
+    fn load(store: &Store, repo: &str, calling: Option<&str>) -> Result<Repo> {
         let mut files: Vec<File> = Vec::new();
         let mut at: HashMap<i64, usize> = HashMap::new();
         let mut st = store
@@ -135,9 +135,10 @@ impl Repo {
         }
         let mut st = store.conn.prepare(
             "SELECT r.part_id, r.name, r.recv FROM refs r JOIN parts p ON p.id = r.part_id
-             JOIN files f ON f.id = p.file_id WHERE f.repo = ?1 ORDER BY r.rowid",
+             JOIN files f ON f.id = p.file_id WHERE f.repo = ?1 AND (?2 IS NULL OR r.name = ?2)
+             ORDER BY r.rowid",
         )?;
-        for r in st.query_map([repo], |r| {
+        for r in st.query_map(rusqlite::params![repo, calling], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
@@ -466,7 +467,7 @@ pub fn resolved_import_specs(
     specs: &[String],
     to: &str,
 ) -> Result<HashSet<String>> {
-    let r = Repo::load(store, repo)?;
+    let r = Repo::load(store, repo, None)?;
     let cx = Ctx::new(&r);
     Ok(specs
         .iter()
@@ -511,7 +512,12 @@ pub fn is_test(path: &str, name: &str, qname: &str) -> bool {
 
 /// Imports, calls and tests edges of one repo.
 pub fn edges(store: &Store, repo: &str) -> Result<Vec<Edge>> {
-    Ok(edges_of(&Repo::load(store, repo)?))
+    Ok(edges_of(&Repo::load(store, repo, None)?))
+}
+
+/// The edges a question about one name needs: every import, and the calls of that name only.
+pub(crate) fn edges_naming(store: &Store, repo: &str, name: &str) -> Result<Vec<Edge>> {
+    Ok(edges_of(&Repo::load(store, repo, Some(name))?))
 }
 
 fn is_container(kind: &str) -> bool {
@@ -681,7 +687,7 @@ pub fn map(store: &Store, target: Option<&str>) -> Result<String> {
         return Ok(out);
     };
     for repo in repos {
-        let r = Repo::load(store, &repo)?;
+        let r = Repo::load(store, &repo, None)?;
         let modules = outline(&r, &prefix);
         if modules.is_empty() {
             continue;
@@ -737,7 +743,7 @@ pub fn map_json(store: &Store, target: Option<&str>) -> Result<Vec<Value>> {
     };
     let mut out = Vec::new();
     for repo in repos {
-        let r = Repo::load(store, &repo)?;
+        let r = Repo::load(store, &repo, None)?;
         let modules = outline(&r, &prefix);
         if modules.is_empty() {
             continue;

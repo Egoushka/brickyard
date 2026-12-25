@@ -18,6 +18,10 @@
 - **lookups:** `show <path>` outlines a file and `show` takes several targets; `map` on one file prints the outline and imports instead of every edge
 - **lookups:** `text` searches literals in indexed files and reports the part and line; `callers` lists who calls or uses a name and which tests import its module (MCP: 52 tools)
 - **callers:** reads every repo, language and script that mentions the name, says what it searched and what it did not, and marks a definition whose file changed after indexing
+- **lookups:** `find`, `show` and `callers` answer from the index, check the files they name and refresh the rest in the background; the answer says how old the index is
+- **lookups:** secret files (`.env`, key files, `credentials.json`) are named by path and line, never printed; source files are printed whatever their name
+- **lookups:** `text` searches every git-tracked text file; `show` takes names, files and line ranges together, picks one of several same-named parts by the files named beside it and says why, or says that nothing tells them apart; both read a commit with `--ref`
+- **lookups:** long `text` and `callers` answers give totals first, then the nearest lines and the command for the rest
 - **lookups:** `callers`, `text` and a missed `show` name the files and folders that could not be read, and `callers` does not count their repo as searched
 - **lookups:** `show`, `map`, `text` and `callers` run inside a linked worktree answer from its files and say which root answered
 - **show:** the file's open codex findings are counted in one line; `--findings` (MCP `findings`) lists them

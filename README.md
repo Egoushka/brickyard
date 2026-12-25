@@ -70,13 +70,14 @@ one repo and `brickyard show repo:path:line` takes the same prefix.
   paths with SQLite full-text search and prints `path:lines kind name signature`, one line per part. Say what the part
   should do and add the words its code probably uses (likely parts of its name, synonyms of the main verb and noun):
   `brickyard find "refresh git remote state when no watcher runs fetch sync poll update remote tracking"`.
-- **Shows parts and outlines files.** `brickyard show src/config.rs:42` or `brickyard show parse_config` prints that
-  part's current source; several targets answer in one call. `brickyard show src/config.rs` lists every part and
-  module-level constant of the file with its lines and signature. Open codex findings of the file are counted in one
-  line; `--findings` lists them.
-- **Searches literals.** `brickyard text "connection refused" RETRY_LIMIT` prints every line of the current files that
-  holds one of the literals, with its number, under the part around it. It reads every indexed file (source, package
-  manifests, design files), prefers the current directory's repo and says how many lines it left out.
+- **Shows parts, lines and outlines.** `brickyard show parse_config src/main.rs:10-40 config.rs:Store.open` answers
+  every target in one call; one that misses does not fail the rest. `brickyard show src/config.rs` lists every part
+  and module-level constant of the file with its lines and signature. A name several parts share prints the likeliest
+  one, says why and lists the others. `--ref origin/main` reads that commit without a checkout.
+- **Searches literals.** `brickyard text "connection refused" RETRY_LIMIT` searches every text file git tracks or
+  would add (YAML, TOML, Markdown, shell and Dockerfiles too) and prints each matching line under the part, heading or
+  key around it. A long answer gives the totals per repo and file first, then the nearest lines, then the command that
+  prints the rest. `--ref origin/main` searches that commit.
 - **Lists callers.** `brickyard callers parse_config` prints the parts that call or use a name, each `[exact]`,
   `[by-name]`, `[by-name use]` (named without a call) or `[by-name mention]` (another language, a script, a document),
   and the files that import its module, tests apart. It reads every repo that mentions the name and ends by saying
@@ -97,8 +98,10 @@ one repo and `brickyard show repo:path:line` takes the same prefix.
   root-cause groups and grouping suggestions, regression gaps, failing tests, coverage gaps, git churn/co-change, recent
   ledger entries, failed proofs and related bugs (including bugs from another clone or worktree path). Facts are printed
   as evidence, not opaque scores. `brickyard group` records confirmed/rejected root causes without merging symptoms.
-- **Stays current.** Every command refreshes the index first; only changed files are reparsed. The index lives in
-  `$XDG_STATE_HOME/brickyard/`, outside your working tree.
+- **Stays current.** `find`, `show` and `callers` answer from the index, compare the files they name with disk, and
+  leave the check of everything else to one background process; such an answer says how old the index is. A miss or a
+  changed file is read before the answer, `text` reads the files themselves, and every other command refreshes first.
+  Only changed files are reparsed. The index lives in `$XDG_STATE_HOME/brickyard/`, outside your working tree.
 - **Queries taste verdicts.** `brickyard taste find "muted text"`, `brickyard taste show ID` and `brickyard taste render`
   read the authored seed in `workspace/taste/taste.toml` (schema `brickyard.taste.v1`, see `workspace/taste/SCHEMA.md`).
 - **Measures its own recall.** `brickyard eval` scores `find` on a labelled set and exits 1 below the baseline; CI runs

@@ -21,8 +21,12 @@ These work with every command.
 |---|---|---|
 | `--root DIR` | `.` | The repository to index. |
 | `--db FILE` | `$XDG_STATE_HOME/brickyard/<id>.db` | The store file. `<id>` is the first 16 hex characters of the BLAKE3 hash of the root path. |
-| `--no-refresh` | off | Answer from the index as it is, without re-indexing first. |
+| `--no-refresh` | off | Answer from the index as it is, without checking or re-indexing. |
 | `--ledger FILE` | `workspace/taste/taste.toml` found from the current directory or above | Taste ledger file for `taste` commands. |
+
+## How current an answer is
+
+`find`, `show` and `callers` answer from the index, then compare the size and time of every file the answer names with disk. When all stand, the answer is printed with `index checked 3s ago: …` and one background process checks the rest; no command waits for it. At most one is running or being started per store, and after it an answer leaves the next one for 19 times as long as it took, counted from the asking, unless it read a change made since that refresh began. So an edit to a file the answer did not name, a module manifest or a design file among them, can wait that long, and then for the next answer to start a refresh. When a named file changed, or something asked for was not found, the changed source files are read first. A store never indexed is indexed first. With `--json` the files are always checked first, since there is no room to say otherwise. `text` reads the files themselves. Every other command, and `index`, refreshes first.
 
 ## Environment variables
 
@@ -69,27 +73,39 @@ Output is one line per part: `path:start-end kind qname  signature`. If nothing 
 ### show
 
 ```bash
-brickyard show AT... [--findings]
+brickyard show AT... [--ref REF] [--findings] [--json]
 ```
 
-`AT` is `path:line` (the smallest part that contains that line), a name (a qualified name, a name, or the tail of a qualified name after a dot) or a file (`[repo:]path`, absolute, relative or the end of a path). A part prints as `path:start-end` followed by its source; a file prints as an outline: every part and module-level constant with its lines and signature, nested ones indented. Several `AT` answer in one call. Open codex findings of the file are counted in one line; `--findings` lists them.
+`AT` is one of
+
+| Form | Prints |
+|---|---|
+| a name (qualified, plain, the tail after a dot; `Type::member` too) | that part's source |
+| `path` | a source file's outline (every part and module-level constant with lines and signature), a short other file whole, a long one by its headings or keys |
+| `path:line` | the smallest part that holds the line |
+| `path:from-to` | those lines |
+| `path:name` | the part, heading or key of that name in that file |
+
+`path` is `[repo:]path`, absolute, relative or the end of a path. Several `AT`, from different files, answer in one call; one that cannot be answered says why and leaves the others alone. `--ref` reads a branch, tag or commit (`origin/main`) through git, without a checkout; a path may start with the repo's own folder, and one the commit lacks answers `no file PATH at REF`. Open codex findings are not run unless `--findings` asks: the codex reads the whole repo.
 
 | Situation | Output |
 |---|---|
 | No part matches | `no part at AT` (exit code 0) |
-| Several parts have that name | `N parts named AT; show one by path:line`, then their locations |
+| No part has that qualified name, others have its last word | `no part is named AT; nearest:`, then the best of them |
+| Several parts have that name | one's source, why it was chosen (your repo, not a test, the exact name, a definition, in a file named beside it), then `others:` with path and language. When none of these says which is meant, they are listed first, those in the language of the files named beside it ahead, and one source follows, said to be only the longest one, the first by path or the one in the language of the files named (the longest one or the first by path among those when there are several) |
 | Several files match the path | `N files match AT; name one in full`, then their paths |
-| The file changed after it was indexed | `<path> changed since the index; refresh and retry` |
 
 `brickyard map PATH` of one file prints the same outline, the file's imports and a count of its call edges.
 
 ### text
 
 ```bash
-brickyard text LITERAL... [--repo NAME] [--path PATH] [-i] [--all]
+brickyard text LITERAL... [--repo NAME] [--path PATH] [-i] [--ref REF] [--all]
 ```
 
-Each argument is one literal; a line holding any of them matches. Put `--` before literals that start with `-`, after the options. The current content of every indexed file is read (source, package manifests, design files; other files are not searched). Each line comes with its number under `start-end kind qname` of the part around it, or `outside parts`. Without `--repo` the current directory's repo answers when it has a match. Each literal prints at most ceil(sqrt(parts in the store)) lines and very long lines are cut around the match; the last line says what was left out and `--all` prints everything.
+Each argument is one literal; a line holding any of them matches. Put `--` before literals that start with `-`, after the options. Every text file git tracks or would add is read, in any language, tracked files that an ignore rule matches included; binaries and ignored new files are not. A file whose name marks it as secret (`.env` and its variants except examples and templates, key files, `credentials.json`, `secrets.yaml` and the like) is named with the matching line numbers and none of its content; `show` and `callers` do the same. `text` still names the matching line of a withheld file, so a guessed value can be confirmed. A source file is not taken as secret by its name: `secrets.py` or `credentials.ts` is printed in full. Each line comes with its number under the part, heading, key, table, shell function or build stage around it, else with a few lines around it. `--ref` searches that commit instead. Without `--repo` the current directory's repo answers when it has a match, and the matches elsewhere are counted per repo.
+
+An answer longer than 14,851 characters starts with the totals per repo and file, prints the nearest lines (your own repo first), and ends with the number left out and the command that prints it. `--all` prints every line of every repo.
 
 ### callers
 
@@ -97,7 +113,7 @@ Each argument is one literal; a line holding any of them matches. Put `--` befor
 brickyard callers NAME [--repo NAME] [--all]
 ```
 
-`NAME` is a part, `path:line` or a module (file name, stem or path). It prints where the name is defined, the files that import that module (tests apart) and one line per part that calls or uses it: `[exact]` and `[by-name]` as `map` marks edges, `[by-name use]` for a mention without a call, `[by-name mention]` for a line in another language or in a file no parser reads (scripts, documents). Every visible repo's git-tracked and new text files that hold the name are read, whether or not the repo defines it; lines in a repo that defines its own part of the name are counted, not listed, when the caller's repo has one. The end of the answer says what was searched: ignored files and other worktrees are not. A file or folder that could not be read is listed under `could not be read:` and its repo counts as searched only in part; `text` lists the same. Under `--no-refresh` a definition in a changed file is marked instead of given line numbers. Exact callers are all printed; the rest are cut at ceil(sqrt(parts)) and counted.
+`NAME` is a part, `path:line` or a module (file name, stem or path). It prints where the name is defined, the files that import that module (tests apart) and one line per part that calls or uses it: `[exact]` and `[by-name]` as `map` marks edges, `[by-name use]` for a mention without a call, `[by-name mention]` for a line in another language or in a file no parser reads (scripts, documents). Every visible repo's git-tracked and new text files that hold the name are read, whether or not the repo defines it; lines in a repo that defines its own part of the name are counted, not listed, when the caller's repo has one. The end of the answer says what was searched: ignored files and other worktrees are not. A file or folder that could not be read is listed under `could not be read:` and its repo counts as searched only in part; `text` lists the same. Under `--no-refresh` a definition in a changed file is marked instead of given line numbers. A long answer is cut as `text`'s is: totals first, then the nearest lines, then the command for the rest; `--all` prints every caller.
 
 ### Linked worktrees
 

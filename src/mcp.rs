@@ -1,5 +1,6 @@
 //! MCP server on stdio: the same verbs and text output as the CLI.
 
+use crate::fresh::{self, Answer};
 use crate::query::{self, FindOpts};
 use crate::references::References;
 use crate::store::Store;
@@ -65,6 +66,8 @@ pub struct TextArgs {
     ignore_case: Option<bool>,
     /// Print every matching line.
     all: Option<bool>,
+    /// Search this commit (a branch, `origin/main`, a tag, a hash) without checking it out.
+    r#ref: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -124,12 +127,14 @@ fn references(f: impl FnOnce(&References) -> anyhow::Result<String>) -> String {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ShowArgs {
-    /// `[repo:]path:line` from a find result, a part's (qualified) name, or a file path for its outline.
+    /// A part's (qualified) name, `[repo:]path` (outline or whole file), `path:line`, `path:from-to` or `path:name`.
     at: String,
-    /// More targets to answer in the same call.
+    /// More targets to answer in the same call: any mix of names, files and line ranges.
     also: Option<Vec<String>>,
-    /// List the file's open codex findings in full, not just their count.
+    /// Run the codex over a printed part's file and list what it finds; reads the whole repo.
     findings: Option<bool>,
+    /// Read this commit (a branch, `origin/main`, a tag, a hash) without checking it out.
+    r#ref: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -581,10 +586,50 @@ pub struct MoveArgs {
     agent: Option<String>,
 }
 
+/// A lookup's answer, with the line that says when it may be behind the files.
+fn answered(
+    store: &mut Store,
+    check: bool,
+    build: impl Fn(&Store) -> anyhow::Result<Answer>,
+) -> anyhow::Result<String> {
+    let (mut out, behind) = fresh::answer(store, check, build)?;
+    if let Some(line) = behind {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// How current the index must be before an answer.
+#[derive(Clone, Copy)]
+enum Fresh {
+    /// As it is: the answer reads git or checks what it needs itself.
+    Kept,
+    All,
+}
+
+impl Fresh {
+    fn apply(self, store: &mut Store) -> anyhow::Result<()> {
+        match self {
+            Fresh::Kept => Ok(()),
+            Fresh::All => store.refresh().map(|_| ()),
+        }
+    }
+}
+
 impl Server {
+    /// The workspace's depth, also for an answer read from a worktree.
+    fn depth(&self) -> Option<usize> {
+        let store = match self.store.lock() {
+            Ok(s) => s,
+            Err(p) => p.into_inner(),
+        };
+        crate::query::depth(&store).ok()
+    }
+
     fn with_store<F: FnOnce(&mut Store) -> anyhow::Result<String>>(
         &self,
-        refresh: bool,
+        refresh: Fresh,
         mentions: &[&str],
         f: F,
     ) -> String {
@@ -593,12 +638,7 @@ impl Server {
             Err(p) => p.into_inner(),
         };
         store.activate_mentions(mentions);
-        let run = if refresh {
-            store.refresh().map(|_| ())
-        } else {
-            Ok(())
-        }
-        .and_then(|_| f(&mut store));
+        let run = refresh.apply(&mut store).and_then(|_| f(&mut store));
         run.unwrap_or_else(|e| format!("error: {e:#}\n"))
     }
 
@@ -607,7 +647,7 @@ impl Server {
         mentions: &[&str],
         f: F,
     ) -> String {
-        self.with_store(true, mentions, f)
+        self.with_store(Fresh::All, mentions, f)
     }
 
     /// The store of the worktree a lookup is about, see `worktree::answering`.
@@ -628,18 +668,18 @@ impl Server {
         crate::worktree::answering(&store, here.as_deref(), targets, repo, whole_repo)
     }
 
-    /// Answer a lookup from the worktree's store when it is about one, else from the server's.
-    fn read<F: FnOnce(&Store) -> anyhow::Result<String>>(
+    /// Answer a lookup from the worktree's store when it is about one, else from the server's. It checks what it
+    /// needs of the index itself.
+    fn read<F: FnOnce(&mut Store) -> anyhow::Result<String>>(
         &self,
         worktree: anyhow::Result<Option<(Store, String)>>,
         mentions: &[&str],
         f: F,
     ) -> String {
         match worktree {
-            Ok(None) => self.with_mentions(mentions, |s| f(s)),
+            Ok(None) => self.with_store(Fresh::Kept, mentions, f),
             Ok(Some((mut store, head))) => {
-                let answer = store.refresh().and_then(|_| f(&store));
-                head + &answer.unwrap_or_else(|e| format!("error: {e:#}\n"))
+                head + &f(&mut store).unwrap_or_else(|e| format!("error: {e:#}\n"))
             }
             Err(e) => format!("error: {e:#}\n"),
         }
@@ -647,7 +687,9 @@ impl Server {
 
     fn run_change(&self, req: &crate::change::Request) -> String {
         // change::run_fresh activates the request's own mentions then refreshes once.
-        self.with_store(false, &[], |s| Ok(crate::change::run_fresh(s, req)?.text))
+        self.with_store(Fresh::Kept, &[], |s| {
+            Ok(crate::change::run_fresh(s, req)?.text)
+        })
     }
 
     fn with<F: FnOnce(&mut Store) -> anyhow::Result<String>>(&self, f: F) -> String {
@@ -726,7 +768,7 @@ impl Server {
     )]
     async fn find(&self, Parameters(a): Parameters<FindArgs>) -> String {
         let mention = a.repo.clone().unwrap_or_default();
-        self.with_mentions(&[&mention], |s| {
+        self.with_store(Fresh::Kept, &[&mention], |s| {
             let here = std::env::current_dir().ok();
             let opts = FindOpts {
                 kind: a.kind,
@@ -736,7 +778,14 @@ impl Server {
                 here: here.and_then(|d| s.repo_at(&d).map(str::to_string)),
                 ..Default::default()
             };
-            Ok(query::lines(&query::find(s, &a.query, &opts)?))
+            answered(s, true, |s| {
+                let hits = query::find(s, &a.query, &opts)?;
+                Ok(Answer {
+                    text: query::lines(&hits),
+                    used: query::files_of(&hits),
+                    missed: hits.is_empty(),
+                })
+            })
         })
     }
 
@@ -1398,19 +1447,17 @@ impl Server {
         let (mut name, mut repo) = (a.name, a.repo);
         let worktree = self.worktree(&mut [&mut name], &mut repo, false);
         let mentions: Vec<&str> = repo.iter().chain([&name]).map(String::as_str).collect();
+        let here = std::env::current_dir().ok();
+        let all = a.all.unwrap_or(false);
         self.read(worktree, &mentions, |s| {
-            crate::callers::callers(
-                s,
-                &name,
-                repo.as_deref(),
-                std::env::current_dir().ok().as_deref(),
-                a.all.unwrap_or(false),
-            )
+            answered(s, true, |s| {
+                crate::callers::answer(s, &name, repo.as_deref(), here.as_deref(), all)
+            })
         })
     }
 
     #[tool(
-        description = "Search the current content of indexed files (source, package manifests, design files) for literal strings, several alternatives at once; each match comes with its line number and the part around it. Use instead of grep for error messages, literals and config keys; search by what code does with find.",
+        description = "Search every text file git tracks or has not ignored (source, YAML, TOML, Markdown, shell, Dockerfiles) for literal strings, several alternatives at once, across repos; each match comes with its line number and the part, heading, key path or shell function around it. `ref` searches a commit such as origin/main without a checkout. Use instead of grep and git grep; search by what code does with find.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1428,6 +1475,8 @@ impl Server {
             path,
             ignore_case: a.ignore_case.unwrap_or(false),
             all: a.all.unwrap_or(false),
+            rev: a.r#ref,
+            depth: self.depth(),
         };
         let mentions: Vec<&str> = q.repo.iter().chain(&q.path).map(String::as_str).collect();
         self.read(worktree, &mentions, |s| {
@@ -1436,7 +1485,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Show the current source of one part (by path:line or name), or a file's outline (by path: every part and constant with its lines and signature; use it before reading a file in ranges). `also` answers more targets in the same call. The file's open codex findings are counted in one line; set findings to list them.",
+        description = "Read several things in one call, instead of cat, sed -n and grep -A: a part's source by name, `path:line`, `path:from-to` line ranges of any text file, `path:name`, or a whole file by path (a source file answers with its outline: every part and constant with lines and signature). Put further targets in `also`. A name several parts share prints the likeliest and lists the rest. `ref` reads a commit such as origin/main without a checkout. Set findings to run the codex.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1450,8 +1499,16 @@ impl Server {
         let mut named: Vec<&mut String> = targets.iter_mut().collect();
         let worktree = self.worktree(&mut named, &mut None, false);
         let mentions: Vec<&str> = targets.iter().map(String::as_str).collect();
+        let here = std::env::current_dir().ok();
+        let options = crate::lookup::Options {
+            findings: a.findings.unwrap_or(false),
+            rev: a.r#ref,
+            here: here.as_deref(),
+            depth: self.depth(),
+        };
+        let check = options.rev.is_none() && !crate::lookup::only_ranges(&targets);
         self.read(worktree, &mentions, |s| {
-            crate::lookup::show(s, &targets, a.findings.unwrap_or(false))
+            answered(s, check, |s| crate::lookup::answer(s, &targets, &options))
         })
     }
 
@@ -1482,6 +1539,7 @@ impl Server {
         let mut named: Vec<&mut String> = target.iter_mut().collect();
         let worktree = self.worktree(&mut named, &mut None, true);
         self.read(worktree, &[target.as_deref().unwrap_or("")], |s| {
+            s.refresh()?;
             crate::graph::map(s, target.as_deref())
         })
     }

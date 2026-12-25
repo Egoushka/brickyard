@@ -1085,7 +1085,7 @@ impl References {
         if self.unindexed()? {
             anyhow::bail!("{UNINDEXED}");
         }
-        let shown = query::show_parts(&self.store, at).with_context(|| {
+        let shown = query::show_parts(&self.store, at, false).with_context(|| {
             "cannot show that part; run `brickyard references update` if its files moved"
                 .to_string()
         })?;

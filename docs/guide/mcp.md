@@ -41,8 +41,10 @@ Add this to the MCP servers of your client, with the path of the repository you 
 
 ## Tools
 
-Every tool refreshes the index before it answers (except that `--no-refresh` only applies to the CLI; MCP tools always
-refresh). Output is the same text as the command line prints. If something fails, the tool returns text that starts with
+`find`, `show` and `callers` answer from the index, check the files they name and leave the rest to a background
+process; such an answer ends with `index checked … ago` (see [How current an answer is](reference.md#how-current-an-answer-is)).
+`text` reads the files themselves. The other tools refresh the index before they answer; `--no-refresh` applies to the
+CLI only. Output is the same text as the command line prints. If something fails, the tool returns text that starts with
 `error: ` and the message.
 
 ### Code queries
@@ -50,8 +52,8 @@ refresh). Output is the same text as the command line prints. If something fails
 | Tool | Arguments | Meaning |
 |---|---|---|
 | `find` | `query` (required), `kind`, `lang`, `repo`, `limit` | Find existing parts by what they do before writing code. One line per part: `[repo:]path:lines kind name signature`. |
-| `show` | `at` (required), `also`, `findings` | Print the current source of a part by `path:line` or name, or a file's outline by path. `also` answers more targets in the same call; open codex findings are counted unless `findings` is set. |
-| `text` | `literals` (required), `repo`, `path`, `ignore_case`, `all` | Lines of the current indexed files that hold any of the literals, under the part around each. |
+| `show` | `at` (required), `also`, `ref`, `findings` | Print parts, files and line ranges: a name, `path`, `path:line`, `path:from-to` or `path:name`. `also` answers more targets in the same call; `ref` reads a commit; codex findings only with `findings`. |
+| `text` | `literals` (required), `repo`, `path`, `ignore_case`, `ref`, `all` | Lines of the git-tracked and new text files that hold any of the literals, under the part, heading or key around each; `ref` searches a commit. |
 | `callers` | `name` (required), `repo`, `all` | Parts that call or use a name, marked `exact` or `by-name` (mentions from other languages and scripts included), and the files (tests apart) that import its module. Ends with what was searched. |
 | `dups` | `all` | Groups of same-shape parts, most duplicated lines first. |
 | `map` | `target` | Modules, units and imports/calls/tests edges of a repo or path prefix; each edge marked `exact` or `by-name`. |

@@ -98,3 +98,24 @@ Owner values applied: Rust (whole engine); light (no service, one file store, no
 - **P2:** `guard`: pre-commit + merge check + MCP refusal of a same-shape new function without a miss receipt. Check: a planted duplicate commit is rejected; a receipted miss passes (report.md:78).
 - **P3:** behaviour fingerprint: run parts on shared probe inputs in a sandbox; confirm or reject `dups` candidates (report.md:46, 60).
 - **P4:** `describe` + `regen`: contracts, examples, admission by tests (report.md:52, 79).
+
+## Measured: one call against a chain of reads (2026-12-25)
+
+Recorded lookups that agents made with search and ranged reads, asked again as one brickyard call each against a
+copy of a workspace store, graded by hand. "Full": the answer holds everything the chain went to get.
+
+| Set | Full | Partly | None | Characters returned | Characters, chain | Median time, first / repeat | Time, chain |
+|---|---|---|---|---|---|---|---|
+| 24 lookups | 7 | 13 | 4 | 97,597 | 275,398 | 0.33 / 0.26 s | 2.96 s |
+| 20 further lookups | 2 | 14 | 4 | 183,593 | 180,823 | 0.31 / 0.25 s | 2.08 s |
+
+What the 14 "partly" answers of the second set lack. "Completes" counts the lookups for which that fact is the only
+one missing.
+
+| Missing | In | Completes | Cost | Decision |
+|---|---|---|---|---|
+| Git history: log, tags, merge base, diff of two commits | 3 | 2 | new CLI and MCP surface around git; one also fetches, which lookups never do | not built |
+| Source around a place the first answer named | 9 | 2 on paper, about 0 in use: one is a read the harness requires before an edit, the other needs a second call anyway | large output | not built |
+| The right one of several same-named parts | 1 | 1 | about 20 lines | built |
+| A further literal learned from the first answer | 6 | 0 | a second call whatever the tool does | none |
+| Matches left out for room | 5 | 0 | `--all` prints them | none |

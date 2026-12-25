@@ -289,13 +289,13 @@ fn change_and_show_report_inline_findings_and_waiver_clears_them() {
     let (ok, shown) = cli(dir.path(), &["show", "extra.py:1"]);
     assert!(ok, "{shown}");
     assert!(
-        shown.contains("codex open findings in this file: 1 (--findings lists them)"),
+        shown.contains("codex findings not run: --findings"),
         "{shown}"
     );
     assert!(!shown.contains("reuse.duplicate-shape"), "{shown}");
     let (ok, full) = cli(dir.path(), &["show", "extra.py:1", "--findings"]);
     assert!(ok && full.contains("reuse.duplicate-shape"), "{full}");
-    let (ok, js) = cli(dir.path(), &["show", "extra.py:1", "--json"]);
+    let (ok, js) = cli(dir.path(), &["show", "extra.py:1", "--json", "--findings"]);
     let js: serde_json::Value = serde_json::from_str(&js).unwrap();
     assert!(
         ok && js[0]["open_findings"].as_array().unwrap().len() == 1,

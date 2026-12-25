@@ -3,10 +3,10 @@
 use crate::parse::{self, Lang, Part};
 use anyhow::{Context, Result};
 use rayon::prelude::*;
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::time::{Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// One indexed tree. `name` is empty for a single-root store and the repo name in a workspace store.
 #[derive(Debug, Clone)]
@@ -30,6 +30,8 @@ pub struct Store {
     /// (repo, path) the last refresh was refused; an empty path is the repo's own folder. The index holds
     /// nothing current of them, so a lookup that finds nothing has to name them.
     pub(crate) refused: Vec<(String, String)>,
+    /// Set by the command line and the server: lookups then answer first and check the rest in another process.
+    pub background: Option<crate::fresh::Background>,
     activated: std::collections::HashSet<String>,
 }
 
@@ -185,8 +187,9 @@ const ADDED_TABLES: &str = "
 CREATE TABLE IF NOT EXISTS proof_files(root TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
   mtime INTEGER NOT NULL, ctime INTEGER NOT NULL, ino INTEGER NOT NULL, hash TEXT NOT NULL,
   PRIMARY KEY(root, path)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS components_pending(one INTEGER PRIMARY KEY);
 ";
-const ADDED_TABLE_NAMES: [&str; 1] = ["proof_files"];
+const ADDED_TABLE_NAMES: [&str; 2] = ["proof_files", "components_pending"];
 const ADDED_PROOF_COLUMNS: [&str; 2] = ["tree_hash", "evidence_hash"];
 
 fn missing_additions(conn: &Connection) -> Result<(bool, Vec<&'static str>)> {
@@ -481,6 +484,151 @@ fn with_worktrees(mut roots: Vec<Root>) -> Vec<Root> {
     roots
 }
 
+/// What moved in one root since it was indexed.
+struct Moved {
+    candidates: Vec<Candidate>,
+    removed: Vec<(String, String)>,
+    refused: Vec<(String, String)>,
+}
+
+/// What the last refresh of every file left beside the store.
+pub(crate) struct LastRefresh {
+    /// How long ago it ended.
+    pub ago: Duration,
+    pub took: Duration,
+    /// When it began comparing; None if the stamp does not say.
+    pub began: Option<SystemTime>,
+}
+
+/// When a file was last written, renamed or had its times set; for one that is gone, when the nearest directory
+/// still there was changed.
+fn changed_at(path: &Path) -> Option<SystemTime> {
+    let meta = path
+        .ancestors()
+        .find_map(|p| std::fs::symlink_metadata(p).ok())?;
+    let written = meta.modified().ok();
+    // A copy or an unpacked archive can keep an old time of writing; the inode's own time still moves.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let inode = u64::try_from(meta.ctime())
+            .ok()
+            .map(|s| UNIX_EPOCH + Duration::new(s, meta.ctime_nsec() as u32));
+        written.max(inode)
+    }
+    #[cfg(not(unix))]
+    written
+}
+
+fn stamp(path: &Path) -> Option<(i64, i64)> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as i64);
+    Some((mtime, meta.len() as i64))
+}
+
+/// The walk skips dot files and dot directories; a listing from git has them.
+pub(crate) fn hidden(rel: &str) -> bool {
+    rel.split('/').any(|part| part.starts_with('.'))
+}
+
+/// None when only a full refresh can answer: git failed, or a module manifest changed.
+fn sync_root(
+    root: &Root,
+    left_out: &[PathBuf],
+    known: &FileRows,
+    before: &[&str],
+    manifests: &HashMap<(String, String), (i64, i64)>,
+    manifests_before: &[&str],
+) -> Option<Moved> {
+    let own = |rel: &str| {
+        !hidden(rel)
+            && (left_out.is_empty() || {
+                let full = root.path.join(rel);
+                !left_out.iter().any(|d| full.starts_with(d))
+            })
+    };
+    let (listed, mut refused) = crate::git::files(&root.path)?;
+    let listed: Vec<String> = listed
+        .into_iter()
+        .filter(|rel| (Lang::from_path(rel).is_some() || is_manifest(rel)) && own(rel))
+        .collect();
+    refused.retain(|rel| own(rel));
+    let mut moved = Moved {
+        candidates: Vec::new(),
+        removed: Vec::new(),
+        refused: Vec::new(),
+    };
+    let mut fresh: Vec<&String> = Vec::new();
+    for rel in &listed {
+        let key = (root.name.clone(), rel.clone());
+        if is_manifest(rel) {
+            match manifests.get(&key) {
+                Some(&had) if stamp(&root.path.join(rel)) == Some(had) => {}
+                _ => fresh.push(rel),
+            }
+        }
+        if Lang::from_path(rel).is_some() && !known.contains_key(&key) {
+            fresh.push(rel);
+        }
+    }
+    // Tracked files that match an ignore rule are listed by git and left out by the walk.
+    if !fresh.is_empty() {
+        let ignored: std::collections::HashSet<String> = crate::git::tracked_ignored(&root.path)
+            .into_iter()
+            .collect();
+        fresh.retain(|rel| !ignored.contains(*rel));
+    }
+    if fresh.iter().any(|rel| is_manifest(rel)) {
+        return None;
+    }
+    if manifests_before
+        .iter()
+        .any(|rel| stamp(&root.path.join(rel)).is_none())
+    {
+        return None;
+    }
+    for rel in fresh {
+        let path = root.path.join(rel);
+        if let (Some(lang), Some((mtime, size))) = (Lang::from_path(rel), stamp(&path)) {
+            let key = (root.name.clone(), rel.clone());
+            moved.candidates.push((key, path, lang, mtime, size));
+        }
+    }
+    for &rel in before {
+        let key = (root.name.clone(), rel.to_string());
+        let path = root.path.join(rel);
+        match stamp(&path) {
+            Some((mtime, size)) => {
+                let (_, had_mtime, had_size, _) = known[&key];
+                if (mtime, size) != (had_mtime, had_size)
+                    && let Some(lang) = Lang::from_path(rel)
+                {
+                    moved.candidates.push((key, path, lang, mtime, size));
+                }
+            }
+            None => {
+                if std::fs::metadata(&path).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
+                {
+                    refused.push(rel.to_string());
+                }
+                moved.removed.push(key);
+            }
+        }
+    }
+    moved.refused = refused
+        .into_iter()
+        .map(|rel| (root.name.clone(), rel))
+        .collect();
+    Some(moved)
+}
+
 struct Parsed {
     repo: String,
     rel: String,
@@ -626,7 +774,7 @@ fn rebuild_modules_of(
 /// How long a connection waits for another process' write lock before failing.
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-fn is_busy(e: &rusqlite::Error) -> bool {
+pub(crate) fn is_busy(e: &rusqlite::Error) -> bool {
     matches!(
         e,
         rusqlite::Error::SqliteFailure(err, _)
@@ -738,6 +886,7 @@ impl Store {
                 code_only: true,
                 refused: Vec::new(),
                 activated: std::collections::HashSet::new(),
+                background: None,
             }),
             other => Err(other),
         })
@@ -837,6 +986,7 @@ impl Store {
             conn,
             code_only: false,
             refused: Vec::new(),
+            background: None,
             activated: std::collections::HashSet::new(),
         })
     }
@@ -943,6 +1093,19 @@ impl Store {
         root.join(rel)
     }
 
+    /// Worktrees are metadata until targeted or already indexed; indexing hundreds of stale sessions on every
+    /// workspace refresh is not a cache, it is a full duplicate copy of every checkout.
+    fn active_roots(&self, indexed: &std::collections::HashSet<String>) -> Vec<&Root> {
+        self.roots
+            .iter()
+            .filter(|root| {
+                !(root.lazy
+                    && !self.activated.contains(&root.name)
+                    && !indexed.contains(&root.name))
+            })
+            .collect()
+    }
+
     /// Directories under `root` that are not its own: a root nested inside is read as its own repo, not twice.
     pub(crate) fn left_out(&self, root: &Root) -> Vec<PathBuf> {
         self.roots
@@ -959,6 +1122,212 @@ impl Store {
             .collect()
     }
 
+    /// The store's file; None for one held in memory.
+    pub(crate) fn file(&self) -> Option<PathBuf> {
+        self.conn
+            .path()
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+    }
+
+    /// A file that sits beside the store's.
+    pub(crate) fn beside(&self, what: &str) -> Option<PathBuf> {
+        Some(crate::fresh::beside(&self.file()?, what))
+    }
+
+    /// Notes that every source file was compared with the index, by a comparison that began at `began`.
+    fn checked(&self, began: SystemTime) {
+        if let Some(stamp) = self.beside("checked") {
+            // Only the age a note prints comes from it: that of the files read, not of the last write.
+            let _ = std::fs::File::create(stamp).and_then(|f| f.set_modified(began));
+        }
+    }
+
+    /// Notes how long a refresh of every file took, ending now, and when it began comparing.
+    pub(crate) fn refreshed(&self, took: Duration, began: SystemTime) {
+        if let Some(stamp) = self.beside("refreshed") {
+            let began = began.duration_since(UNIX_EPOCH).unwrap_or_default();
+            // Without it the next answer starts a refresh.
+            let _ = std::fs::write(stamp, format!("{} {}", took.as_micros(), began.as_micros()));
+        }
+    }
+
+    /// The last refresh of every file.
+    pub(crate) fn last_refresh(&self) -> Option<LastRefresh> {
+        let stamp = self.beside("refreshed")?;
+        let noted = std::fs::read_to_string(&stamp).ok()?;
+        let mut noted = noted.split_whitespace().map(|n| n.parse().ok());
+        let took = Duration::from_micros(noted.next()??);
+        let began = noted
+            .next()
+            .flatten()
+            .map(|at| UNIX_EPOCH + Duration::from_micros(at));
+        let ago = std::fs::metadata(stamp)
+            .ok()?
+            .modified()
+            .ok()?
+            .elapsed()
+            .ok()?;
+        Some(LastRefresh { ago, took, began })
+    }
+
+    pub(crate) fn checked_ago(&self) -> Option<Duration> {
+        let stamp = std::fs::metadata(self.beside("checked")?).ok()?;
+        stamp.modified().ok()?.elapsed().ok()
+    }
+
+    /// Until this is dropped, every read sees the index as it was at the first one.
+    pub(crate) fn snapshot(&self) -> Result<rusqlite::Transaction<'_>> {
+        Ok(self.conn.unchecked_transaction()?)
+    }
+
+    /// Whether there is an index to answer from before anything is checked.
+    pub(crate) fn answers_first(&self) -> Result<bool> {
+        let indexed: bool = self
+            .conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM files)", [], |r| r.get(0))?;
+        Ok(indexed && crate::words::ready(&self.conn)?)
+    }
+
+    /// Whether any of these files is not the one the index read: changed since, gone, or source it has never read.
+    pub(crate) fn moved(&self, files: &[(String, String)]) -> Result<bool> {
+        let mut had = self
+            .conn
+            .prepare("SELECT mtime, size FROM files WHERE repo = ?1 AND path = ?2")?;
+        let files: std::collections::BTreeSet<&(String, String)> = files.iter().collect();
+        for (repo, path) in files {
+            let row: Option<(i64, i64)> = had
+                .query_row([repo, path], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            let read = match row {
+                Some(row) => stamp(&self.abs(repo, path)) == Some(row),
+                None => crate::parse::Lang::from_path(path).is_none(),
+            };
+            if !read {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The refresh a lookup needs: source files only, listed by git so that no tree is walked, and no write when
+    /// none moved. Design facts, find's word index and the module table wait for the next full refresh, which this
+    /// falls back to where only the walk can tell: a first index, a plain directory, a changed manifest.
+    /// When files were read into or dropped from the index, which leaves the rest for a full refresh: the newest
+    /// time one of those changes was made.
+    pub fn sync(&mut self) -> Result<Option<SystemTime>> {
+        let began = SystemTime::now();
+        let known = known_files(&self.conn, None)?;
+        let indexed = self.indexed_repos()?;
+        let active = self.active_roots(&indexed);
+        if known.is_empty() || !active.iter().all(|r| crate::git::checkout(&r.path)) {
+            return self.refresh().map(|_| None);
+        }
+        let manifests: HashMap<(String, String), (i64, i64)> = {
+            let mut st = self
+                .conn
+                .prepare("SELECT repo, path, mtime, size FROM manifests")?;
+            let rows =
+                st.query_map([], |r| Ok(((r.get(0)?, r.get(1)?), (r.get(2)?, r.get(3)?))))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut before: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (repo, path) in known.keys() {
+            before.entry(repo).or_default().push(path);
+        }
+        let mut listed_manifests: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (repo, path) in manifests.keys() {
+            listed_manifests.entry(repo).or_default().push(path);
+        }
+        // The connection cannot cross threads: what the roots need of the store is taken first.
+        let active: Vec<(&Root, Vec<PathBuf>)> =
+            active.iter().map(|&r| (r, self.left_out(r))).collect();
+        let moved: Vec<Option<Moved>> = active
+            .par_iter()
+            .map(|(root, left_out)| {
+                let name = root.name.as_str();
+                let empty = Vec::new();
+                sync_root(
+                    root,
+                    left_out,
+                    &known,
+                    before.get(name).unwrap_or(&empty),
+                    &manifests,
+                    listed_manifests.get(name).unwrap_or(&empty),
+                )
+            })
+            .collect();
+        let mut candidates = Vec::new();
+        let mut removed = Vec::new();
+        let mut refused = Vec::new();
+        for m in moved {
+            let Some(m) = m else {
+                return self.refresh().map(|_| None);
+            };
+            candidates.extend(m.candidates);
+            removed.extend(m.removed);
+            refused.extend(m.refused);
+        }
+        self.refused = refused;
+        if candidates.is_empty() && removed.is_empty() {
+            self.checked(began);
+            return Ok(None);
+        }
+        let edited = candidates
+            .iter()
+            .filter_map(|c| changed_at(&c.1))
+            .chain(
+                removed
+                    .iter()
+                    .filter_map(|(repo, path)| changed_at(&self.abs(repo, path))),
+            )
+            .max();
+        let (parsed, unread) = parse_changed(candidates, &known);
+        self.refused.extend(unread);
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let known_now = known_files(&tx, None)?;
+        let mut components = write_parsed(
+            &tx,
+            &parsed,
+            &known_now,
+            &mut Refresh::default(),
+            &mut BTreeSet::new(),
+        )?;
+        for key in &removed {
+            if let Some((id, ..)) = known_now.get(key) {
+                components |= crate::design::is_component_source(&key.1);
+                drop_file_parts(&tx, *id)?;
+                tx.execute("DELETE FROM files WHERE id=?1", [id])?;
+            }
+        }
+        if components {
+            tx.execute("INSERT OR IGNORE INTO components_pending VALUES(1)", [])?;
+        }
+        tx.commit()?;
+        // `find` ranks by these words, so a part read again goes in now.
+        self.fill_words()?;
+        self.checked(began);
+        Ok(edited)
+    }
+
+    /// Puts the parts written since the last time into the word index; returns the roots by name.
+    fn fill_words(&self) -> Result<Vec<(String, PathBuf)>> {
+        let roots: Vec<(String, PathBuf)> = self
+            .roots
+            .iter()
+            .map(|r| (r.name.clone(), r.path.clone()))
+            .collect();
+        // What changed is committed: with the lock taken by others the rest stays queued for the next one.
+        if let Err(e) = crate::words::fill(&self.conn, &roots)
+            && !e.downcast_ref::<rusqlite::Error>().is_some_and(is_busy)
+        {
+            return Err(e);
+        }
+        Ok(roots)
+    }
+
     /// Bring the store in line with the files on disk; only changed files are reparsed.
     pub fn refresh(&mut self) -> Result<Refresh> {
         Ok(self.refresh_in(None)?.0)
@@ -970,7 +1339,7 @@ impl Store {
         &mut self,
         only: Option<&BTreeSet<String>>,
     ) -> Result<(Refresh, BTreeSet<String>)> {
-        let t0 = Instant::now();
+        let (t0, began) = (Instant::now(), SystemTime::now());
         type Key = (String, String);
         let mut changed = BTreeSet::new();
         let known = known_files(&self.conn, only)?;
@@ -978,14 +1347,9 @@ impl Store {
         // Worktrees are metadata until targeted or already indexed; indexing hundreds of stale sessions
         // on every workspace refresh is not a cache, it is a full duplicate copy of every checkout.
         let active: Vec<&Root> = self
-            .roots
-            .iter()
-            .filter(|root| {
-                only.is_none_or(|o| o.contains(&root.name))
-                    && !(root.lazy
-                        && !self.activated.contains(&root.name)
-                        && !known_repos.contains(&root.name))
-            })
+            .active_roots(&known_repos)
+            .into_iter()
+            .filter(|root| only.is_none_or(|o| o.contains(&root.name)))
             .collect();
         type WalkOut = (
             Vec<Key>,
@@ -995,10 +1359,12 @@ impl Store {
             Vec<(String, String, String)>,
             Vec<(String, String)>,
         );
+        let active: Vec<(&Root, Vec<PathBuf>)> =
+            active.iter().map(|&r| (r, self.left_out(r))).collect();
         // Each root is an independent tree: walk them in parallel, then merge in root order.
         let walked_roots: Vec<WalkOut> = active
             .par_iter()
-            .map(|root| {
+            .map(|(root, left_out)| {
                 let mut seen: Vec<Key> = Vec::new();
                 let mut candidates = Vec::new();
                 let mut manifests: Vec<Manifest> = Vec::new();
@@ -1007,19 +1373,7 @@ impl Store {
                 let mut refused: Vec<(String, String)> = Vec::new();
                 // Indexed design/manifest rows also mean this lazy root was active; refresh them normally.
                 // A root nested inside this one is walked as its own repo, not twice.
-                let nested: Vec<PathBuf> = self
-                    .roots
-                    .iter()
-                    .filter(|o| o.path != root.path && o.path.starts_with(&root.path))
-                    .map(|o| o.path.clone())
-                    .chain(root.skip.iter().map(|s| {
-                        if s.is_absolute() {
-                            s.clone()
-                        } else {
-                            root.path.join(s)
-                        }
-                    }))
-                    .collect();
+                let nested = left_out.clone();
                 let walker = ignore::WalkBuilder::new(&root.path)
                     .filter_entry(move |e| !nested.iter().any(|n| e.path() == n))
                     .build();
@@ -1122,48 +1476,8 @@ impl Store {
             design_notes.extend(n);
         }
         let walked = seen.len();
-        let unread = std::sync::Mutex::new(Vec::new());
-        let parsed: Vec<(Parsed, f64)> = candidates
-            .into_par_iter()
-            .filter_map(|((repo, rel), path, lang, mtime, size)| {
-                let t = Instant::now();
-                let src = match std::fs::read(&path) {
-                    Ok(src) => src,
-                    Err(e) => {
-                        if e.kind() != std::io::ErrorKind::NotFound
-                            && let Ok(mut unread) = unread.lock()
-                        {
-                            unread.push((repo, rel));
-                        }
-                        return None;
-                    }
-                };
-                let hash = blake3::hash(&src).to_hex()[..32].to_string();
-                let parsed = match known.get(&(repo.clone(), rel.clone())) {
-                    Some((_, _, _, h)) if *h == hash => None,
-                    _ => Some(parse::parse_file(lang, &src)),
-                };
-                let ms = t.elapsed().as_secs_f64() * 1e3;
-                let (parts, imports, errors) = parsed
-                    .map(|p| (p.parts, p.imports, p.errors))
-                    .unwrap_or_default();
-                Some((
-                    Parsed {
-                        repo,
-                        rel,
-                        lang,
-                        mtime,
-                        size,
-                        hash,
-                        parts,
-                        imports,
-                        errors,
-                    },
-                    ms,
-                ))
-            })
-            .collect();
-        refused.extend(unread.into_inner().unwrap_or_default());
+        let (parsed, unread) = parse_changed(candidates, &known);
+        refused.extend(unread);
         // A run over some repos learns nothing about the others, so what they refused still stands.
         self.refused
             .retain(|(repo, _)| only.is_some_and(|o| !o.contains(repo)));
@@ -1179,99 +1493,12 @@ impl Store {
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let known_now = known_files(&tx, only)?;
-        let mut components_changed = false;
-        for (p, ms) in &parsed {
-            let key = (p.repo.clone(), p.rel.clone());
-            let unchanged = known_now.get(&key).is_some_and(|(_, _, _, h)| *h == p.hash);
-            if unchanged {
-                tx.execute(
-                    "UPDATE files SET mtime=?1, size=?2 WHERE repo=?3 AND path=?4",
-                    params![p.mtime, p.size, p.repo, p.rel],
-                )?;
-                continue;
-            }
-            if crate::design::is_component_source(&p.rel) {
-                components_changed = true;
-            }
-            out.reparsed += 1;
-            changed.insert(p.repo.clone());
-            out.max_file_ms = out.max_file_ms.max(*ms);
-            if let Some((id, ..)) = known_now.get(&key) {
-                drop_file_parts(&tx, *id)?;
-            }
-            tx.execute(
-                "INSERT INTO files(repo, path, mtime, size, hash) VALUES(?1,?2,?3,?4,?5)
-                 ON CONFLICT(repo, path) DO UPDATE SET mtime=excluded.mtime, size=excluded.size, hash=excluded.hash",
-                params![p.repo, p.rel, p.mtime, p.size, p.hash],
-            )?;
-            let file_id: i64 = tx.query_row(
-                "SELECT id FROM files WHERE repo=?1 AND path=?2",
-                params![p.repo, p.rel],
-                |r| r.get(0),
-            )?;
-            for e in &p.errors {
-                tx.execute(
-                    "INSERT INTO syntax_errors(file_id, line, col, end_line, end_col, kind, missing, text)
-                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-                    params![
-                        file_id,
-                        e.line as i64,
-                        e.col as i64,
-                        e.end_line as i64,
-                        e.end_col as i64,
-                        e.kind,
-                        e.missing as i64,
-                        e.text
-                    ],
-                )?;
-            }
-            // The repo name is searchable text: "which repo has this" is a question too.
-            for spec in &p.imports {
-                tx.execute(
-                    "INSERT INTO imports(file_id, spec) VALUES(?1,?2)",
-                    params![file_id, spec],
-                )?;
-            }
-            let path_words = format!("{} {}", p.repo, p.rel);
-            let path_words = parse::split_words(&path_words).join(" ");
-            for part in &p.parts {
-                tx.execute(
-                    "INSERT INTO parts(file_id, lang, kind, name, qname, sig, doc, start_line, end_line,
-                       start_byte, end_byte, chash, shash) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-                    params![
-                        file_id,
-                        p.lang.name(),
-                        part.kind,
-                        part.name,
-                        part.qname,
-                        part.sig,
-                        part.doc,
-                        part.start_line as i64,
-                        part.end_line as i64,
-                        part.start_byte as i64,
-                        part.end_byte as i64,
-                        part.chash,
-                        part.shash
-                    ],
-                )?;
-                let id = tx.last_insert_rowid();
-                for c in &part.calls {
-                    tx.execute(
-                        "INSERT INTO refs(part_id, name, recv) VALUES(?1,?2,?3)",
-                        params![id, c.name, c.recv],
-                    )?;
-                }
-                tx.execute(
-                    "INSERT INTO parts_fts(rowid, names, sig, doc, path) VALUES(?1,?2,?3,?4,?5)",
-                    params![
-                        id,
-                        crate::words::names(&part.qname),
-                        parse::split_words(&part.sig).join(" "),
-                        parse::split_words(&part.doc).join(" "),
-                        path_words
-                    ],
-                )?;
-            }
+        let mut components_changed =
+            write_parsed(&tx, &parsed, &known_now, &mut out, &mut changed)?;
+        // A lookup refresh reparsed component sources since the design facts were last built. A refresh of some
+        // repos builds none, so it leaves the mark.
+        if only.is_none() {
+            components_changed |= tx.execute("DELETE FROM components_pending", [])? > 0;
         }
         for (key, (id, ..)) in &known_now {
             if !seen.contains(key) {
@@ -1286,17 +1513,7 @@ impl Store {
         }
         rebuild_modules(&tx, &manifests, only)?;
         tx.commit()?;
-        let roots: Vec<(String, PathBuf)> = self
-            .roots
-            .iter()
-            .map(|r| (r.name.clone(), r.path.clone()))
-            .collect();
-        // The refresh itself is committed: with the lock taken by others the rest stays queued for the next one.
-        if let Err(e) = crate::words::fill(&self.conn, &roots)
-            && !e.downcast_ref::<rusqlite::Error>().is_some_and(is_busy)
-        {
-            return Err(e);
-        }
+        let roots = self.fill_words()?;
         if !self.code_only && only.is_none() {
             crate::design::refresh(
                 &mut self.conn,
@@ -1322,9 +1539,169 @@ impl Store {
                 parts as usize
             }
         };
+        if only.is_none() {
+            self.checked(began);
+            self.refreshed(t0.elapsed(), began);
+        }
         out.ms = t0.elapsed().as_secs_f64() * 1e3;
         Ok((out, changed))
     }
+}
+
+type Candidate = ((String, String), PathBuf, Lang, i64, i64);
+
+/// (repo, path) pairs.
+type Unread = Vec<(String, String)>;
+
+/// Read the files whose time or size moved, and parse those whose content did too. Also the ones that could not be read.
+fn parse_changed(candidates: Vec<Candidate>, known: &FileRows) -> (Vec<(Parsed, f64)>, Unread) {
+    let unread = std::sync::Mutex::new(Vec::new());
+    let parsed = candidates
+        .into_par_iter()
+        .filter_map(|((repo, rel), path, lang, mtime, size)| {
+            let t = Instant::now();
+            let src = match std::fs::read(&path) {
+                Ok(src) => src,
+                Err(e) => {
+                    if e.kind() != std::io::ErrorKind::NotFound
+                        && let Ok(mut unread) = unread.lock()
+                    {
+                        unread.push((repo, rel));
+                    }
+                    return None;
+                }
+            };
+            let hash = blake3::hash(&src).to_hex()[..32].to_string();
+            let parsed = match known.get(&(repo.clone(), rel.clone())) {
+                Some((_, _, _, h)) if *h == hash => None,
+                _ => Some(parse::parse_file(lang, &src)),
+            };
+            let ms = t.elapsed().as_secs_f64() * 1e3;
+            let (parts, imports, errors) = parsed
+                .map(|p| (p.parts, p.imports, p.errors))
+                .unwrap_or_default();
+            Some((
+                Parsed {
+                    repo,
+                    rel,
+                    lang,
+                    mtime,
+                    size,
+                    hash,
+                    parts,
+                    imports,
+                    errors,
+                },
+                ms,
+            ))
+        })
+        .collect();
+    (parsed, unread.into_inner().unwrap_or_default())
+}
+
+/// Replace the rows of every file that changed; true when one of them holds design components.
+fn write_parsed(
+    tx: &rusqlite::Transaction,
+    parsed: &[(Parsed, f64)],
+    known_now: &FileRows,
+    out: &mut Refresh,
+    changed: &mut BTreeSet<String>,
+) -> Result<bool> {
+    let mut components_changed = false;
+    for (p, ms) in parsed {
+        let key = (p.repo.clone(), p.rel.clone());
+        let unchanged = known_now.get(&key).is_some_and(|(_, _, _, h)| *h == p.hash);
+        if unchanged {
+            tx.execute(
+                "UPDATE files SET mtime=?1, size=?2 WHERE repo=?3 AND path=?4",
+                params![p.mtime, p.size, p.repo, p.rel],
+            )?;
+            continue;
+        }
+        if crate::design::is_component_source(&p.rel) {
+            components_changed = true;
+        }
+        out.reparsed += 1;
+        changed.insert(p.repo.clone());
+        out.max_file_ms = out.max_file_ms.max(*ms);
+        if let Some((id, ..)) = known_now.get(&key) {
+            drop_file_parts(tx, *id)?;
+        }
+        tx.execute(
+            "INSERT INTO files(repo, path, mtime, size, hash) VALUES(?1,?2,?3,?4,?5)
+             ON CONFLICT(repo, path) DO UPDATE SET mtime=excluded.mtime, size=excluded.size, hash=excluded.hash",
+            params![p.repo, p.rel, p.mtime, p.size, p.hash],
+        )?;
+        let file_id: i64 = tx.query_row(
+            "SELECT id FROM files WHERE repo=?1 AND path=?2",
+            params![p.repo, p.rel],
+            |r| r.get(0),
+        )?;
+        for e in &p.errors {
+            tx.execute(
+                "INSERT INTO syntax_errors(file_id, line, col, end_line, end_col, kind, missing, text)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![
+                    file_id,
+                    e.line as i64,
+                    e.col as i64,
+                    e.end_line as i64,
+                    e.end_col as i64,
+                    e.kind,
+                    e.missing as i64,
+                    e.text
+                ],
+            )?;
+        }
+        // The repo name is searchable text: "which repo has this" is a question too.
+        for spec in &p.imports {
+            tx.execute(
+                "INSERT INTO imports(file_id, spec) VALUES(?1,?2)",
+                params![file_id, spec],
+            )?;
+        }
+        let path_words = format!("{} {}", p.repo, p.rel);
+        let path_words = parse::split_words(&path_words).join(" ");
+        for part in &p.parts {
+            tx.execute(
+                "INSERT INTO parts(file_id, lang, kind, name, qname, sig, doc, start_line, end_line,
+                   start_byte, end_byte, chash, shash) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+                params![
+                    file_id,
+                    p.lang.name(),
+                    part.kind,
+                    part.name,
+                    part.qname,
+                    part.sig,
+                    part.doc,
+                    part.start_line as i64,
+                    part.end_line as i64,
+                    part.start_byte as i64,
+                    part.end_byte as i64,
+                    part.chash,
+                    part.shash
+                ],
+            )?;
+            let id = tx.last_insert_rowid();
+            for c in &part.calls {
+                tx.execute(
+                    "INSERT INTO refs(part_id, name, recv) VALUES(?1,?2,?3)",
+                    params![id, c.name, c.recv],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO parts_fts(rowid, names, sig, doc, path) VALUES(?1,?2,?3,?4,?5)",
+                params![
+                    id,
+                    crate::words::names(&part.qname),
+                    parse::split_words(&part.sig).join(" "),
+                    parse::split_words(&part.doc).join(" "),
+                    path_words
+                ],
+            )?;
+        }
+    }
+    Ok(components_changed)
 }
 
 fn drop_file_parts(tx: &rusqlite::Transaction, file_id: i64) -> Result<()> {

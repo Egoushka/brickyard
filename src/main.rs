@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail};
+use brickyard::fresh::{self, Answer, Background};
 use brickyard::{query, references::References, store::Store};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -29,7 +30,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Re-index changed files and print what changed.
-    Index,
+    Index {
+        /// What a lookup starts: refresh unless one is already running.
+        #[arg(long, hide = true)]
+        background: bool,
+    },
     /// Find parts by what they do.
     Find {
         /// What the part should do, then the words its code probably uses (likely parts of its name, synonyms of
@@ -64,9 +69,12 @@ enum Cmd {
         path: Option<String>,
         #[arg(short, long)]
         ignore_case: bool,
-        /// Print every matching line.
+        /// Print every matching line, of every repo.
         #[arg(long)]
         all: bool,
+        /// Search this commit (a branch, `origin/main`, a tag, a hash) without checking it out.
+        #[arg(long = "ref", value_name = "REF")]
+        rev: Option<String>,
     },
     /// Parts that call or use a name (exact or by-name, as `map` marks them) and the files that import its module.
     Callers {
@@ -79,15 +87,19 @@ enum Cmd {
         #[arg(long)]
         all: bool,
     },
-    /// Print a part's source (by path:line or name) or a file's outline (by path); several targets at once.
+    /// Print parts, files and line ranges, several in one call: a part's name, `path`, `path:line`, `path:from-to`
+    /// or `path:name`. A source file shows its outline; a name several parts share shows the likeliest.
     Show {
         #[arg(required = true)]
         at: Vec<String>,
-        /// List the file's open codex findings in full, not just their count.
+        /// Run the codex over a printed part's file and list what it finds; reads the whole repo.
         #[arg(long)]
         findings: bool,
+        /// Read this commit (a branch, `origin/main`, a tag, a hash) without checking it out.
+        #[arg(long = "ref", value_name = "REF")]
+        rev: Option<String>,
         /// Print JSON instead of text.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "rev")]
         json: bool,
     },
     /// Same-shape parts, most duplicated lines first.
@@ -851,15 +863,36 @@ fn main() -> Result<()> {
     let roots = brickyard::store::resolve_roots(&cli.root, manifest.as_deref())?;
     let mut store = Store::open_roots(roots, cli.db.as_deref())?;
     store.activate_mentions(manifold_mentions);
+    let flags = cli
+        .root
+        .iter()
+        .flat_map(|r| ["--root".into(), r.into()])
+        .chain(
+            cli.manifest
+                .iter()
+                .flat_map(|m| ["--manifest".into(), m.into()]),
+        )
+        .collect();
+    store.background = Some(Background {
+        program: None,
+        flags,
+        flags_only: false,
+    });
     if let Cmd::Mcp = cli.cmd {
         let flagless = cli.root.is_empty() && cli.manifest.is_none() && cli.db.is_none();
         let rt = tokio::runtime::Runtime::new()?;
         return rt.block_on(brickyard::mcp::serve(store, flagless));
     }
-    if matches!(cli.cmd, Cmd::Index) {
-        println!("{}", store.refresh()?);
+    if let Cmd::Index { background } = cli.cmd {
+        if background {
+            brickyard::fresh::background(&mut store)?;
+        } else {
+            println!("{}", store.refresh()?);
+        }
         return Ok(());
     }
+    // How much a lookup prints comes from the workspace's size, also when a worktree answers.
+    let depth = query::depth(&store)?;
     if let Some((worktree, head)) = in_worktree(&mut cli, &store)? {
         store = worktree;
         // JSON stays parseable.
@@ -873,8 +906,24 @@ fn main() -> Result<()> {
         }
     }
     if !cli.no_refresh {
-        store.refresh()?;
+        match &cli.cmd {
+            // Text comes from git and the files; the other lookups check what they need themselves.
+            Cmd::Text { .. } | Cmd::Find { .. } | Cmd::Callers { .. } | Cmd::Show { .. } => {}
+            _ => {
+                store.refresh()?;
+            }
+        }
     }
+    // JSON has no room to say that it may be behind, so it is checked first.
+    if matches!(
+        cli.cmd,
+        Cmd::Find { json: true, .. } | Cmd::Show { json: true, .. }
+    ) {
+        store.background = None;
+    }
+    let check = !cli.no_refresh;
+    // What an answer given before every file was checked says of itself.
+    let mut behind: Option<String> = None;
     let out = match cli.cmd {
         Cmd::Find {
             words,
@@ -893,12 +942,21 @@ fn main() -> Result<()> {
                 here: store.repo_at(&here).map(str::to_string),
                 ..Default::default()
             };
-            let hits = query::find(&store, &words.join(" "), &opts)?;
-            if json {
-                pretty(&query::ranked(&hits))?
-            } else {
-                query::lines(&hits)
-            }
+            let words = words.join(" ");
+            let (out, said) = fresh::answer(&mut store, check, |store| {
+                let hits = query::find(store, &words, &opts)?;
+                Ok(Answer {
+                    text: if json {
+                        pretty(&query::ranked(&hits))?
+                    } else {
+                        query::lines(&hits)
+                    },
+                    used: query::files_of(&hits),
+                    missed: hits.is_empty(),
+                })
+            })?;
+            behind = said;
+            out
         }
         Cmd::Text {
             literals,
@@ -906,6 +964,7 @@ fn main() -> Result<()> {
             path,
             ignore_case,
             all,
+            rev,
         } => brickyard::text::search(
             &store,
             &brickyard::text::Search {
@@ -914,18 +973,56 @@ fn main() -> Result<()> {
                 path,
                 ignore_case,
                 all,
+                rev,
+                depth: Some(depth),
             },
             std::env::current_dir().ok().as_deref(),
         )?,
-        Cmd::Callers { name, repo, all } => brickyard::callers::callers(
-            &store,
-            &name,
-            repo.as_deref(),
-            std::env::current_dir().ok().as_deref(),
-            all,
-        )?,
-        Cmd::Show { at, json: true, .. } => pretty(&brickyard::lookup::show_parts(&store, &at)?)?,
-        Cmd::Show { at, findings, .. } => brickyard::lookup::show(&store, &at, findings)?,
+        Cmd::Callers { name, repo, all } => {
+            let here = std::env::current_dir().ok();
+            let (out, said) = fresh::answer(&mut store, check, |store| {
+                brickyard::callers::answer(store, &name, repo.as_deref(), here.as_deref(), all)
+            })?;
+            behind = said;
+            out
+        }
+        Cmd::Show {
+            at,
+            json: true,
+            findings,
+            ..
+        } => {
+            fresh::answer(&mut store, check, |store| {
+                let shown = brickyard::lookup::show_parts(store, &at, findings)?;
+                Ok(Answer {
+                    used: shown
+                        .iter()
+                        .map(|s| (s.part.repo.clone(), s.part.path.clone()))
+                        .collect(),
+                    missed: shown.is_empty() || shown.iter().any(|s| s.stale),
+                    text: pretty(&shown)?,
+                })
+            })?
+            .0
+        }
+        Cmd::Show {
+            at, findings, rev, ..
+        } => {
+            let here = std::env::current_dir().ok();
+            // Line ranges of named files and a commit's content lean on no index.
+            let check = check && rev.is_none() && !brickyard::lookup::only_ranges(&at);
+            let options = brickyard::lookup::Options {
+                findings,
+                rev,
+                here: here.as_deref(),
+                depth: Some(depth),
+            };
+            let (out, said) = fresh::answer(&mut store, check, |store| {
+                brickyard::lookup::answer(store, &at, &options)
+            })?;
+            behind = said;
+            out
+        }
         Cmd::Dups { all, json: true } => pretty(&query::dups(&store, all)?)?,
         Cmd::Dups { all, .. } => query::dup_lines(&query::dups(&store, all)?),
         Cmd::Stats => query::stats(&store)?,
@@ -1283,10 +1380,13 @@ fn main() -> Result<()> {
             }
             return Ok(());
         }
-        Cmd::Index | Cmd::Mcp | Cmd::Doctor | Cmd::Taste { .. } | Cmd::References { .. } => {
+        Cmd::Index { .. } | Cmd::Mcp | Cmd::Doctor | Cmd::Taste { .. } | Cmd::References { .. } => {
             unreachable!("handled above")
         }
     };
     print!("{out}");
+    if let Some(line) = behind {
+        println!("{line}");
+    }
     Ok(())
 }

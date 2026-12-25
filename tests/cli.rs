@@ -141,8 +141,11 @@ fn show_matches_names_exactly_and_refuses_stale_spans() {
         "{one}"
     );
     std::fs::write(&py, "x = 1\n").unwrap();
-    let stale = query::show(&s, "a.py:6").unwrap();
+    let stale = query::show(&s, "helper").unwrap();
     assert!(stale.contains("changed since the index"), "{stale}");
+    // A line is read from the file as it is now, so it cannot be stale.
+    let gone = query::show(&s, "a.py:6").unwrap();
+    assert!(gone.contains("has 1 lines; no line 6"), "{gone}");
 }
 
 #[test]
@@ -242,7 +245,8 @@ fn show_of_a_file_lists_every_part_and_constant_and_map_of_it_stays_short() {
         "from store import load\n\n\ndef go(f):\n    return f.read(), load(f)\n",
     );
     let s = open(dir.path());
-    let one = |at: &str| brickyard::lookup::show(&s, &[at.to_string()], false).unwrap();
+    let one =
+        |at: &str| brickyard::lookup::show(&s, &[at.to_string()], &Default::default()).unwrap();
     assert_eq!(
         one("src/store.py"),
         "src/store.py  lines 11, parts 3, constants 1\n  1-1 LIMIT = 3\n  4-6 class Store:\n    5-6 def read(self, key):\n  9-11 def load(path):\n"
@@ -256,7 +260,12 @@ fn show_of_a_file_lists_every_part_and_constant_and_map_of_it_stays_short() {
     assert!(rail.contains("2-2 const pick = (a: number) =>"), "{rail}");
     assert!(!rail.contains("local"), "{rail}");
     assert!(one("store.py:5").contains("return key"));
-    let two = brickyard::lookup::show(&s, &["load".into(), "Store.read".into()], false).unwrap();
+    let two = brickyard::lookup::show(
+        &s,
+        &["load".into(), "Store.read".into()],
+        &Default::default(),
+    )
+    .unwrap();
     assert!(
         two.contains("return Store().read(path)") && two.contains("return key"),
         "{two}"
@@ -331,10 +340,10 @@ fn text_finds_literals_inside_parts_and_outside_them_with_their_lines() {
         )
         .unwrap()
     };
-    // Infixes count, non-test files come first and every line sits under the part around it.
+    // Infixes count, code comes before data and every line of code sits under the part around it.
     assert_eq!(
         ask(&["no such key", "worldRevision"], false),
-        "5 matching lines for \"no such key\", \"worldRevision\"\nsrc/a.py\n  outside parts\n    1: KEY = \"no such key\"\n  5-7 fn Store.read\n    6: raise KeyError(\"no such key\")\n    7: # subworldRevisionX\npackage.json\n  outside parts\n    2: \"name\": \"worldRevision\"\ntests/test_a.py\n  1-2 fn test_read\n    2: assert \"no such key\"\n"
+        "5 matching lines for \"no such key\", \"worldRevision\"\nsrc/a.py\n  outside parts\n    1: KEY = \"no such key\"\n  5-7 fn Store.read\n    6: raise KeyError(\"no such key\")\n    7: # subworldRevisionX\ntests/test_a.py\n  1-2 fn test_read\n    2: assert \"no such key\"\npackage.json\n  1- {\n  2: \"name\": \"worldRevision\"\n  3- }\n"
     );
     assert!(ask(&["NO SUCH"], false).starts_with("no match"));
     assert!(ask(&["NO SUCH"], true).contains("6: raise KeyError"));
@@ -343,7 +352,7 @@ fn text_finds_literals_inside_parts_and_outside_them_with_their_lines() {
 #[test]
 fn text_cuts_each_literal_on_its_own_and_says_how_much_it_left_out() {
     let dir = tempfile::tempdir().unwrap();
-    let many: String = (0..40)
+    let many: String = (0..2000)
         .map(|i| format!("    x = {i}  # common\n"))
         .collect();
     std::fs::write(
@@ -357,12 +366,12 @@ fn text_cuts_each_literal_on_its_own_and_says_how_much_it_left_out() {
         all,
         ..Default::default()
     };
-    // One part in the store, so one line per literal is derived.
     let cut = brickyard::text::search(&s, &q(false), None).unwrap();
+    assert!(cut.contains("2001 matching lines"), "{cut}");
     assert!(cut.contains("# common") && cut.contains("# rare"), "{cut}");
-    assert!(cut.contains("left out: 39 matching lines"), "{cut}");
+    assert!(cut.contains("not printed: "), "{cut}");
     let all = brickyard::text::search(&s, &q(true), None).unwrap();
-    assert_eq!(all.matches("# common").count(), 40);
+    assert_eq!(all.matches("# common").count(), 2000);
 }
 
 #[test]

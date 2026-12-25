@@ -14,7 +14,7 @@ def retry_with_backoff(call, attempts):
             time.sleep(delay)
             delay *= 2
     return call()
-  codex open findings in this file: 1 (--findings lists them)
+codex findings not run: --findings (MCP findings) lists them
 $ show zzqqxx
 no part at zzqqxx
 $ dups --all
