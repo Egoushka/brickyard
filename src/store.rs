@@ -4,6 +4,7 @@ use crate::parse::{self, Lang, Part};
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -33,6 +34,13 @@ pub struct Store {
     /// Set by the command line and the server: lookups then answer first and check the rest in another process.
     pub background: Option<crate::fresh::Background>,
     activated: std::collections::HashSet<String>,
+    /// What cannot be rebuilt, in its own database (see `facts`), opened on first use. None for a read-only store.
+    facts_path: Option<PathBuf>,
+    facts: OnceCell<Connection>,
+    /// The index database, when the facts are a workspace's and earlier indexes beside it may still hold some.
+    gather_from: Option<PathBuf>,
+    /// Facts rows written when the last backup copy was taken.
+    copied: Cell<u64>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -107,72 +115,15 @@ CREATE TABLE IF NOT EXISTS design_evidence(key TEXT PRIMARY KEY, id TEXT NOT NUL
   label TEXT NOT NULL DEFAULT '', app TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
   mechanical_pass INTEGER, judge_pass INTEGER);
 CREATE INDEX IF NOT EXISTS design_evidence_repo ON design_evidence(repo);
-CREATE TABLE IF NOT EXISTS design_taken(repo TEXT NOT NULL, path TEXT NOT NULL, source_repo TEXT NOT NULL DEFAULT '',
-  source_path TEXT NOT NULL DEFAULT '', source_chash TEXT NOT NULL DEFAULT '', part TEXT NOT NULL DEFAULT '',
-  rules TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY(repo, path));
-CREATE TABLE IF NOT EXISTS design_misses(candidate_chash TEXT NOT NULL, shape TEXT NOT NULL, reason TEXT NOT NULL,
-  path TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(candidate_chash, shape));
-CREATE TABLE IF NOT EXISTS change_misses(candidate_chash TEXT NOT NULL, shash TEXT NOT NULL, reason TEXT NOT NULL,
-  path TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(candidate_chash, shash));
 CREATE TABLE IF NOT EXISTS syntax_errors(file_id INTEGER NOT NULL, line INTEGER NOT NULL, col INTEGER NOT NULL,
   end_line INTEGER NOT NULL, end_col INTEGER NOT NULL, kind TEXT NOT NULL, missing INTEGER NOT NULL,
   text TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS syntax_errors_file ON syntax_errors(file_id);
-CREATE TABLE IF NOT EXISTS codex_waivers(finding_id TEXT PRIMARY KEY, rule_id TEXT NOT NULL, reason TEXT NOT NULL,
-  scope TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0, expires_at INTEGER);
 CREATE TABLE IF NOT EXISTS codex_claims(scope TEXT PRIMARY KEY, agent TEXT NOT NULL, reason TEXT NOT NULL,
   at INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
-  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL DEFAULT '', finding_id TEXT NOT NULL DEFAULT '',
-  agent TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0);
-CREATE INDEX IF NOT EXISTS ledger_at ON ledger(at);
 CREATE TABLE IF NOT EXISTS proofs(proof_key TEXT PRIMARY KEY, repo TEXT NOT NULL DEFAULT '',
   command TEXT NOT NULL, ok INTEGER NOT NULL, exit_code INTEGER,
   output TEXT NOT NULL DEFAULT '', ms INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS campaigns(id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
-  status TEXT NOT NULL, plan_json TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
-  proof_cmd TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS campaign_items(campaign_id TEXT NOT NULL, idx INTEGER NOT NULL,
-  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL DEFAULT '', at TEXT NOT NULL DEFAULT '',
-  op TEXT NOT NULL, new_name TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '',
-  proof_required INTEGER NOT NULL DEFAULT 0, tests INTEGER NOT NULL DEFAULT 0,
-  status TEXT NOT NULL, PRIMARY KEY(campaign_id, idx));
-CREATE TABLE IF NOT EXISTS notified_findings(finding_id TEXT PRIMARY KEY, at INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS external_findings(
-  id TEXT PRIMARY KEY, source TEXT NOT NULL, rule TEXT NOT NULL, level TEXT NOT NULL,
-  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL, line INTEGER NOT NULL DEFAULT 0,
-  text TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '',
-  at INTEGER NOT NULL DEFAULT 0);
-CREATE INDEX IF NOT EXISTS external_findings_repo_path ON external_findings(repo, path);
-CREATE TABLE IF NOT EXISTS bugs(
-  id TEXT PRIMARY KEY, title TEXT NOT NULL, symptom TEXT NOT NULL DEFAULT '',
-  repro TEXT NOT NULL DEFAULT '', stack TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open',
-  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL DEFAULT '', fix_proof TEXT NOT NULL DEFAULT '',
-  created_at INTEGER NOT NULL DEFAULT 0, closed_at INTEGER NOT NULL DEFAULT 0,
-  group_id TEXT NOT NULL DEFAULT '');
-CREATE INDEX IF NOT EXISTS bugs_status ON bugs(status);
-CREATE TABLE IF NOT EXISTS bug_links(
-  bug_id TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL,
-  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '',
-  PRIMARY KEY(bug_id, kind, target));
-CREATE TABLE IF NOT EXISTS root_cause_groups(
-  id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'candidate',
-  proof TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
-CREATE INDEX IF NOT EXISTS root_cause_groups_status ON root_cause_groups(status);
-CREATE TABLE IF NOT EXISTS root_cause_members(
-  group_id TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL,
-  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '',
-  PRIMARY KEY(group_id, kind, target));
-CREATE INDEX IF NOT EXISTS root_cause_members_target ON root_cause_members(kind, target);
-CREATE TABLE IF NOT EXISTS test_failures(
-  id TEXT PRIMARY KEY, repo TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, path TEXT NOT NULL DEFAULT '',
-  line INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '',
-  at INTEGER NOT NULL DEFAULT 0);
-CREATE INDEX IF NOT EXISTS test_failures_repo_path ON test_failures(repo, path);
-CREATE TABLE IF NOT EXISTS coverage(
-  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL, line INTEGER NOT NULL, hits INTEGER NOT NULL,
-  at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(repo, path, line));
 CREATE TABLE IF NOT EXISTS file_history(
   repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL, commits INTEGER NOT NULL DEFAULT 0,
   last_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(repo, path));
@@ -324,15 +275,20 @@ pub fn manifest_roots(manifest: &Path) -> Result<Vec<Root>> {
 /// Pick what to index: explicit `--root`s win, then `--manifest`, then a `repos.toml` in the current
 /// directory or above it, then the current directory alone.
 pub fn resolve_roots(roots: &[PathBuf], manifest: Option<&Path>) -> Result<Vec<Root>> {
+    Ok(resolve(roots, manifest)?.0)
+}
+
+/// `resolve_roots`, with the manifest the roots came from, when one did.
+pub fn resolve(roots: &[PathBuf], manifest: Option<&Path>) -> Result<(Vec<Root>, Option<PathBuf>)> {
     if let Some(m) = manifest {
-        return manifest_roots(m);
+        return Ok((manifest_roots(m)?, Some(m.to_path_buf())));
     }
     if !roots.is_empty() {
         let mut r = plain_roots(roots)?;
         if let [only] = r.as_mut_slice() {
             only.name.clear();
         }
-        return Ok(r);
+        return Ok((r, None));
     }
     let cwd = std::env::current_dir()?;
     for dir in cwd.ancestors() {
@@ -340,13 +296,13 @@ pub fn resolve_roots(roots: &[PathBuf], manifest: Option<&Path>) -> Result<Vec<R
         if m.is_file() {
             let r = manifest_roots(&m)?;
             if !r.is_empty() {
-                return Ok(r);
+                return Ok((r, Some(m)));
             }
         }
     }
     let mut r = plain_roots(&[PathBuf::from(".")])?;
     r[0].name.clear();
-    Ok(r)
+    Ok((r, None))
 }
 
 /// Roots from plain paths: the directory name is the repo name; a clash gets its parent's name too.
@@ -776,7 +732,7 @@ fn rebuild_modules_of(
 }
 
 /// How long a connection waits for another process' write lock before failing.
-const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(crate) fn is_busy(e: &rusqlite::Error) -> bool {
     matches!(
@@ -791,7 +747,7 @@ pub(crate) fn is_busy(e: &rusqlite::Error) -> bool {
 
 /// Ensure the store is in WAL mode. `PRAGMA journal_mode=WAL` needs an exclusive lock and fails
 /// immediately with SQLITE_BUSY instead of waiting, so retry it while another process switches.
-fn ensure_wal(conn: &Connection) -> Result<()> {
+pub(crate) fn ensure_wal(conn: &Connection) -> Result<()> {
     let deadline = Instant::now() + LOCK_WAIT;
     loop {
         let step = (|| -> Result<()> {
@@ -880,6 +836,12 @@ fn known_files(conn: &Connection, only: Option<&BTreeSet<String>>) -> rusqlite::
     Ok(out)
 }
 
+impl Drop for Store {
+    fn drop(&mut self) {
+        self.keep_facts();
+    }
+}
+
 impl Store {
     /// A store of other people's code opened for reading and nothing else: not created, rebuilt or added to, and no
     /// lock taken. `Err` holds the schema version of one this binary cannot read.
@@ -897,6 +859,10 @@ impl Store {
                 refused: Vec::new(),
                 activated: std::collections::HashSet::new(),
                 background: None,
+                facts_path: None,
+                facts: OnceCell::new(),
+                gather_from: None,
+                copied: Cell::new(0),
             }),
             other => Err(other),
         })
@@ -930,10 +896,18 @@ impl Store {
 
     /// One store over many roots. A single unnamed root is the per-root store of v0.
     pub fn open_roots(roots: Vec<Root>, db: Option<&Path>) -> Result<Store> {
+        Store::open_with(roots, db, None)
+    }
+
+    /// As `open_roots`, with the facts of a workspace named apart from the index (`facts::beside`). Without them the
+    /// facts sit beside the index database, so a database named by hand never writes into a workspace's.
+    pub fn open_with(roots: Vec<Root>, db: Option<&Path>, facts: Option<PathBuf>) -> Result<Store> {
         // A store named by file may hold no repo at all: the refresh then empties it.
         if db.is_none() && roots.is_empty() {
             anyhow::bail!("no roots to index");
         }
+        // Only the workspace's own index, under its default name, has earlier indexes beside it.
+        let workspace = facts.is_some() && db.is_none();
         let first = roots.first().map(|r| r.path.clone()).unwrap_or_default();
         let db = db
             .map(Path::to_path_buf)
@@ -941,6 +915,7 @@ impl Store {
         if let Some(dir) = db.parent() {
             std::fs::create_dir_all(dir)?;
         }
+        let facts_path = facts.unwrap_or_else(|| crate::facts::beside_index(&db));
         let conn = Connection::open(&db).with_context(|| format!("open {}", db.display()))?;
         // Parallel agents/processes contend on one store; wait for the write lock instead of failing.
         conn.busy_timeout(LOCK_WAIT)?;
@@ -962,6 +937,10 @@ impl Store {
                 if have == SCHEMA_VERSION {
                     return Ok(());
                 }
+                // An index from before the facts database may hold the only copy of its facts.
+                if crate::facts::held(&conn)? {
+                    crate::facts::take(&conn, &crate::facts::open(&facts_path)?, &db)?;
+                }
                 conn.execute_batch(
                     "DROP TABLE IF EXISTS parts_fts; DROP TABLE IF EXISTS parts; DROP TABLE IF EXISTS files;
                      DROP TABLE IF EXISTS refs; DROP TABLE IF EXISTS imports; DROP TABLE IF EXISTS manifests; DROP TABLE IF EXISTS modules;
@@ -979,6 +958,7 @@ impl Store {
                      DROP TABLE IF EXISTS reference_empty; DROP TABLE IF EXISTS reference_sizes;",
                 )?;
                 conn.execute_batch(SCHEMA)?;
+                conn.execute_batch(crate::facts::MOVED_TABLES)?;
                 conn.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION};"))?;
                 Ok(())
             })();
@@ -990,7 +970,7 @@ impl Store {
                 .context("commit schema init")?;
         }
         add_missing(&conn).context("add proof tables")?;
-        Ok(Store {
+        let store = Store {
             root: first,
             roots,
             conn,
@@ -998,7 +978,77 @@ impl Store {
             refused: Vec::new(),
             background: None,
             activated: std::collections::HashSet::new(),
-        })
+            gather_from: workspace.then_some(db.clone()),
+            facts_path: Some(facts_path),
+            facts: OnceCell::new(),
+            copied: Cell::new(0),
+        };
+        store.take_left_facts(&db)?;
+        // A workspace's first facts database: gather now, while the indexes of earlier repo lists are still there.
+        // Later ones are read again when something opens the facts.
+        if workspace
+            && store.facts_path.as_ref().is_some_and(|p| !p.exists())
+            && let Err(e) = store.facts()
+        {
+            eprintln!("brickyard: facts not opened: {e:#}");
+        }
+        Ok(store)
+    }
+
+    /// Move what an older binary wrote into this index's tables. A read when there is nothing to move.
+    fn take_left_facts(&self, db: &Path) -> Result<()> {
+        if !crate::facts::held(&self.conn)? {
+            return Ok(());
+        }
+        let facts = self.facts()?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        crate::facts::take(&tx, facts, db)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The facts database: test results, coverage, waivers, bugs, the ledger (see `facts`).
+    pub fn facts(&self) -> Result<&Connection> {
+        if let Some(conn) = self.facts.get() {
+            return Ok(conn);
+        }
+        let path = self
+            .facts_path
+            .as_deref()
+            .context("a read-only store holds no facts")?;
+        let conn = crate::facts::open(path)?;
+        if let Some(index) = &self.gather_from {
+            let repos = self
+                .roots
+                .iter()
+                .map(|r| base_repo(&r.name).to_string())
+                .collect();
+            crate::facts::gather(&conn, index, &repos)?;
+        }
+        Ok(self.facts.get_or_init(|| conn))
+    }
+
+    pub fn facts_path(&self) -> Option<&Path> {
+        self.facts_path.as_deref()
+    }
+
+    /// Refresh the facts' backup copy when rows changed since the last one. Runs when a store closes; a long-lived
+    /// one calls it after each answer. A copy that cannot be written is said, and fails nothing.
+    pub fn keep_facts(&self) {
+        let (Some(conn), Some(path)) = (self.facts.get(), self.facts_path.as_deref()) else {
+            return;
+        };
+        let now = conn.total_changes();
+        if now == self.copied.get() {
+            return;
+        }
+        match crate::facts::keep_copy(conn, path) {
+            Ok(()) => self.copied.set(now),
+            Err(e) => eprintln!("brickyard: no backup copy of {}: {e:#}", path.display()),
+        }
     }
 
     /// Index a discovered worktree root on first reference. Returns true when it was newly activated.
@@ -1017,11 +1067,20 @@ impl Store {
             "SELECT repo FROM files
              UNION SELECT repo FROM manifests
              UNION SELECT repo FROM design_files
-             UNION SELECT repo FROM design_notes
-             UNION SELECT repo FROM design_taken",
+             UNION SELECT repo FROM design_notes",
         )?;
         let rows = st.query_map([], |r| r.get::<_, String>(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut repos: std::collections::HashSet<String> = rows.collect::<rusqlite::Result<_>>()?;
+        // A take is recorded in the facts; a store that never opened them has none of its own to keep active.
+        if self.facts_path.as_ref().is_some_and(|p| p.exists()) {
+            let mut st = self
+                .facts()?
+                .prepare("SELECT DISTINCT repo FROM design_taken")?;
+            for repo in st.query_map([], |r| r.get::<_, String>(0))? {
+                repos.insert(repo?);
+            }
+        }
+        Ok(repos)
     }
 
     /// The repo a directory belongs to, a worktree counting as its repo. None outside every root, and at the top of a

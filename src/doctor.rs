@@ -2,7 +2,7 @@
 //! Every line goes through [`Redactor`] first: home path, secrets, credentials in URLs, private addresses and host names.
 
 use crate::{languages, parse, store};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -401,12 +401,39 @@ fn check_store(root: &Path, db: Option<&Path>) -> Check {
     }
 }
 
+/// The database that is never rebuilt: read only, and not made by asking.
+fn check_facts(root: &Path, db: Option<&Path>, facts: Option<&Path>) -> Check {
+    let path = facts.map(Path::to_path_buf).unwrap_or_else(|| {
+        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        crate::facts::beside_index(
+            &db.map(Path::to_path_buf)
+                .unwrap_or_else(|| store::default_db(&root)),
+        )
+    });
+    let check = |ok, detail| Check {
+        name: "facts",
+        ok,
+        detail,
+    };
+    if !path.exists() {
+        return check(true, format!("none yet at {}", path.display()));
+    }
+    let read = || -> anyhow::Result<String> {
+        let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        crate::facts::summary(&conn, &path)
+    };
+    match read() {
+        Ok(line) => check(true, line),
+        Err(e) => check(false, format!("{} cannot be read: {e:#}", path.display())),
+    }
+}
+
 fn set(v: bool) -> &'static str {
     if v { "set" } else { "unset" }
 }
 
 /// Build the report. Returns the markdown and whether every check passed.
-pub fn report(root: &Path, db: Option<&Path>) -> (String, bool) {
+pub fn report(root: &Path, db: Option<&Path>, facts: Option<&Path>) -> (String, bool) {
     let environ: Vec<(String, String)> = std::env::vars().collect();
     let home = std::env::var("HOME").ok();
     let redactor = Redactor::new(
@@ -421,6 +448,7 @@ pub fn report(root: &Path, db: Option<&Path>) -> (String, bool) {
         check_languages(),
         check_root(root),
         check_store(root, db),
+        check_facts(root, db, facts),
     ];
     let mut md = String::new();
     let _ = writeln!(md, "## Tool");

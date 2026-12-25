@@ -1,0 +1,378 @@
+//! Facts that cannot be rebuilt from the tree: test results, coverage, waivers, bugs, the ledger. The index beside them
+//! is a cache that any format change may drop. This database has its own schema version, only migrates forward and
+//! never drops.
+
+use anyhow::{Context, Result};
+use rusqlite::{
+    Connection, OpenFlags, Transaction, TransactionBehavior, params_from_iter, types::Value,
+};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use crate::store::LOCK_WAIT;
+
+/// The folder beside a manifest that holds its workspace's facts. It ignores itself in git.
+const DIR: &str = ".brickyard";
+const DB: &str = "facts.db";
+
+/// The tables that moved here out of the index database, where binaries older than this one still write them.
+const MOVED: [&str; 15] = [
+    "test_failures",
+    "coverage",
+    "codex_waivers",
+    "ledger",
+    "notified_findings",
+    "bugs",
+    "bug_links",
+    "root_cause_groups",
+    "root_cause_members",
+    "change_misses",
+    "design_misses",
+    "design_taken",
+    "external_findings",
+    "campaigns",
+    "campaign_items",
+];
+
+/// Their shape as they moved: the first migration here, and still made in the index for older binaries to write to.
+pub(crate) const MOVED_TABLES: &str = "
+CREATE TABLE IF NOT EXISTS test_failures(
+  id TEXT PRIMARY KEY, repo TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, path TEXT NOT NULL DEFAULT '',
+  line INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '',
+  at INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS test_failures_repo_path ON test_failures(repo, path);
+CREATE TABLE IF NOT EXISTS coverage(
+  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL, line INTEGER NOT NULL, hits INTEGER NOT NULL,
+  at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(repo, path, line));
+CREATE TABLE IF NOT EXISTS codex_waivers(finding_id TEXT PRIMARY KEY, rule_id TEXT NOT NULL, reason TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0, expires_at INTEGER);
+CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
+  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL DEFAULT '', finding_id TEXT NOT NULL DEFAULT '',
+  agent TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS ledger_at ON ledger(at);
+CREATE TABLE IF NOT EXISTS notified_findings(finding_id TEXT PRIMARY KEY, at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS bugs(
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, symptom TEXT NOT NULL DEFAULT '',
+  repro TEXT NOT NULL DEFAULT '', stack TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open',
+  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL DEFAULT '', fix_proof TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL DEFAULT 0, closed_at INTEGER NOT NULL DEFAULT 0,
+  group_id TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS bugs_status ON bugs(status);
+CREATE TABLE IF NOT EXISTS bug_links(
+  bug_id TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL,
+  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(bug_id, kind, target));
+CREATE TABLE IF NOT EXISTS root_cause_groups(
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'candidate',
+  proof TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS root_cause_groups_status ON root_cause_groups(status);
+CREATE TABLE IF NOT EXISTS root_cause_members(
+  group_id TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL,
+  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(group_id, kind, target));
+CREATE INDEX IF NOT EXISTS root_cause_members_target ON root_cause_members(kind, target);
+CREATE TABLE IF NOT EXISTS change_misses(candidate_chash TEXT NOT NULL, shash TEXT NOT NULL, reason TEXT NOT NULL,
+  path TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(candidate_chash, shash));
+CREATE TABLE IF NOT EXISTS design_misses(candidate_chash TEXT NOT NULL, shape TEXT NOT NULL, reason TEXT NOT NULL,
+  path TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(candidate_chash, shape));
+CREATE TABLE IF NOT EXISTS design_taken(repo TEXT NOT NULL, path TEXT NOT NULL, source_repo TEXT NOT NULL DEFAULT '',
+  source_path TEXT NOT NULL DEFAULT '', source_chash TEXT NOT NULL DEFAULT '', part TEXT NOT NULL DEFAULT '',
+  rules TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(repo, path));
+CREATE TABLE IF NOT EXISTS external_findings(
+  id TEXT PRIMARY KEY, source TEXT NOT NULL, rule TEXT NOT NULL, level TEXT NOT NULL,
+  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL, line INTEGER NOT NULL DEFAULT 0,
+  text TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '',
+  at INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS external_findings_repo_path ON external_findings(repo, path);
+CREATE TABLE IF NOT EXISTS campaigns(id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL, plan_json TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
+  proof_cmd TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS campaign_items(campaign_id TEXT NOT NULL, idx INTEGER NOT NULL,
+  repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL DEFAULT '', at TEXT NOT NULL DEFAULT '',
+  op TEXT NOT NULL, new_name TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '',
+  proof_required INTEGER NOT NULL DEFAULT 0, tests INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL, PRIMARY KEY(campaign_id, idx));
+";
+
+/// Applied in order; `user_version` counts those applied. Only ever appended to, and only with statements an older
+/// binary keeps working through (new tables and indexes, new columns with a default), so it may open a newer file.
+const MIGRATIONS: &[&str] = &[
+    MOVED_TABLES,
+    // `origin` names the row of an index database a ledger line was moved from, so a move cut short is not doubled.
+    "ALTER TABLE ledger ADD COLUMN origin TEXT NOT NULL DEFAULT '';
+     CREATE UNIQUE INDEX IF NOT EXISTS ledger_origin ON ledger(origin) WHERE origin<>'';
+     CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');",
+];
+
+/// Where the facts of the workspace a manifest describes are kept: beside it, so they are backed up with it and stay
+/// through any change to its repo list. From a linked worktree of the workspace, the main checkout's.
+pub fn beside(manifest: &Path) -> Result<PathBuf> {
+    let manifest = manifest
+        .canonicalize()
+        .with_context(|| format!("manifest {}", manifest.display()))?;
+    let dir = manifest.parent().context("a manifest has a folder")?;
+    let dir = crate::worktree::checkout(dir)
+        .and_then(|(top, main)| Some(main.join(dir.strip_prefix(&top).ok()?)))
+        .unwrap_or_else(|| dir.to_path_buf());
+    Ok(dir.join(DIR).join(DB))
+}
+
+/// The facts that go with an index database named by hand, or with one that has no manifest.
+pub(crate) fn beside_index(db: &Path) -> PathBuf {
+    db.with_extension(DB)
+}
+
+pub(crate) fn open(path: &Path) -> Result<Connection> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).with_context(|| format!("make {}", dir.display()))?;
+        if dir.file_name().is_some_and(|n| n == DIR) {
+            let ignore = dir.join(".gitignore");
+            if !ignore.exists() {
+                std::fs::write(&ignore, "*\n")
+                    .with_context(|| format!("write {}", ignore.display()))?;
+            }
+        }
+    }
+    let conn = Connection::open(path).with_context(|| format!("open {}", path.display()))?;
+    conn.busy_timeout(LOCK_WAIT)?;
+    crate::store::ensure_wal(&conn).context("set journal_mode WAL")?;
+    // A fact is written once: keep it through a power cut, not only through a killed process.
+    conn.execute_batch("PRAGMA synchronous=FULL;")?;
+    migrate(&conn, MIGRATIONS).with_context(|| format!("migrate {}", path.display()))?;
+    Ok(conn)
+}
+
+fn version(conn: &Connection) -> Result<usize> {
+    Ok(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize)
+}
+
+/// All missing steps in one transaction: a step that fails, or a process killed in it, leaves the file as it was.
+fn migrate(conn: &Connection, steps: &[&str]) -> Result<()> {
+    if version(conn)? >= steps.len() {
+        return Ok(());
+    }
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    // Another process may have done it while this one waited for the lock.
+    let have = version(&tx)?;
+    if have < steps.len() {
+        for step in &steps[have..] {
+            tx.execute_batch(step)?;
+        }
+        tx.execute_batch(&format!("PRAGMA user_version={};", steps.len()))?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
+    let mut st = conn.prepare("SELECT name FROM pragma_table_info(?1)")?;
+    let names = st.query_map([table], |r| r.get(0))?;
+    Ok(names.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Whether an index database holds a row that belongs in the facts.
+pub(crate) fn held(index: &Connection) -> Result<bool> {
+    for table in MOVED {
+        if !columns(index, table)?.is_empty()
+            && index.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table})"), [], |r| {
+                r.get(0)
+            })?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// A row as one string, the same for the same table, columns and values.
+fn digest(table: &str, names: &[&str], values: &[Value]) -> String {
+    let mut hasher = blake3::Hasher::new();
+    let mut add = |tag: u8, bytes: &[u8]| {
+        hasher.update(&[tag]);
+        hasher.update(&(bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    };
+    add(b't', table.as_bytes());
+    for (name, value) in names.iter().zip(values) {
+        add(b'c', name.as_bytes());
+        match value {
+            Value::Null => add(b'n', &[]),
+            Value::Integer(i) => add(b'i', &i.to_le_bytes()),
+            Value::Real(f) => add(b'r', &f.to_le_bytes()),
+            Value::Text(t) => add(b's', t.as_bytes()),
+            Value::Blob(b) => add(b'b', b),
+        }
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+/// The `meta` keys of the rows read from one index, as a range.
+fn marks_of(origin: &str) -> (String, String) {
+    (format!("row:{origin}\u{1}"), format!("row:{origin}\u{2}"))
+}
+
+/// Copy every moved row of `from` into `into`, the later copy of a key winning. Each row is marked with where it was
+/// read and what it held, and a marked one is left alone: a row read again unchanged never undoes what happened to
+/// its copy since.
+fn copy(from: &Connection, into: &Connection, origin: &str) -> Result<()> {
+    for table in MOVED {
+        let theirs = columns(from, table)?;
+        if theirs.is_empty() {
+            continue;
+        }
+        let ours = columns(into, table)?;
+        let ledger = table == "ledger";
+        let shared: Vec<&String> = theirs
+            .iter()
+            .filter(|c| ours.contains(c) && !(ledger && (*c == "id" || *c == "origin")))
+            .collect();
+        let mut names: Vec<&str> = shared.iter().map(|c| c.as_str()).collect();
+        let mut select = names.join(",");
+        if ledger {
+            // The row's number is the old file's own: it moves as part of `origin`, not as the number here.
+            names.push("origin");
+            select.push_str(",id,at");
+        }
+        let slots = vec!["?"; names.len()].join(",");
+        let verb = if ledger { "IGNORE" } else { "REPLACE" };
+        let mut read = from.prepare(&format!("SELECT {select} FROM {table}"))?;
+        let mut write = into.prepare(&format!(
+            "INSERT OR {verb} INTO {table}({}) VALUES({slots})",
+            names.join(",")
+        ))?;
+        let mut rows = read.query([])?;
+        while let Some(row) = rows.next()? {
+            let mut values: Vec<Value> = (0..shared.len())
+                .map(|i| row.get(i))
+                .collect::<rusqlite::Result<_>>()?;
+            if ledger {
+                let (id, at): (i64, i64) = (row.get(shared.len())?, row.get(shared.len() + 1)?);
+                values.push(Value::Text(format!("{origin}#{id}@{at}")));
+            }
+            let mark = marks_of(origin).0 + &digest(table, &names, &values);
+            if into.execute("INSERT OR IGNORE INTO meta(key) VALUES(?1)", [mark])? == 0 {
+                continue;
+            }
+            write.execute(params_from_iter(values))?;
+        }
+    }
+    Ok(())
+}
+
+/// Move the rows an older binary left in an index database. The caller holds that database's write lock. They are
+/// committed here before they are deleted there, so a kill between the two repeats the copy and loses nothing.
+pub(crate) fn take(index: &Connection, facts: &Connection, origin: &Path) -> Result<()> {
+    let origin = origin.to_string_lossy();
+    let tx = Transaction::new_unchecked(facts, TransactionBehavior::Immediate)?;
+    copy(index, &tx, &origin)?;
+    tx.commit()?;
+    for table in MOVED {
+        if !columns(index, table)?.is_empty() {
+            index.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+    }
+    // The rows are gone: what an older binary writes there next is new, whatever it holds.
+    let (from, to) = marks_of(&origin);
+    facts.execute("DELETE FROM meta WHERE key>=?1 AND key<?2", [from, to])?;
+    Ok(())
+}
+
+/// A workspace's index used to be named after its repo list, so facts may sit in an index of an earlier list, and an
+/// older binary still running may add to one. Copy in what is new there: `copy` leaves a row it has read before. Those
+/// files are only read. One that cannot be read is named and tried again next time.
+pub(crate) fn gather(facts: &Connection, index: &Path, repos: &HashSet<String>) -> Result<()> {
+    let Some(dir) = index.parent() else {
+        return Ok(());
+    };
+    let mut others: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in std::fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
+        let path = entry?.path();
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let is_index = name.is_some_and(|n| {
+            n.ends_with(".db") && !n.ends_with(".facts.db") && n != "references.db"
+        });
+        if is_index && path != index {
+            others.push((std::fs::metadata(&path)?.modified()?, path));
+        }
+    }
+    // Oldest first: of two copies of one key the newer file's stays.
+    others.sort();
+    for (_, path) in &others {
+        let read = || -> Result<()> {
+            let from = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            from.busy_timeout(LOCK_WAIT)?;
+            if held(&from)? && shares_a_repo(&from, repos)? {
+                let tx = Transaction::new_unchecked(facts, TransactionBehavior::Immediate)?;
+                copy(&from, &tx, &path.to_string_lossy())?;
+                tx.commit()?;
+            }
+            Ok(())
+        };
+        if let Err(e) = read() {
+            eprintln!("brickyard: facts of {} not read: {e:#}", path.display());
+        }
+    }
+    Ok(())
+}
+
+fn shares_a_repo(index: &Connection, repos: &HashSet<String>) -> Result<bool> {
+    if columns(index, "files")?.is_empty() {
+        return Ok(false);
+    }
+    let mut st = index.prepare("SELECT DISTINCT repo FROM files")?;
+    let mut rows = st.query([])?;
+    while let Some(row) = rows.next()? {
+        if repos.contains(crate::store::base_repo(&row.get::<_, String>(0)?)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The copy a file backup can always read whole: the live file and its log are two files, read at two moments.
+pub fn copy_path(facts: &Path) -> PathBuf {
+    let mut name = facts.as_os_str().to_owned();
+    name.push(".copy");
+    PathBuf::from(name)
+}
+
+/// Write that copy, replacing the last one in one rename.
+pub(crate) fn keep_copy(facts: &Connection, path: &Path) -> Result<()> {
+    let out = copy_path(path);
+    let mut next = out.as_os_str().to_owned();
+    next.push(format!(".{}", std::process::id()));
+    let next = PathBuf::from(next);
+    match std::fs::remove_file(&next) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    facts.execute("VACUUM INTO ?1", [next.to_string_lossy()])?;
+    std::fs::File::open(&next)?.sync_all()?;
+    std::fs::rename(&next, &out)?;
+    Ok(())
+}
+
+/// One line for `doctor`: where the facts are, their version, what they hold.
+pub(crate) fn summary(conn: &Connection, path: &Path) -> Result<String> {
+    let mut counts = Vec::new();
+    for table in MOVED {
+        let n: i64 = conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
+        if n > 0 {
+            counts.push(format!("{table} {n}"));
+        }
+    }
+    let counts = if counts.is_empty() {
+        "no rows yet".to_string()
+    } else {
+        counts.join(", ")
+    };
+    Ok(format!(
+        "{} version {} ({counts})",
+        path.display(),
+        version(conn)?
+    ))
+}
+
+#[cfg(test)]
+mod tests;

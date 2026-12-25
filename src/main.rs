@@ -918,7 +918,12 @@ fn main() -> Result<()> {
     }
     if let Cmd::Doctor = cli.cmd {
         let root = cli.root.first().cloned().unwrap_or_else(|| ".".into());
-        let (report, ok) = brickyard::doctor::report(&root, cli.db.as_deref());
+        let facts = brickyard::store::resolve(&cli.root, manifest.as_deref())
+            .ok()
+            .and_then(|(_, used)| used)
+            .filter(|_| cli.db.is_none())
+            .and_then(|m| brickyard::facts::beside(&m).ok());
+        let (report, ok) = brickyard::doctor::report(&root, cli.db.as_deref(), facts.as_deref());
         print!("{report}");
         std::process::exit(if ok { 0 } else { 1 });
     }
@@ -977,8 +982,13 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    let roots = brickyard::store::resolve_roots(&cli.root, manifest.as_deref())?;
-    let mut store = Store::open_roots(roots, cli.db.as_deref())?;
+    let (roots, used) = brickyard::store::resolve(&cli.root, manifest.as_deref())?;
+    // A database named by hand keeps its facts beside it: a trial run never writes into the workspace's.
+    let facts = match used.filter(|_| cli.db.is_none()) {
+        Some(m) => Some(brickyard::facts::beside(&m)?),
+        None => None,
+    };
+    let mut store = Store::open_with(roots, cli.db.as_deref(), facts)?;
     store.activate_mentions(manifold_mentions);
     let flags = cli
         .root

@@ -189,8 +189,17 @@ fn an_older_store_opens_with_its_data() {
                 .unwrap()
         };
         assert_eq!(count("SELECT count(*) FROM parts"), parts);
-        assert_eq!(count("SELECT count(*) FROM bugs WHERE title='kept'"), 1);
-        assert_eq!(count("SELECT count(*) FROM codex_waivers"), 1);
+        // Bugs and waivers moved out of the index into the facts database.
+        let fact = |sql: &str| {
+            store
+                .facts()
+                .unwrap()
+                .query_row(sql, [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(fact("SELECT count(*) FROM bugs WHERE title='kept'"), 1);
+        assert_eq!(fact("SELECT count(*) FROM codex_waivers"), 1);
+        assert_eq!(count("SELECT count(*) FROM bugs"), 0);
         assert_eq!(
             proof::recorded(&store, &"a".repeat(24)).unwrap(),
             Some((true, "cargo test".into()))

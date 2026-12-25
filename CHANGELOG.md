@@ -4,6 +4,7 @@
 ## Unreleased (2026-12-20)
 
 ### Added
+- **facts store:** test results, coverage, waivers, bugs, campaigns and the ledger live in a database of their own with its own forward-only schema, so a new index format or repo list keeps them; `doctor` prints its path, version and row counts
 - **languages by configuration:** `brickyard languages list|check|fetch`; an entry (extensions, pinned WebAssembly grammar, query, sample) adds a language without a new release; 14 entries ship; building now needs Rust 1.95
 - **twins:** `brickyard twins FILE [--old BEFORE]` names the existing function a newly added one copies or seems to repeat; read-only, `--json` for hooks
 - **references reads:** `references find`, `show` and `list` only read the store; after a schema change or on an empty index they name `brickyard references update`, which refills it, in place of refilling it themselves
