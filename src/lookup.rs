@@ -119,8 +119,14 @@ pub(crate) fn place(repo: &str, path: &str) -> String {
 
 /// A file's parts and constants in source order, nested ones indented: what a reader pages through a file to learn.
 pub fn outline(store: &Store, repo: &str, path: &str) -> Result<String> {
-    let src = std::fs::read(store.abs(repo, path))
-        .with_context(|| format!("read {}", place(repo, path)))?;
+    let full = store.abs(repo, path);
+    // The index may hold the path from before it became a link to a secret.
+    anyhow::ensure!(
+        !text::secret_at(&full, path),
+        "{} is withheld: it opens a file named as secret",
+        place(repo, path)
+    );
+    let src = std::fs::read(full).with_context(|| format!("read {}", place(repo, path)))?;
     outline_of(&place(repo, path), path, &src)
 }
 
@@ -318,6 +324,12 @@ impl<'a> Show<'a> {
         }
     }
 
+    /// Whether what `bytes` reads of the file is a secret; at a commit a link reads as its target's path.
+    fn withholds(&self, repo: &str, path: &str) -> bool {
+        text::secret(path)
+            || self.q.rev.is_none() && text::secret_at(&self.store.abs(repo, path), path)
+    }
+
     /// `repo:path`, with the commit it was read from.
     fn headed(&self, repo: &str, path: &str) -> String {
         let at = place(repo, path);
@@ -487,7 +499,7 @@ impl<'a> Show<'a> {
             return Ok(format!("{head}: binary, {} bytes\n", bytes.len()));
         }
         let content = String::from_utf8_lossy(&bytes);
-        if text::secret(path) {
+        if self.withholds(repo, path) {
             return Ok(Self::withheld(&head, &content, want));
         }
         let total = content.lines().count();
@@ -920,6 +932,10 @@ impl<'a> Show<'a> {
         let suffix = format!(".{name}");
         let mut found = Vec::new();
         for (repo, path) in files {
+            // Left to `file` below, which names it and withholds what it holds.
+            if self.withholds(repo, path) {
+                continue;
+            }
             let (Some(lang), Some(src)) = (Lang::from_path(path), self.bytes(repo, path)) else {
                 continue;
             };

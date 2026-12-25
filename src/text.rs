@@ -130,10 +130,45 @@ pub(crate) const WITHHELD: &str = "[withheld: the file's name marks it as secret
 /// Whether a file's name says it holds secrets. Its path and line numbers may be named, its content never printed.
 pub(crate) fn secret(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    // A copy is as secret as the file it was made from.
+    let mut left = Some(name.as_str());
+    while let Some(name) = left {
+        if names_a_secret(name) {
+            return true;
+        }
+        left = without_copy_mark(name);
+    }
+    false
+}
+
+/// `secret` of what is read when the path is opened: a link shows its target's content.
+pub(crate) fn secret_at(full: &Path, path: &str) -> bool {
+    secret(path)
+        || std::fs::symlink_metadata(full).is_ok_and(|m| m.is_symlink())
+            && std::fs::canonicalize(full).is_ok_and(|to| secret(&to.to_string_lossy()))
+}
+
+/// The name less one mark that editors, backup tools and people put on a copy; None when it has none.
+fn without_copy_mark(name: &str) -> Option<&str> {
+    let bare = name.trim_matches('#').trim_end_matches(['.', ' ', '~']);
+    if bare.len() < name.len() {
+        return Some(bare);
+    }
+    let (rest, mark) = name.rsplit_once(['.', '-', '_', ' '])?;
+    let copy = [
+        "bak", "backup", "old", "orig", "save", "copy", "tmp", "swp", "swo",
+    ]
+    .iter()
+    .any(|m| mark.starts_with(m))
+        || !mark.is_empty() && mark.bytes().all(|b| b.is_ascii_digit());
+    (copy && !rest.is_empty()).then_some(rest)
+}
+
+fn names_a_secret(name: &str) -> bool {
     let parts: Vec<&str> = name.split('.').collect();
     // Source files are code whatever they are called, and a template is written to be shared. Only compiled-in
     // languages count: configuration must not open a file this refused.
-    if Lang::compiled_in(&name).is_some()
+    if Lang::compiled_in(name).is_some()
         || ["example", "sample", "template", "dist"]
             .iter()
             .any(|t| parts.contains(t))
@@ -141,15 +176,14 @@ pub(crate) fn secret(path: &str) -> bool {
         return false;
     }
     let (first, last) = (parts[0], parts[parts.len() - 1]);
-    let env =
-        parts.iter().skip(1).any(|p| *p == "env") || matches!(name.as_str(), ".env" | ".envrc");
+    let env = parts.iter().skip(1).any(|p| *p == "env") || matches!(name, ".env" | ".envrc");
     let key = matches!(
         last,
         "pem" | "key" | "p12" | "pfx" | "ppk" | "jks" | "keystore" | "tfvars" | "tfstate"
     ) || (matches!(first, "id_rsa" | "id_dsa" | "id_ecdsa" | "id_ed25519")
         && last != "pub")
         || matches!(
-            name.as_str(),
+            name,
             ".netrc"
                 | "_netrc"
                 | ".npmrc"
@@ -819,7 +853,7 @@ pub fn search(store: &Store, q: &Search, here: Option<&Path>) -> Result<String> 
 
 #[cfg(test)]
 mod tests {
-    use super::secret;
+    use super::{secret, secret_at};
 
     /// Fixed on 2026-12-25 from the rule as it stood before languages could be added: names may join this list,
     /// none may leave it.
@@ -866,5 +900,57 @@ mod tests {
         ] {
             assert!(secret(name), "{name} would be shown");
         }
+    }
+
+    #[test]
+    fn a_copy_of_a_secret_file_is_refused() {
+        for name in [
+            "server.pem.",
+            ".env ",
+            "server.key.bak",
+            "prod.env~",
+            "SERVER.KEY.BAK2",
+            "server.pem.old",
+            "server.key.orig~",
+            "server.pem.1",
+            ".server.key.swp",
+            "#server.key#",
+            "id_rsa_old",
+            "id_ed25519-backup",
+            "store.p12 copy",
+            "kubeconfig.2026-12-25",
+            ".netrc.save",
+            "secrets-old",
+        ] {
+            assert!(secret(name), "{name} would be shown");
+        }
+        for name in [
+            "notes.bak",
+            "monkey.old",
+            "keys.txt~",
+            "main.rs.orig",
+            "backup.md",
+            "secret.rs",
+            ".env.example",
+            "copy",
+            "1",
+            "",
+        ] {
+            assert!(!secret(name), "{name:?} would be withheld");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_as_secret_as_its_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::write(at(".env"), "A=1").unwrap();
+        std::fs::write(at("open.txt"), "a").unwrap();
+        std::os::unix::fs::symlink(at(".env"), at("notes.txt")).unwrap();
+        std::os::unix::fs::symlink(at("open.txt"), at("other.txt")).unwrap();
+        assert!(secret_at(&at("notes.txt"), "notes.txt"));
+        assert!(!secret_at(&at("other.txt"), "other.txt"));
+        assert!(!secret_at(&at("open.txt"), "open.txt"));
     }
 }

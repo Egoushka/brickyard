@@ -1,7 +1,9 @@
 //! Languages added by configuration, through the binary: the registry is read once per process.
 
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const GRAMMAR: &[u8] = include_bytes!("fixtures/tree-sitter-lua.wasm");
 const SHA: &str = "6d95607fc7d78964cfdf065ccb1ba76be5ed217c5ec0d0a3cace13c59fa1ae43";
@@ -79,9 +81,10 @@ sample = {{ code = "function a() b() end", parts = ["{shown} a"], calls = ["b"] 
         self.column("SELECT revision FROM file_language WHERE path = ?1", file)
     }
 
-    fn run(&self, args: &[&str]) -> (String, bool) {
+    fn command(&self) -> Command {
         let home = self.dir.path();
-        let out = Command::new(env!("CARGO_BIN_EXE_brickyard"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_brickyard"));
+        command
             .current_dir(self.repo())
             .env("HOME", home)
             .env("XDG_STATE_HOME", home.join("state"))
@@ -91,10 +94,60 @@ sample = {{ code = "function a() b() end", parts = ["{shown} a"], calls = ["b"] 
             .arg("--root")
             .arg(self.repo())
             .arg("--db")
-            .arg(self.dir.path().join("index.db"))
-            .args(args)
-            .output()
+            .arg(home.join("index.db"));
+        command
+    }
+
+    /// What the tools of one MCP session answer.
+    fn mcp(&self, calls: &[(&str, Value)]) -> Vec<String> {
+        let mut child = self
+            .command()
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
             .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut ask = |id: usize, method: &str, params: Value| {
+            let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+            writeln!(stdin, "{request}").unwrap();
+            if id == 0 {
+                let ready = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+                writeln!(stdin, "{ready}").unwrap();
+            }
+            loop {
+                let mut line = String::new();
+                assert!(out.read_line(&mut line).unwrap() > 0, "server closed");
+                let answer: Value = serde_json::from_str(&line).unwrap();
+                if answer["id"] == id {
+                    return answer;
+                }
+            }
+        };
+        let client = json!({"name": "test", "version": "0"});
+        ask(
+            0,
+            "initialize",
+            json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": client}),
+        );
+        let answers = calls
+            .iter()
+            .enumerate()
+            .map(|(i, (tool, arguments))| {
+                let params = json!({"name": tool, "arguments": arguments});
+                let answer = ask(i + 1, "tools/call", params);
+                assert!(answer["error"].is_null(), "{tool}: {answer}");
+                answer["result"].to_string()
+            })
+            .collect();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        answers
+    }
+
+    fn run(&self, args: &[&str]) -> (String, bool) {
+        let out = self.command().args(args).output().unwrap();
         let text = [out.stdout, out.stderr].concat();
         (
             String::from_utf8_lossy(&text).into_owned(),
@@ -344,7 +397,7 @@ fn an_added_language_does_not_open_secret_files() {
     let file = b.dir.path().join("languages.toml");
     let toml = std::fs::read_to_string(&file).unwrap();
     let claims = r#"extensions = ["moon", "env", "key", "pem", "tfvars", "sh"]
-files = ["kubeconfig", "id_rsa"]"#;
+files = ["kubeconfig", "id_rsa", ".env"]"#;
     let python = "\n[[language]]\nname = \"python\"\nextensions = [\"p12\", \"jks\"]\n";
     std::fs::write(
         &file,
@@ -361,6 +414,10 @@ files = ["kubeconfig", "id_rsa"]"#;
         "id_rsa",
         "store.p12",
         "app.jks",
+        ".env",
+        "UPPER.KEY",
+        "Mixed.Env",
+        "server.key.bak",
     ];
     for name in names {
         b.put(
@@ -369,6 +426,9 @@ files = ["kubeconfig", "id_rsa"]"#;
         );
     }
     b.put("open.sh", "function shown_part() end\n");
+    // Reached by an open name.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(b.repo().join(".env"), b.repo().join("link.moon")).unwrap();
     let (checked, ok) = b.run(&["languages", "check"]);
     assert!(ok, "{checked}");
     let (found, _) = b.run(&["find", "shown part hidden part"]);
@@ -380,14 +440,71 @@ files = ["kubeconfig", "id_rsa"]"#;
         &["text", "hidden_part"][..],
         &["callers", "hidden_part"],
         &["show", "hidden_part"],
+        &["show", "link.moon"],
+        &["map"],
+        &["map", "secrets.sh"],
+        &["audit"],
     ] {
         let (answer, _) = b.run(ask);
         assert!(!answer.contains("hunter2"), "{ask:?}: {answer}");
+    }
+    for ask in [&["map"][..], &["audit"]] {
+        let (answer, _) = b.run(ask);
+        assert!(!answer.contains("hidden_part"), "{ask:?}: {answer}");
+    }
+    let answers = b.mcp(&[
+        ("find", json!({"query": "hidden part"})),
+        ("text", json!({"literals": ["hidden_part"]})),
+        ("callers", json!({"name": "hidden_part"})),
+        ("show", json!({"at": "hidden_part"})),
+        ("show", json!({"at": ".env"})),
+        ("show", json!({"at": "link.moon"})),
+        ("map", json!({})),
+        ("audit", json!({})),
+    ]);
+    for answer in answers {
+        assert!(!answer.contains("hunter2"), "{answer}");
     }
     for name in names {
         let (answer, _) = b.run(&["show", name]);
         assert!(!answer.contains("hunter2"), "{name}: {answer}");
     }
+}
+
+/// A stylesheet named as secret is not read, and what an older brickyard stored of it goes.
+#[test]
+fn a_secret_design_file_leaves_the_index() {
+    let b = Bench::new();
+    let css = ":root { --hunter2: #123456; }\n.hunter2-card { color: var(--hunter2); }\n";
+    b.put("open.css", css);
+    let map = ["design", "map"];
+    let find = ["design", "find", "hunter2"];
+    assert!(b.run(&find).0.contains("hunter2"));
+    // The rows an older version left behind.
+    std::fs::rename(b.repo().join("open.css"), b.repo().join("secrets.css")).unwrap();
+    let store = rusqlite::Connection::open(b.dir.path().join("index.db")).unwrap();
+    for table in ["design_files", "design_parts", "design_token_uses"] {
+        store
+            .execute(&format!("UPDATE {table} SET path = 'secrets.css'"), [])
+            .unwrap();
+    }
+    drop(store);
+    for ask in [&map[..], &find] {
+        let (answer, _) = b.run(ask);
+        assert!(
+            !answer.contains("--hunter2") && !answer.contains("hunter2-card"),
+            "{answer}"
+        );
+    }
+    let store = rusqlite::Connection::open(b.dir.path().join("index.db")).unwrap();
+    let left: i64 = store
+        .query_row(
+            "SELECT count(*) FROM design_parts WHERE path = 'secrets.css'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
 }
 
 /// The sandbox offers a grammar nothing but memory: one that asks for a system call does not load.

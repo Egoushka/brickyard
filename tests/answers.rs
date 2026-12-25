@@ -497,3 +497,80 @@ fn a_shared_language_alone_does_not_pick_among_same_named_parts() {
         "{out}"
     );
 }
+
+/// A tracked link with an open name, whose target's path even holds the word asked for.
+#[cfg(unix)]
+fn linked_secret() -> tempfile::TempDir {
+    let dir = checkout();
+    let d = dir.path();
+    write(
+        d,
+        "conf/TOKEN_NAME.env",
+        "TOKEN_NAME=hunter2-linked\ndef login(): return 'hunter2-linked'\n",
+    );
+    std::os::unix::fs::symlink("conf/TOKEN_NAME.env", d.join("memo.txt")).unwrap();
+    std::os::unix::fs::symlink("conf/TOKEN_NAME.env", d.join("memo.py")).unwrap();
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-qm", "links"]);
+    dir
+}
+
+#[cfg(unix)]
+#[test]
+fn show_withholds_a_secret_behind_an_open_link() {
+    let dir = linked_secret();
+    for args in [
+        &["show", "memo.txt"][..],
+        &["show", "memo.py"],
+        &["show", "memo.txt:1"],
+        &["show", "memo.txt:1-1"],
+    ] {
+        let (_, out) = call(dir.path(), args);
+        assert!(!out.contains("hunter2"), "{args:?}: {out}");
+    }
+    let out = run(dir.path(), &["show", "memo.txt"]);
+    assert!(out.contains("withheld"), "{out}");
+}
+
+/// From a subdirectory the name is looked up among the listed files, links included.
+#[cfg(unix)]
+#[test]
+fn show_withholds_a_part_behind_an_open_link() {
+    let dir = linked_secret();
+    let d = dir.path();
+    for cwd in [".", "conf"] {
+        let o = Command::new(env!("CARGO_BIN_EXE_brickyard"))
+            .current_dir(d.join(cwd))
+            .arg("--root")
+            .arg(d)
+            .arg("--db")
+            .arg(d.join(".git/by.db"))
+            .args(["show", "memo.py:login"])
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned();
+        assert!(!out.contains("hunter2"), "{cwd}: {out}");
+        assert!(out.contains("withheld"), "{cwd}: {out}");
+    }
+}
+
+/// The index still holds the parts of the file that was there.
+#[cfg(unix)]
+#[test]
+fn map_withholds_an_indexed_file_that_became_a_link_to_a_secret() {
+    let dir = linked_secret();
+    let d = dir.path();
+    assert!(run(d, &["map", "src/a.py"]).contains("load"));
+    std::fs::remove_file(d.join("src/a.py")).unwrap();
+    std::os::unix::fs::symlink("../conf/TOKEN_NAME.env", d.join("src/a.py")).unwrap();
+    let (_, out) = call(d, &["map", "src/a.py"]);
+    assert!(!out.contains("login"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn callers_withholds_a_secret_behind_an_open_link() {
+    let dir = linked_secret();
+    let (_, out) = call(dir.path(), &["callers", "TOKEN_NAME"]);
+    assert!(!out.contains("hunter2"), "{out}");
+}
