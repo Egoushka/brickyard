@@ -50,7 +50,8 @@ calls = ["b"]
 - `extensions` and `files` (whole file names) say what the entry covers. An entry named like a compiled-in language may
   only add these: `name = "python"`, `extensions = ["pyx"]`.
 - `query` is a tree-sitter query. `@definition.<kind>` with `@name` makes a part, `@reference.call` with `@name` a call,
-  `@import` the text that names another file or module.
+  `@import` the text that names another file or module. Where the grammar puts a body beside its signature, `@body` in the
+  same pattern joins them.
 - `grammar` is a WebAssembly build (`tree-sitter build --wasm`) with its `sha256`, from an https `url` (a `.tgz` needs
   `member`) or a local `path`. Set `symbol` when the grammar's own name differs from `name`.
 - `sample` must parse without errors and give exactly the listed parts, calls and imports.

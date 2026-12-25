@@ -1788,36 +1788,47 @@ fn added_kind(capture: &str) -> Option<&str> {
 fn read_query(def: &'static Def, tree: &Tree, query: &Query, src: &[u8]) -> FileParse {
     let mut out = FileParse::default();
     let names = query.capture_names();
-    // (node, name, kind) of definitions.
-    let mut defs: Vec<(Node, Node, &str)> = Vec::new();
+    // (node, body beside it, name, kind) of definitions.
+    let mut defs: Vec<(Node, Option<Node>, Node, &str)> = Vec::new();
     let mut calls: Vec<Node> = Vec::new();
     let mut imports: Vec<Node> = Vec::new();
     let mut cursor = QueryCursor::new();
     let mut matches = cursor.matches(query, tree.root_node(), src);
     while let Some(m) = matches.next() {
-        let name = m
-            .captures()
-            .iter()
-            .find(|c| names[c.index as usize] == "name")
-            .map(|c| c.node);
+        let captured = |wanted: &str| {
+            m.captures()
+                .iter()
+                .find(|c| names[c.index as usize] == wanted)
+                .map(|c| c.node)
+        };
+        let (name, body) = (captured("name"), captured("body"));
         for c in m.captures() {
             let capture = names[c.index as usize];
             if capture == "import" {
                 imports.push(c.node);
             } else if let (Some(kind), Some(name)) = (added_kind(capture), name) {
-                defs.push((c.node, name, kind));
+                defs.push((c.node, body, name, kind));
             } else if let ("reference.call", Some(name)) = (capture, name) {
                 calls.push(name);
             }
         }
     }
-    // Outer before inner; of two patterns on one node the first written wins.
-    defs.sort_by_key(|(n, ..)| (n.start_byte(), std::cmp::Reverse(n.end_byte())));
-    defs.dedup_by_key(|(n, ..)| n.id());
+    // One name is one part: the widest node that defines it.
+    let end = |n: &Node, body: &Option<Node>| body.map_or(n.end_byte(), |b| b.end_byte());
+    defs.sort_by_key(|(n, body, name, _)| {
+        (
+            name.start_byte(),
+            n.start_byte(),
+            std::cmp::Reverse(end(n, body)),
+        )
+    });
+    defs.dedup_by_key(|(_, _, name, _)| name.id());
+    // Outer before inner.
+    defs.sort_by_key(|(n, body, ..)| (n.start_byte(), std::cmp::Reverse(end(n, body))));
     let defined: std::collections::HashSet<usize> =
-        defs.iter().map(|(_, name, _)| name.id()).collect();
+        defs.iter().map(|(_, _, name, _)| name.id()).collect();
     let mut open: Vec<usize> = Vec::new();
-    for (node, name, kind) in defs {
+    for (node, beside, name, kind) in defs {
         let name = text(name, src).to_string();
         if name.is_empty() {
             continue;
@@ -1830,8 +1841,9 @@ fn read_query(def: &'static Def, tree: &Tree, query: &Query, src: &[u8]) -> File
         }
         let scope = open.last().map(|&i| out.parts[i].qname.as_str());
         let qname = scope.map_or(name.clone(), |s| format!("{s}.{name}"));
-        let whole = String::from_utf8_lossy(&src[node.byte_range()]);
-        let sig = match node.child_by_field_name("body") {
+        let last = beside.unwrap_or(node);
+        let whole = String::from_utf8_lossy(&src[node.start_byte()..last.end_byte()]);
+        let sig = match beside.or_else(|| node.child_by_field_name("body")) {
             Some(body) => {
                 String::from_utf8_lossy(&src[node.start_byte()..body.start_byte()]).into_owned()
             }
@@ -1841,7 +1853,7 @@ fn read_query(def: &'static Def, tree: &Tree, query: &Query, src: &[u8]) -> File
                 None => whole.lines().next().unwrap_or("").to_string(),
             },
         };
-        let (chash, shash) = hashes(node, src);
+        let (chash, shash) = hashes_of(node, beside, src);
         open.push(out.parts.len());
         out.parts.push(Part {
             kind: languages::kind(def, kind),
@@ -1850,9 +1862,9 @@ fn read_query(def: &'static Def, tree: &Tree, query: &Query, src: &[u8]) -> File
             sig: collapse(&sig).trim_end_matches(['=', ' ']).to_string(),
             doc: doc(Lang::Added(def), node, src),
             start_line: node.start_position().row + 1,
-            end_line: node.end_position().row + 1,
+            end_line: last.end_position().row + 1,
             start_byte: node.start_byte(),
-            end_byte: node.end_byte(),
+            end_byte: last.end_byte(),
             chash,
             shash,
             calls: Vec::new(),
@@ -2027,10 +2039,14 @@ fn doc(lang: Lang, node: Node, src: &[u8]) -> String {
 }
 
 fn hashes(node: Node, src: &[u8]) -> (String, String) {
+    hashes_of(node, None, src)
+}
+
+fn hashes_of(node: Node, beside: Option<Node>, src: &[u8]) -> (String, String) {
     let mut c = blake3::Hasher::new();
     let mut s = blake3::Hasher::new();
     let mut cursor = node.walk();
-    let mut stack = vec![node];
+    let mut stack: Vec<Node> = beside.into_iter().chain([node]).collect();
     while let Some(n) = stack.pop() {
         if is_comment(n) {
             continue;
