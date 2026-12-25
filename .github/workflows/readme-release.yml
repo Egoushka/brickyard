@@ -1,0 +1,30 @@
+# Every command in the README, run against the binary a stranger downloads: the latest release, installed with the
+# README's own line. `cargo test` runs the same script against the build (tests/readme_commands.rs). A README that is
+# ahead of the release stays green when its "Not in the latest release yet:" paragraph names what is missing.
+name: readme-release
+on:
+  pull_request:
+    paths: [README.md, .github/readme-commands.sh, .github/workflows/readme-release.yml]
+  push:
+    branches: [main]
+    paths: [README.md, .github/readme-commands.sh, .github/workflows/readme-release.yml]
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  schedule:
+    - cron: "37 5 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  commands:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: sh .github/readme-commands.sh
