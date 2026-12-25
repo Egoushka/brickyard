@@ -121,8 +121,9 @@ fn binary_prints_the_crate_version() {
     let out = String::from_utf8(o.stdout).unwrap();
     assert_eq!(
         out.trim(),
-        format!("brickyard {}", env!("CARGO_PKG_VERSION"))
+        format!("brickyard {}", env!("BRICKYARD_BUILD_VERSION"))
     );
+    assert!(out.starts_with(&format!("brickyard {}", env!("CARGO_PKG_VERSION"))));
 }
 
 #[test]

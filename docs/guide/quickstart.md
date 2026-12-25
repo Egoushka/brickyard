@@ -1,33 +1,52 @@
 ---
 title: "Quickstart"
-description: "Build brickyard from source, index a repository, and run find, show and dups once."
+description: "Install brickyard, index a repository, and run find, show and dups once."
 order: 2
 section: "Get started"
 ---
 
-## Requirements
+## Install a release
+
+```bash
+f=$(mktemp) && curl -fsSL https://github.com/Egoushka/brickyard/releases/latest/download/install.sh -o "$f" && sh "$f"
+```
+
+The script checks the sha256 of the build for your OS and CPU and puts `brickyard` in `~/.local/bin`; `INSTALL_DIR`
+changes the folder and `VERSION` picks a release. It needs `curl` or `wget`, and `sha256sum` or `shasum`.
+
+| Platform | Release build |
+|---|---|
+| Linux x86_64, glibc | yes |
+| Linux arm64, glibc | yes |
+| macOS, Apple silicon | yes |
+| macOS, Intel | no: build from source |
+| Windows | no |
+
+Linux builds are made on Ubuntu 24.04. On Debian 12 (x86_64) release 1.0.0 works but prints a `GLIBC_2.39` warning.
+
+## Or build from source
+
+A source build has what `main` has, which can be more than the latest release. You need:
 
 - A Rust toolchain that supports edition 2024 and the WebAssembly runtime (Rust 1.95 or newer). CI uses the `stable` toolchain. See [Cargo.toml](../../Cargo.toml).
 - A C compiler. The tree-sitter grammars and the bundled SQLite are compiled from C during the build.
 - `git`, to clone the repository.
 
-No release binary exists yet, so you build from a clone.
-
-## Install
-
 ```bash
 git clone https://github.com/Egoushka/brickyard.git
 cd brickyard
-cargo install --path .
+cargo install --locked --path .
 ```
 
-The first build compiles several grammars and SQLite and can take several minutes. When it ends, check the binary:
+The first build compiles several grammars and SQLite and can take several minutes.
+
+Either way, check the binary:
 
 ```bash
 brickyard --version
 ```
 
-It prints `brickyard 0.1.0`.
+It prints the version and, for a build that knows it, the commit: `brickyard 1.0.0 (123456789abc)`.
 
 ## First run
 

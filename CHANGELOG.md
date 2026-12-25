@@ -8,6 +8,7 @@
 - **memory on a large repo:** `map`, `audit`, `campaign`, `triage` and the change tools no longer hold every edge between parts at once; on a repo of 22,000 files `map` took more than 26 GB and did not finish
 - **withheld names:** a copy of a secret file is withheld with its mark at the end or before the extension (`secrets copy.yaml`, `id_rsa (1)`, `.id_rsa.swp`), so is what `show` and `callers` read through a link that passes a secret name, and `show --json` prints neither source nor signature for such a path
 - **tool groups:** `brickyard mcp --tools core|all|<groups>` offers only those tools, and the server instructions name only them; the default stays `all`
+- **version and docs:** `--version` adds the commit it was built from; the guide says that releases exist and for which platforms; the README install line fails when `curl` is missing instead of exiting 0\n- **tool groups:** `brickyard mcp --tools core|all|<groups>` offers only those tools, and the server instructions name only them; the default stays `all`
 - **no default board command:** `notify` runs only the command in `BRICKYARD_BOARD_CMD`, and says so when it is unset; before, it ran `wh board add`
 - **help text:** every command and argument has a description; server instructions no longer assume one setup
 - **what is indexed:** `index`, `doctor` and the first answer say when a `repos.toml` above the current repo replaces it, and `index`, `find` and `dups` say "nothing indexed" on an index with no code
@@ -20,7 +21,7 @@
 - **languages by configuration:** `brickyard languages list|check|fetch`; an entry (extensions, pinned WebAssembly grammar, query, sample) adds a language without a new release; 14 entries ship; building now needs Rust 1.95
 - **twins:** `brickyard twins FILE [--old BEFORE]` names the existing function a newly added one copies or seems to repeat; read-only, `--json` for hooks
 - **references reads:** `references find`, `show` and `list` only read the store; after a schema change or on an empty index they name `brickyard references update`, which refills it, in place of refilling it themselves
-- **references for agents:** MCP tools `references_find`, `references_show` and `references_list` (53 tools total), read-only; `--topic` on `find` and `list`; the best hit of each repository comes first; hits carry topics and a link to the file
+- **references for agents:** MCP tools `references_find`, `references_show` and `references_list`, read-only; `--topic` on `find` and `list`; the best hit of each repository comes first; hits carry topics and a link to the file
 - **references:** `brickyard references add|list|remove|update|find|show` searches selected public repositories in a store and clone folder of their own (`BRICKYARD_REFERENCES`), with repo, commit and licence on every hit; github.com repos come as source archives, the code is never built or run
 
 
@@ -31,7 +32,7 @@
 ### Features
 - **find:** ranks by the words inside a part too, matches other forms of a word, puts the caller's repo first and test code lower
 - **lookups:** `show <path>` outlines a file and `show` takes several targets; `map` on one file prints the outline and imports instead of every edge
-- **lookups:** `text` searches literals in indexed files and reports the part and line; `callers` lists who calls or uses a name and which tests import its module (MCP: 52 tools)
+- **lookups:** `text` searches literals in indexed files and reports the part and line; `callers` lists who calls or uses a name and which tests import its module
 - **callers:** reads every repo, language and script that mentions the name, says what it searched and what it did not, and marks a definition whose file changed after indexing
 - **lookups:** `find`, `show` and `callers` answer from the index, check the files they name and refresh the rest in the background; the answer says how old the index is
 - **lookups:** secret files (`.env`, key files, `credentials.json`) are named by path and line, never printed; source files are printed whatever their name

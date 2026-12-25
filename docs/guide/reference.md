@@ -11,7 +11,7 @@ section: "Reference"
 brickyard [--root DIR] [--db FILE] [--no-refresh] [--ledger FILE] <command>
 ```
 
-`brickyard --version` prints the version, for example `brickyard 0.1.0`.
+`brickyard --version` prints the version and the commit it was built from, for example `brickyard 1.0.0 (123456789abc)`.
 
 ## Global options
 
