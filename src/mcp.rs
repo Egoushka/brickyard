@@ -1291,7 +1291,7 @@ impl Server {
     }
 
     #[tool(
-        description = "List the parts that call or use a name, each marked exact or by-name as map marks edges, with the line that does it, and the files (tests apart) that import its module. Use instead of grepping for `name(` or an import.",
+        description = "List the parts that call or use a name, each marked exact or by-name as map marks edges, with the line that does it, and the files (tests apart) that import its module. Reads every repo, language and script that mentions the name; the last line says what was searched and what was not. Use instead of grepping for `name(` or an import.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

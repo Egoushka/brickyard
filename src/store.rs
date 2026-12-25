@@ -824,6 +824,22 @@ impl Store {
         root.join(rel)
     }
 
+    /// Directories under `root` that are not its own: a root nested inside is read as its own repo, not twice.
+    pub(crate) fn left_out(&self, root: &Root) -> Vec<PathBuf> {
+        self.roots
+            .iter()
+            .filter(|o| o.path != root.path && o.path.starts_with(&root.path))
+            .map(|o| o.path.clone())
+            .chain(root.skip.iter().map(|s| {
+                if s.is_absolute() {
+                    s.clone()
+                } else {
+                    root.path.join(s)
+                }
+            }))
+            .collect()
+    }
+
     /// Bring the store in line with the files on disk; only changed files are reparsed.
     pub fn refresh(&mut self) -> Result<Refresh> {
         let t0 = Instant::now();

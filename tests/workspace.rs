@@ -252,3 +252,118 @@ fn lookups_from_a_linked_worktree_read_its_files_without_a_flag() {
     let boss = ask(&ws.join("boss/.claude/worktrees/b"), &["text", "secret"]);
     assert!(boss.starts_with("no match"), "{boss}");
 }
+
+fn git_init(dir: &Path) {
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["init", "-q"])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+/// alpha defines `helper_zq`; beta, a git checkout, only uses it, from Rust, Python and a shell script.
+fn used_from_another_repo(dir: &Path) {
+    workspace(dir);
+    write(
+        &dir.join("personal/alpha/src/lib.rs"),
+        "pub fn helper_zq() {}\n\npub fn lonely_zq() {}\n",
+    );
+    write(
+        &dir.join("personal/beta/src/lib.rs"),
+        "use alpha::helper_zq;\n\npub fn caller() {\n    helper_zq();\n}\n",
+    );
+    write(
+        &dir.join("personal/beta/tool.py"),
+        "def drive(lib):\n    lib.helper_zq()\n",
+    );
+    write(
+        &dir.join("personal/beta/run.sh"),
+        "# helper_zq in a comment\nalpha helper_zq --now\n",
+    );
+    git_init(&dir.join("personal/beta"));
+}
+
+#[test]
+fn callers_scans_every_repo_and_every_language_that_mentions_the_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    used_from_another_repo(dir.path());
+    for cwd in [dir.path().to_path_buf(), dir.path().join("personal/alpha")] {
+        let out = run(&cwd, state.path(), &["callers", "helper_zq"]);
+        for expected in [
+            "[by-name] beta:src/lib.rs:4 caller: helper_zq();",
+            "[by-name mention] beta:tool.py:2 drive: lib.helper_zq()",
+            "[by-name mention] beta:run.sh:2 top level: alpha helper_zq --now",
+        ] {
+            assert!(out.contains(expected), "missing {expected:?} in {out}");
+        }
+        assert!(!out.contains("run.sh:1"), "{out}");
+        assert!(!out.contains("no other"), "{out}");
+    }
+}
+
+#[test]
+fn callers_says_no_use_only_of_what_it_searched_and_names_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    used_from_another_repo(dir.path());
+    let out = run(dir.path(), state.path(), &["callers", "lonely_zq"]);
+    assert!(
+        out.contains("no other line calls or uses lonely_zq in what was searched"),
+        "{out}"
+    );
+    assert!(out.contains("searched: "), "{out}");
+    assert!(out.contains("ignored files"), "{out}");
+
+    let out = run(
+        dir.path(),
+        state.path(),
+        &["callers", "helper_zq", "--repo", "alpha"],
+    );
+    assert!(out.contains("searched: alpha only"), "{out}");
+
+    // A repo with its own definition: its lines are counted and named, not silently dropped.
+    write(
+        &dir.path().join("personal/beta/src/own.rs"),
+        "pub fn lonely_zq() {}\n\npub fn here() {\n    lonely_zq();\n}\n",
+    );
+    let out = run(
+        &dir.path().join("personal/alpha"),
+        state.path(),
+        &["callers", "lonely_zq"],
+    );
+    assert!(
+        out.contains("lonely_zq is also defined in beta")
+            && out.contains("1 lines naming it there"),
+        "{out}"
+    );
+    assert!(!out.contains("no other line"), "{out}");
+}
+
+#[test]
+fn callers_marks_a_file_that_changed_after_it_was_indexed() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    used_from_another_repo(dir.path());
+    run(dir.path(), state.path(), &["callers", "helper_zq"]);
+    write(
+        &dir.path().join("personal/alpha/src/lib.rs"),
+        "// moved\n// down\npub fn helper_zq() {}\n",
+    );
+    let out = run(
+        dir.path(),
+        state.path(),
+        &["callers", "helper_zq", "--no-refresh"],
+    );
+    assert!(
+        out.contains("defines alpha:src/lib.rs fn helper_zq: file changed after it was indexed; run a refresh"),
+        "{out}"
+    );
+    // The definition's new line is not listed as a use of itself.
+    assert!(!out.contains("alpha:src/lib.rs:3"), "{out}");
+}

@@ -52,7 +52,7 @@ refresh). Output is the same text as the command line prints. If something fails
 | `find` | `query` (required), `kind`, `lang`, `repo`, `limit` | Find existing parts by what they do before writing code. One line per part: `[repo:]path:lines kind name signature`. |
 | `show` | `at` (required), `also`, `findings` | Print the current source of a part by `path:line` or name, or a file's outline by path. `also` answers more targets in the same call; open codex findings are counted unless `findings` is set. |
 | `text` | `literals` (required), `repo`, `path`, `ignore_case`, `all` | Lines of the current indexed files that hold any of the literals, under the part around each. |
-| `callers` | `name` (required), `repo`, `all` | Parts that call or use a name, marked `exact` or `by-name`, and the files (tests apart) that import its module. |
+| `callers` | `name` (required), `repo`, `all` | Parts that call or use a name, marked `exact` or `by-name` (mentions from other languages and scripts included), and the files (tests apart) that import its module. Ends with what was searched. |
 | `dups` | `all` | Groups of same-shape parts, most duplicated lines first. |
 | `map` | `target` | Modules, units and imports/calls/tests edges of a repo or path prefix; each edge marked `exact` or `by-name`. |
 | `refresh` | none | Re-index changed files now and report counts. |

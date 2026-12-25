@@ -78,7 +78,9 @@ one repo and `brickyard show repo:path:line` takes the same prefix.
   holds one of the literals, with its number, under the part around it. It reads every indexed file (source, package
   manifests, design files), prefers the current directory's repo and says how many lines it left out.
 - **Lists callers.** `brickyard callers parse_config` prints the parts that call or use a name, each `[exact]`,
-  `[by-name]` or `[by-name use]` (named without a call), and the files that import its module, tests apart.
+  `[by-name]`, `[by-name use]` (named without a call) or `[by-name mention]` (another language, a script, a document),
+  and the files that import its module, tests apart. It reads every repo that mentions the name and ends by saying
+  what it searched.
 - **Reads your worktree.** `show`, `map`, `text` and `callers` run inside a linked git worktree of an indexed repo
   read that worktree, keep its index in the worktree's git directory and print the root that answered. Waivers and bug
   records stay in the main store. `--root`, `--manifest` and `--db` turn this off.

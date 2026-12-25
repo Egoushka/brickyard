@@ -6,6 +6,7 @@ pub mod codex;
 pub mod coord;
 pub mod design;
 pub mod doctor;
+mod git;
 pub mod graph;
 pub mod lookup;
 pub mod mcp;
