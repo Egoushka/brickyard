@@ -3,6 +3,9 @@
 
 ## Unreleased (2026-12-20)
 
+### Added
+- **references:** `brickyard references add|list|remove|update|find|show` searches selected public repositories in a store and clone folder of their own (`BRICKYARD_REFERENCES`), with repo, commit and licence on every hit; github.com repos come as source archives, the code is never built or run
+
 
 ### Schema
 

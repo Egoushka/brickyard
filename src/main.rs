@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail};
-use brickyard::{query, store::Store};
+use brickyard::{query, references::References, store::Store};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -210,6 +210,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: DesignCmd,
     },
+    /// Public repos we did not write, in a store of their own ($BRICKYARD_REFERENCES).
+    References {
+        #[command(subcommand)]
+        cmd: ReferencesCmd,
+    },
     /// MCP server on stdio.
     Mcp,
     /// Print a redacted, paste-able report for bug reports; exits 1 when a check fails. Sends nothing anywhere.
@@ -219,6 +224,90 @@ enum Cmd {
         #[command(subcommand)]
         cmd: TasteCmd,
     },
+}
+
+#[derive(Subcommand)]
+enum ReferencesCmd {
+    /// Add https git URLs (cloned shallow) or local folders (indexed where they are, never changed).
+    Add {
+        #[arg(required = true)]
+        sources: Vec<String>,
+        /// What the repo is for; repeat for several. Adding a repo again merges them.
+        #[arg(long = "topic")]
+        topics: Vec<String>,
+        /// Where we learned about the repo: free text or a URL.
+        #[arg(long)]
+        from: Option<String>,
+    },
+    /// Name, source, commit, licence, parts, source bytes, topics and origin of each repo.
+    List,
+    /// Drop a repo's parts, and its clone when `add` made one.
+    Remove { name: String },
+    /// Fetch the clones and reindex changed files; all repos without a name.
+    Update { name: Option<String> },
+    /// Find parts by what they do, in reference repos only.
+    Find {
+        words: Vec<String>,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        lang: Option<String>,
+        /// Only this repo.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Exact result count; default cuts at the largest score drop.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show a hit with its commit and licence, by repo:path:line or name.
+    Show {
+        at: String,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn references(cmd: &ReferencesCmd) -> Result<()> {
+    let mut refs = References::open(&brickyard::references::default_dir())?;
+    let report = |r: brickyard::references::Report| {
+        print!("{}", r.text);
+        if r.failed {
+            std::process::exit(1);
+        }
+    };
+    match cmd {
+        ReferencesCmd::Add {
+            sources,
+            topics,
+            from,
+        } => report(refs.add(sources, topics, from.as_deref())?),
+        ReferencesCmd::Remove { name } => report(refs.remove(name)?),
+        ReferencesCmd::Update { name } => report(refs.update(name.as_deref())?),
+        ReferencesCmd::List => print!("{}", refs.list()?),
+        ReferencesCmd::Find {
+            words,
+            kind,
+            lang,
+            repo,
+            limit,
+            json,
+        } => {
+            let opts = query::FindOpts {
+                kind: kind.clone(),
+                lang: lang.clone(),
+                repo: repo.clone(),
+                limit: *limit,
+                here: None,
+            };
+            print!("{}", refs.find(&words.join(" "), &opts, *json)?);
+        }
+        ReferencesCmd::Show { at, json } => print!("{}", refs.show(at, *json)?),
+    }
+    Ok(())
 }
 
 #[derive(Subcommand)]
@@ -622,6 +711,10 @@ fn main() -> Result<()> {
         let (report, ok) = brickyard::doctor::report(&root, cli.db.as_deref());
         print!("{report}");
         std::process::exit(if ok { 0 } else { 1 });
+    }
+    // Before the manifest is read: the references store has nothing to do with the workspace.
+    if let Cmd::References { cmd } = &cli.cmd {
+        return references(cmd);
     }
     let manifold_mentions = cli_mentions(&cli);
     if let Cmd::Taste { cmd } = &cli.cmd {
@@ -1065,7 +1158,9 @@ fn main() -> Result<()> {
             }
             return Ok(());
         }
-        Cmd::Index | Cmd::Mcp | Cmd::Doctor | Cmd::Taste { .. } => unreachable!("handled above"),
+        Cmd::Index | Cmd::Mcp | Cmd::Doctor | Cmd::Taste { .. } | Cmd::References { .. } => {
+            unreachable!("handled above")
+        }
     };
     print!("{out}");
     Ok(())

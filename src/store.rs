@@ -25,6 +25,8 @@ pub struct Store {
     pub root: PathBuf,
     pub roots: Vec<Root>,
     pub conn: Connection,
+    /// A store of other people's code: no design indexing and no findings on it.
+    pub code_only: bool,
     activated: std::collections::HashSet<String>,
 }
 
@@ -652,7 +654,11 @@ impl Store {
 
     /// One store over many roots. A single unnamed root is the per-root store of v0.
     pub fn open_roots(roots: Vec<Root>, db: Option<&Path>) -> Result<Store> {
-        let first = roots.first().context("no roots to index")?.path.clone();
+        // A store named by file may hold no repo at all: the refresh then empties it.
+        if db.is_none() && roots.is_empty() {
+            anyhow::bail!("no roots to index");
+        }
+        let first = roots.first().map(|r| r.path.clone()).unwrap_or_default();
         let db = db
             .map(Path::to_path_buf)
             .unwrap_or_else(|| default_db_roots(&roots));
@@ -711,6 +717,7 @@ impl Store {
             root: first,
             roots,
             conn,
+            code_only: false,
             activated: std::collections::HashSet::new(),
         })
     }
@@ -1118,13 +1125,15 @@ impl Store {
         {
             return Err(e);
         }
-        crate::design::refresh(
-            &mut self.conn,
-            &roots,
-            &design_files,
-            &design_notes,
-            components_changed,
-        )?;
+        if !self.code_only {
+            crate::design::refresh(
+                &mut self.conn,
+                &roots,
+                &design_files,
+                &design_notes,
+                components_changed,
+            )?;
+        }
         out.parts = self
             .conn
             .query_row("SELECT count(*) FROM parts", [], |r| r.get::<_, i64>(0))?

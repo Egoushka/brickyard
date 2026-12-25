@@ -90,6 +90,23 @@ one repo and `brickyard show repo:path:line` takes the same prefix.
 - **Measures its own recall.** `brickyard eval` scores `find` on a labelled set and exits 1 below the baseline; CI runs
   it on every change.
 
+## Code you did not write
+
+`brickyard references` keeps selected public repositories in a second store, apart from your own: ideas to read
+when you want to see how others did something.
+
+```sh
+brickyard references add https://github.com/BurntSushi/memchr --topic "substring search"
+brickyard references find "find the first occurrence of a byte in a slice"
+brickyard references show memchr:src/memmem/mod.rs:185
+```
+
+Every hit ends in `[repo@commit licence]`, with a note when the licence is copyleft or not recognised: read such
+code for ideas, do not copy it. The licence is the one a file declares for itself (`SPDX-License-Identifier`),
+else that of the licence file nearest above the part, else `unknown`.
+The code is only read, never built or run. `find` ranks by words as it does on your own code; over many
+repositories the first hit is not always the best one. See the [reference](docs/guide/reference.md#references).
+
 ## What it does not do
 
 - It searches words, not meaning: no embeddings. It reads the words inside a function and matches other forms of them,

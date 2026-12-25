@@ -374,8 +374,10 @@ pub fn show_parts(store: &Store, at: &str) -> Result<Vec<Shown>> {
             match src.get(a as usize..b as usize) {
                 Some(span) if blake3::hash(&src).to_hex()[..32] == indexed => {
                     let source = String::from_utf8_lossy(span).into_owned();
-                    shown.open_findings =
-                        crate::codex::open_for_path(store, &h.repo, &h.path).unwrap_or_default();
+                    if !store.code_only {
+                        shown.open_findings = crate::codex::open_for_path(store, &h.repo, &h.path)
+                            .unwrap_or_default();
+                    }
                     shown.source = Some(source);
                 }
                 _ => shown.stale = true,

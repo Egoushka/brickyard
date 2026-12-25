@@ -1,3 +1,4 @@
+pub mod archive;
 pub mod campaign;
 pub mod change;
 pub mod codex;
@@ -9,6 +10,7 @@ pub mod mcp;
 pub mod parse;
 pub mod proof;
 pub mod query;
+pub mod references;
 pub mod store;
 pub mod taste;
 pub mod triage;

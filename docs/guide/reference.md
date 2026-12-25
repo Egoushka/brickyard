@@ -30,6 +30,7 @@ These work with every command.
 |---|---|
 | `XDG_STATE_HOME` | Base directory of the default store. If unset, `$HOME/.local/state` is used. |
 | `BRICKYARD_TASTE_LEDGER` | Path to the taste ledger when `--ledger` is not given. |
+| `BRICKYARD_REFERENCES` | Folder of the `references` store and clones. Default: `brickyard/references/` under the state directory. Keep it outside your repositories. |
 
 ## Commands
 
@@ -198,6 +199,50 @@ brickyard mcp --root /path/to/repo
 ```
 
 Runs an MCP server on standard input and output. See [MCP server](mcp.md).
+
+### references
+
+```bash
+brickyard references add SOURCE... [--topic T]... [--from TEXT]
+brickyard references list
+brickyard references remove NAME
+brickyard references update [NAME]
+brickyard references find WORDS... [--kind K] [--lang L] [--repo NAME] [--limit N] [--json]
+brickyard references show repo:path:line|NAME [--json]
+```
+
+Code you did not write, in its own database and clone folder (`BRICKYARD_REFERENCES`). `find` and the MCP server
+never see it, and the global options (`--root`, `--manifest`, `--db`) do not apply.
+
+| Command | What it does |
+|---|---|
+| `add` | `SOURCE` is an `https://` URL or a local folder, which is indexed where it is and never written to: the top directory of a git checkout, or a folder git tracks nothing in, such as an unpacked release. A `https://github.com/OWNER/REPO` URL is downloaded as its source archive, without git or a token; other hosts are cloned shallow. `--topic` (repeatable) says what the repo is for, `--from` where you learned of it. Adding a repo again keeps one entry, merges the topics and keeps the first `--from`. Downloads run without the writers' lock; a second writer that has to wait says so. |
+| `list` | Tab separated: name, source, commit, licence, parts, bytes of indexed source, topics, from. |
+| `remove` | Drops the parts, and the clone if `add` made it. A checkout added in place is left as it is. |
+| `update` | Brings downloaded and cloned repos to their default branch's head and reindexes changed files. An archive is downloaded only as far as its commit id when that has not changed. For a checkout added in place it only reindexes. |
+| `find`, `show` | As `find` and `show` above, over references only. They do not refresh: run `update` after a checkout changes. |
+
+Each hit ends in `[repo@commit licence]`. The commit is the checkout's `HEAD`, `unknown` for a folder without git; uncommitted edits in an in-place
+checkout are indexed too. The licence is an SPDX id read from the text of the nearest licence file above the part
+(named `LICENSE*`, `LICENCE*`, `COPYING*` or `UNLICENSE*`, source files aside), and `unknown` when there is none or its text is not recognised.
+A file that declares `SPDX-License-Identifier` in the comments at its top has that licence for its parts; where the
+folder around it says otherwise both show (`MIT by file header, folder GPL-3.0`) and the note is the stricter one's.
+`README` statements are not read, and a GPL-family id read from a licence text does not say "only" or "or later". Copyleft and unknown hits carry a note: read for ideas, do not copy.
+
+The commit of a github.com repo is the one `git archive` wrote into the archive; an archive without one is
+refused. An archive is unpacked into an empty folder that replaces the old one only when complete. Unsafe paths,
+links that leave the folder, hard links and device files refuse the whole archive, and it may take at most half of
+the free disk space and inodes. Links inside the repo are left out, except that a linked licence file is copied.
+
+The code is untrusted and is never built or run. git runs without hooks, submodules, LFS download or your global
+configuration files (so a proxy or certificate set only there is not used; environment variables are, except URL
+rewrites and a proxy that carries a user or password), over https only, and with no credential helper, askpass,
+prompt or `.netrc`: a private repo cannot be added. `.brickyard-made` at the top of a clone is brickyard's own
+marker; a repo's entry of that name is replaced. A clone is
+stopped when it passes the same half of the free disk. github.com is fetched without git, so a credential proxy set
+up for git is not on that path (see [THREAT-MODEL.md](../../THREAT-MODEL.md)).
+Symlinks and unreadable files are not indexed, and `add` and `update` say how many were skipped. Hidden and
+git-ignored files are skipped, as in `index`.
 
 ### taste
 

@@ -19,12 +19,16 @@ agent / MCP client --stdio JSON-RPC--> brickyard (src/main.rs, src/mcp.rs)
                                           '-- board command BRICKYARD_BOARD_CMD (src/codex.rs notify)
 ```
 
-There is no listening socket, no HTTP client and no credential handling. `brickyard mcp` is a stdio process
+There is no listening socket and no credential handling; the one HTTP client is the archive download below. `brickyard mcp` is a stdio process
 started by a local client (Claude Code, OpenCode, Claude Desktop, devbox seat). Triage correlation is
 deterministic: no model calls, no scores, and inputs are treated as facts/data rather than instructions.
 
-**Assets:** integrity of the owner's personal and infra repos (`work/` and `oss/` must never be indexed or
-written); the shared store, waivers, claims, ledger, bugs/root-cause groups and imported triage facts; host
+`brickyard references` (src/references.rs) is the one path that takes code from strangers: it runs `git`
+to clone or fetch an https URL, or downloads a github.com source archive (src/archive.rs, https, no
+credential), then reads and parses the files into a second store.
+
+**Assets:** integrity of the owner's personal and infra repos (`work/` and `oss/` must never enter the
+workspace store or be written); the shared store, waivers, claims, ledger, bugs/root-cause groups and imported triage facts; host
 availability and repository containment (path and symlink containment); secrets in environment/files (never
 read into store, outputs, ledger or command arguments); board items (deduplicated, no duplicates).
 
@@ -143,6 +147,36 @@ commands and local report reads (`src/proof.rs`, `src/codex.rs::notify`, `src/tr
 - Next review trigger: a new MCP tool or schema change, a new outbound fetch or secret path, a new write
   target outside indexed repo trees, a new imported local-input format or git command, or a change to
   proof/notify command execution.
+
+## Reference repos (untrusted code)
+
+**github.com repos are fetched from GitHub's public archive host (`codeload.github.com`) without any
+credential.** git is not used, so a credential proxy or helper you configured for git
+(`http.<url>.proxy`, `credential.helper`) is not on this path and does not see the request. The reason: such a
+proxy exists to lend your credential to git, reading a public repo needs none, and one that allows only your own
+repos refuses every other. The download is an ordinary https request that honours the proxy environment
+variables (`HTTPS_PROXY` and the like). If all outbound traffic of yours must pass a git-level control, do not use
+`references add` with github.com URLs.
+
+| Threat | Answer |
+|---|---|
+| A source read by git as an option or a command (`--upload-pack=`, `ext::`) | Only `https://` and existing directories are accepted; a leading `-`, `::` and URL credentials are refused; the URL follows `--`. |
+| Another spelling of github.com reaching git | URLs are normalised in one place (scheme and host case, default port, trailing dot). A host with a percent escape, a backslash or non-ASCII is refused. Any `github.com` or `*.github.com` address that is not a plain `OWNER/REPO` is refused, never cloned. |
+| A clone of another host spending your credential | No credential helper, askpass, terminal prompt or `.netrc`: global and system git configuration off, `HOME` pointed nowhere, and of the settings passed in the environment only a proxy, a CA file and `safe.directory` are passed on. A proxy setting or variable that carries a user or password is left out, and the command says so. git runs at the filesystem root, so no surrounding repo's config is read. |
+| A rewrite turning another address into a github.com clone | No `url.*.insteadOf` is passed on, from the environment or a surrounding repo. |
+| Repo or machine configuration running code on clone or fetch | The same, plus `core.hooksPath=/dev/null`, `core.fsmonitor=false`, no submodules, no LFS smudge, empty template, https only. |
+| A symlink leading out of the clone | The index walk does not follow symlinks; a licence link counts only while it resolves inside the repo; whatever a repo ships under our marker's name (file, folder or link) is removed and the marker created anew. |
+| An archive writing outside its folder (`..`, absolute paths, links, devices) | Only plain files and folders are written, into a new folder; no link is ever created, so no write can pass through one. Unsafe paths, escaping links, hard links, devices and `.git` entries refuse the archive. |
+| A decompression bomb, or a clone that fills the disk | Unpacked archive bytes and entries, and the size and file count of a clone while it runs, are capped at half the free disk space and inodes; git and what it started are killed. |
+| Huge archive header records held in memory | A header record over two `PATH_MAX` paths and a tar block is refused before it is read. |
+| A half-written or half-recorded tree | A tree is built in a folder of its own and swapped in by rename; a failed swap puts the old tree back, and the next command that changes the list finishes or removes what a stopped run left. |
+| Deleting someone's folder | Only a directory the list records as cloned, or one holding our marker with its own name, directly under `clones/`, is deleted. |
+| Terminal escapes, hidden text or instructions in code | Control, bidi and zero-width characters are stripped from printed lines, source and JSON. The text stays untrusted data: an agent must not follow instructions found in it. |
+
+Not covered: parser limits and memory. A huge or deeply nested file costs memory and time or ends the process.
+The clone's size is looked at between git's writes, so it can pass the cap by what arrives between two looks.
+git follows a server's redirect on its first request, so another host can still send a clone to github.com, with no
+credential of ours. Adding a repo is the owner's choice. The archive is not signed: it is trusted as far as TLS to github.com goes.
 
 ## Accepted risks
 
