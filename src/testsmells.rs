@@ -95,10 +95,13 @@ pub fn tests_of(store: &Store, scopes: &[Scope]) -> Result<BTreeMap<String, Vec<
         if !scopes.iter().any(|s| s.in_repo(&root.name)) {
             continue;
         }
-        for e in graph::edges(store, &root.name)? {
-            if e.kind != "tests" {
-                continue;
-            }
+        let into_scope = |kind: &str, _: &str, to: &str| {
+            kind == "tests"
+                && to
+                    .split_once("::")
+                    .is_some_and(|(path, _)| scopes.iter().any(|s| s.matches(&root.name, path)))
+        };
+        for e in graph::edges_where(store, &root.name, into_scope)? {
             let (Some((test, name)), Some((path, _))) =
                 (e.from.split_once("::"), e.to.split_once("::"))
             else {

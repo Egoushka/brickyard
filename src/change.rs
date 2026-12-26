@@ -267,8 +267,11 @@ fn execute(store: &mut Store, req: &Request) -> Result<Outcome> {
                 && !new_by_qname.contains(&(p.kind.clone(), p.qname.clone()))
         })
         .collect();
+    // Only the calls and tests that reach a part of this file are reported.
+    let here = format!("{rel}::");
+    let into_file = |kind: &str, _: &str, to: &str| kind != "imports" && to.starts_with(&here);
     let edges_pre = if req.dry_run || !removed.is_empty() {
-        Some(crate::graph::edges(store, &repo)?)
+        Some(crate::graph::edges_where(store, &repo, into_file)?)
     } else {
         None
     };
@@ -287,7 +290,7 @@ fn execute(store: &mut Store, req: &Request) -> Result<Outcome> {
     let edges_after = if req.dry_run {
         None
     } else {
-        Some(crate::graph::edges(store, &repo)?)
+        Some(crate::graph::edges_where(store, &repo, into_file)?)
     };
 
     // 4. Render the immediate result.
@@ -588,8 +591,10 @@ fn rename_op(store: &mut Store, req: &Request) -> Result<Outcome> {
         ));
     }
     let mut edits: BTreeMap<(String, String), FileEdit> = BTreeMap::new();
-    let edges = crate::graph::edges(store, &p.repo)?;
     let anchor = format!("{}::{}", p.path, p.qname);
+    let edges = crate::graph::edges_where(store, &p.repo, |kind, _, to| {
+        (kind == "calls" && to == anchor) || (kind == "imports" && to == p.path)
+    })?;
     let mut caller_files: BTreeSet<String> = BTreeSet::new();
     let mut caller_parts: Vec<(String, String, String)> = Vec::new();
     let mut import_files: BTreeSet<String> = BTreeSet::new();
@@ -797,8 +802,10 @@ fn delete_op(store: &mut Store, req: &Request) -> Result<Outcome> {
             &[],
         ));
     }
-    let edges = crate::graph::edges(store, &p.repo)?;
     let anchor = format!("{}::{}", p.path, p.qname);
+    let edges = crate::graph::edges_where(store, &p.repo, |kind, _, to| {
+        kind != "imports" && to == anchor
+    })?;
     let callers: Vec<(String, &'static str)> = edges
         .iter()
         .filter(|e| e.kind == "calls" && e.to == anchor)
@@ -1008,8 +1015,10 @@ fn move_op(store: &mut Store, req: &Request) -> Result<Outcome> {
             }
         }
     }
-    let edges = crate::graph::edges(store, &p.repo)?;
     let anchor = format!("{}::{}", p.path, p.qname);
+    let edges = crate::graph::edges_where(store, &p.repo, |kind, _, to| {
+        kind != "imports" && to == anchor
+    })?;
     let callers: Vec<(String, &'static str)> = edges
         .iter()
         .filter(|e| e.kind == "calls" && e.to == anchor)

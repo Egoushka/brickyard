@@ -11,9 +11,12 @@
 use crate::parse::Lang;
 use crate::store::Store;
 use anyhow::Result;
+use serde::Serialize;
+use serde::ser::{Error as _, SerializeSeq, Serializer};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fmt::Write;
+use std::io::Write;
+use std::ops::ControlFlow;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub struct Edge {
@@ -541,14 +544,43 @@ pub fn is_test(path: &str, name: &str, qname: &str) -> bool {
             .is_some_and(|r| r.chars().next().is_some_and(char::is_uppercase))
 }
 
-/// Imports, calls and tests edges of one repo.
-pub fn edges(store: &Store, repo: &str) -> Result<Vec<Edge>> {
-    Ok(edges_of(&Repo::load(store, repo, None)?))
+/// The edges of one repo that `want` (kind, from, to) keeps. There is no way to ask for all of them as a list: on a
+/// large repo that list does not fit in memory.
+pub fn edges_where(
+    store: &Store,
+    repo: &str,
+    want: impl Fn(&str, &str, &str) -> bool,
+) -> Result<Vec<Edge>> {
+    Ok(collect(&Repo::load(store, repo, None)?, &KINDS, &want))
+}
+
+/// The imports edges of one repo.
+pub(crate) fn imports(store: &Store, repo: &str) -> Result<Vec<Edge>> {
+    let r = Repo::load(store, repo, None)?;
+    Ok(imports_of(&r).0.into_iter().collect())
+}
+
+/// Visits the calls and tests edges of one repo, one at a time.
+pub(crate) fn each_call(
+    store: &Store,
+    repo: &str,
+    mut visit: impl FnMut(&str, &str, &str, &'static str),
+) -> Result<()> {
+    let r = Repo::load(store, repo, None)?;
+    let _ = visit_edges(&r, &["calls", "tests"], &mut |kind, from, to, how| {
+        visit(kind, from, to, how);
+        ControlFlow::Continue(())
+    });
+    Ok(())
 }
 
 /// The edges a question about one name needs: every import, and the calls of that name only.
 pub(crate) fn edges_naming(store: &Store, repo: &str, name: &str) -> Result<Vec<Edge>> {
-    Ok(edges_of(&Repo::load(store, repo, Some(name))?))
+    Ok(collect(
+        &Repo::load(store, repo, Some(name))?,
+        &KINDS,
+        &|_, _, _| true,
+    ))
 }
 
 fn is_container(kind: &str) -> bool {
@@ -558,7 +590,11 @@ fn is_container(kind: &str) -> bool {
     )
 }
 
-fn edges_of(r: &Repo) -> Vec<Edge> {
+/// The imports edges of a repo, and for each file the files it imports.
+type Imports = (BTreeSet<Edge>, Vec<Vec<(usize, &'static str)>>);
+
+fn imports_of(r: &Repo) -> Imports {
+    let mut out = BTreeSet::new();
     let cx = Ctx::new(r);
     let file_at: HashMap<&str, usize> = r
         .files
@@ -566,7 +602,6 @@ fn edges_of(r: &Repo) -> Vec<Edge> {
         .enumerate()
         .map(|(i, f)| (f.path.as_str(), i))
         .collect();
-    let mut out: BTreeSet<Edge> = BTreeSet::new();
     // file -> files it imports (with how)
     let mut imported: Vec<Vec<(usize, &'static str)>> = vec![Vec::new(); r.files.len()];
     for (i, f) in r.files.iter().enumerate() {
@@ -591,26 +626,51 @@ fn edges_of(r: &Repo) -> Vec<Edge> {
             }
         }
     }
-    let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (i, p) in r.parts.iter().enumerate() {
-        if !matches!(p.kind.as_str(), "impl" | "mod") {
-            by_name.entry(p.name.as_str()).or_default().push(i);
+    (out, imported)
+}
+
+/// Calls resolved one calling part at a time. A name may be defined by many parts and called from many places, so the
+/// edges of a repo grow faster than the repo itself: nothing here holds them all.
+struct Calls<'a> {
+    r: &'a Repo,
+    imported: Vec<Vec<(usize, &'static str)>>,
+    by_name: HashMap<&'a str, Vec<usize>>,
+    too_common: usize,
+}
+
+impl<'a> Calls<'a> {
+    fn new(r: &'a Repo, imported: Vec<Vec<(usize, &'static str)>>) -> Calls<'a> {
+        let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, p) in r.parts.iter().enumerate() {
+            if !matches!(p.kind.as_str(), "impl" | "mod") {
+                by_name.entry(p.name.as_str()).or_default().push(i);
+            }
+        }
+        // A name shared by more parts than sqrt(parts) says nothing about which one is meant (same rule as find's
+        // depth).
+        let too_common = (r.parts.len() as f64).sqrt().ceil() as usize;
+        Calls {
+            r,
+            imported,
+            by_name,
+            too_common,
         }
     }
-    // A name shared by more parts than sqrt(parts) says nothing about which one is meant (same rule as find's depth).
-    let too_common = (r.parts.len() as f64).sqrt().ceil() as usize;
-    let id = |i: usize| format!("{}::{}", r.files[r.parts[i].file].path, r.parts[i].qname);
-    let is_member = |i: usize| {
-        r.parts[i]
-            .parent
-            .is_some_and(|p| is_container(&r.parts[p].kind))
-    };
-    let test_part: Vec<bool> = r
-        .parts
-        .iter()
-        .map(|p| is_test(&r.files[p.file].path, &p.name, &p.qname))
-        .collect();
-    for (si, sp) in r.parts.iter().enumerate() {
+
+    /// Every part `si` calls, with how it was found; a part named by two calls appears twice.
+    fn of(&self, si: usize, visit: &mut dyn FnMut(usize, &'static str)) {
+        let Calls {
+            r,
+            imported,
+            by_name,
+            too_common,
+        } = self;
+        let sp = &r.parts[si];
+        let is_member = |i: usize| {
+            r.parts[i]
+                .parent
+                .is_some_and(|p| is_container(&r.parts[p].kind))
+        };
         let fam = family(&r.files[sp.file].path);
         for (name, recv) in &sp.calls {
             let Some(all) = by_name.get(name.as_str()) else {
@@ -674,39 +734,107 @@ fn edges_of(r: &Repo) -> Vec<Edge> {
                         .collect()
                 }
             };
-            if targets.len() > too_common && targets.iter().all(|t| t.1 == "by-name") {
+            if targets.len() > *too_common && targets.iter().all(|t| t.1 == "by-name") {
                 continue;
             }
             for (ti, how) in targets {
-                out.insert(Edge {
-                    kind: "calls",
-                    from: id(si),
-                    to: id(ti),
-                    how,
-                });
-                if test_part[si] && !test_part[ti] {
-                    out.insert(Edge {
-                        kind: "tests",
-                        from: id(si),
-                        to: id(ti),
-                        how,
-                    });
-                }
+                visit(ti, how);
             }
         }
     }
-    out.into_iter().collect()
+}
+
+/// Takes one edge: its kind, both ends and how it was resolved.
+type Visit<'a, R> = dyn FnMut(&'static str, &str, &str, &'static str) -> R + 'a;
+
+/// Visits every imports, calls and tests edge of a repo once, in `Edge` order, holding the edges of one caller at a
+/// time. `kinds` leaves out the work for edges nobody asked for.
+fn visit_edges(
+    r: &Repo,
+    kinds: &[&str],
+    visit: &mut Visit<'_, ControlFlow<()>>,
+) -> ControlFlow<()> {
+    let (imports, imported) = imports_of(r);
+    let calls = Calls::new(r, imported);
+    let ids: Vec<String> = r
+        .parts
+        .iter()
+        .map(|p| format!("{}::{}", r.files[p.file].path, p.qname))
+        .collect();
+    // Callers that share an id (overloads) are one caller.
+    let mut callers: Vec<usize> = (0..r.parts.len())
+        .filter(|&i| !r.parts[i].calls.is_empty())
+        .collect();
+    callers.sort_by(|&a, &b| ids[a].cmp(&ids[b]));
+    let test_part: Vec<bool> = r
+        .parts
+        .iter()
+        .map(|p| is_test(&r.files[p.file].path, &p.name, &p.qname))
+        .collect();
+    let emit_calls =
+        |kind: &'static str, visit: &mut Visit<'_, ControlFlow<()>>| -> ControlFlow<()> {
+            let tests = kind == "tests";
+            let mut targets: BTreeSet<(&str, &'static str)> = BTreeSet::new();
+            for same in callers.chunk_by(|&a, &b| ids[a] == ids[b]) {
+                targets.clear();
+                for &si in same {
+                    if tests && !test_part[si] {
+                        continue;
+                    }
+                    calls.of(si, &mut |ti, how| {
+                        if !(tests && test_part[ti]) {
+                            targets.insert((ids[ti].as_str(), how));
+                        }
+                    });
+                }
+                for &(to, how) in &targets {
+                    visit(kind, &ids[same[0]], to, how)?;
+                }
+            }
+            ControlFlow::Continue(())
+        };
+    if kinds.contains(&"calls") {
+        emit_calls("calls", visit)?;
+    }
+    if kinds.contains(&"imports") {
+        for e in &imports {
+            visit(e.kind, &e.from, &e.to, e.how)?;
+        }
+    }
+    if kinds.contains(&"tests") {
+        emit_calls("tests", visit)?;
+    }
+    ControlFlow::Continue(())
+}
+
+const KINDS: [&str; 3] = ["calls", "imports", "tests"];
+
+/// The edges of a repo that `want` (kind, from, to) keeps.
+fn collect(r: &Repo, kinds: &[&str], want: &dyn Fn(&str, &str, &str) -> bool) -> Vec<Edge> {
+    let mut out = Vec::new();
+    let _ = visit_edges(r, kinds, &mut |kind, from, to, how| {
+        if want(kind, from, to) {
+            out.push(Edge {
+                kind,
+                from: from.to_string(),
+                to: to.to_string(),
+                how,
+            });
+        }
+        ControlFlow::Continue(())
+    });
+    out
 }
 
 /// `map`: modules, units and edges of one repo (or a path prefix of it); a workspace store without a target
-/// lists its repos.
-pub fn map(store: &Store, target: Option<&str>) -> Result<String> {
+/// lists its repos. The listing is written as it is made, so it is never held in memory; a writer that fails
+/// stops the work.
+pub fn map_to(store: &Store, target: Option<&str>, out: &mut dyn Write) -> Result<()> {
     if let Some(t) = target
         && let [(repo, path)] = crate::lookup::files_named(store, t)?.as_slice()
     {
-        return file_map(store, repo, path);
+        return Ok(out.write_all(file_map(store, repo, path)?.as_bytes())?);
     }
-    let mut out = String::new();
     let Some((repos, prefix)) = map_scope(store, target) else {
         for c in repo_counts(store)? {
             writeln!(
@@ -715,37 +843,48 @@ pub fn map(store: &Store, target: Option<&str>) -> Result<String> {
                 c.repo, c.files, c.parts, c.module_count
             )?;
         }
-        return Ok(out);
+        return Ok(());
     };
+    let mut any = false;
     for repo in repos {
         let r = Repo::load(store, &repo, None)?;
         let modules = outline(&r, &prefix);
         if modules.is_empty() {
             continue;
         }
+        any = true;
         if !repo.is_empty() {
             writeln!(out, "repo {repo}")?;
         }
-        render(&r, &modules, &mut out)?;
+        render(&r, &modules, out)?;
     }
-    if out.is_empty() {
-        return Ok(format!("nothing under {}\n", target.unwrap_or(".")));
+    if !any {
+        writeln!(out, "nothing under {}", target.unwrap_or("."))?;
     }
-    Ok(out)
+    Ok(())
+}
+
+/// The whole listing as one string, for a repo known to be small.
+pub fn map(store: &Store, target: Option<&str>) -> Result<String> {
+    let mut out = Vec::new();
+    map_to(store, target, &mut out)?;
+    Ok(String::from_utf8(out)?)
 }
 
 /// One file: its outline and imports. Call edges are only counted, since matching by name links every `x.read()`
 /// to every `read` and one file's edges then run to hundreds of kilobytes.
 fn file_map(store: &Store, repo: &str, path: &str) -> Result<String> {
-    let mut out = crate::lookup::outline(store, repo, path)?;
+    let mut out = crate::lookup::outline(store, repo, path)?.into_bytes();
     let (mut exact, mut by_name) = (0, 0);
     let from_here = |id: &str| id.split("::").next() == Some(path);
-    for e in edges(store, repo)? {
-        match e.kind {
-            "imports" if e.from == path => writeln!(out, "imports {} [{}]", e.to, e.how)?,
-            "imports" if e.to == path => writeln!(out, "imported by {} [{}]", e.from, e.how)?,
-            "calls" if from_here(&e.from) || from_here(&e.to) => {
-                if e.how == "exact" {
+    let r = Repo::load(store, repo, None)?;
+    let mut imports = Vec::new();
+    let _ = visit_edges(&r, &KINDS, &mut |kind, from, to, how| {
+        match kind {
+            "imports" if from == path => imports.push(format!("imports {to} [{how}]")),
+            "imports" if to == path => imports.push(format!("imported by {from} [{how}]")),
+            "calls" if from_here(from) || from_here(to) => {
+                if how == "exact" {
                     exact += 1;
                 } else {
                     by_name += 1;
@@ -753,6 +892,10 @@ fn file_map(store: &Store, repo: &str, path: &str) -> Result<String> {
             }
             _ => {}
         }
+        ControlFlow::Continue(())
+    });
+    for line in imports {
+        writeln!(out, "{line}")?;
     }
     if exact + by_name > 0 {
         writeln!(
@@ -760,69 +903,119 @@ fn file_map(store: &Store, repo: &str, path: &str) -> Result<String> {
             "call edges from or to this file, not listed: {exact} exact, {by_name} by-name (`callers NAME` lists one part's)"
         )?;
     }
-    Ok(out)
+    Ok(String::from_utf8(out)?)
 }
 
 /// `map` as data: one object per repo, with modules and edges when a target or a single root is mapped,
-/// counts only when it lists the repos of a workspace store.
-pub fn map_json(store: &Store, target: Option<&str>) -> Result<Vec<Value>> {
-    let Some((repos, prefix)) = map_scope(store, target) else {
-        return repo_counts(store)?
-            .iter()
-            .map(|c| Ok(serde_json::to_value(c)?))
-            .collect();
-    };
-    let mut out = Vec::new();
-    for repo in repos {
-        let r = Repo::load(store, &repo, None)?;
-        let modules = outline(&r, &prefix);
-        if modules.is_empty() {
-            continue;
-        }
-        let hits = crate::query::repo_hits(store, &repo)?;
-        let units = |m: &OutModule| -> Vec<Value> {
-            m.units
-                .iter()
-                .map(|u| {
-                    let holders: Vec<Value> = u
-                        .holders
-                        .iter()
-                        .map(|h| {
-                            json!({"depth": h.depth, "parts": h.holds, "part": hits.get(&r.parts[h.part].id)})
-                        })
-                        .collect();
-                    json!({"path": r.files[u.file].path, "parts": u.parts, "lines": u.lines, "units": holders})
-                })
-                .collect()
+/// counts only when it lists the repos of a workspace store. Serializing it writes each edge as it is found.
+pub struct MapData<'a> {
+    pub store: &'a Store,
+    pub target: Option<&'a str>,
+}
+
+impl Serialize for MapData<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let fail = |e: anyhow::Error| S::Error::custom(format!("{e:#}"));
+        let mut seq = s.serialize_seq(None)?;
+        let Some((repos, prefix)) = map_scope(self.store, self.target) else {
+            for c in repo_counts(self.store).map_err(fail)? {
+                seq.serialize_element(&c)?;
+            }
+            return seq.end();
         };
-        let mods: Vec<Value> = modules
-            .iter()
-            .map(|m| {
-                let known = m.module.map(|i| &r.modules[i]);
-                json!({
-                    "name": known.map(|k| &k.name),
-                    "kind": known.map(|k| &k.kind),
-                    "dir": known.map(|k| &k.dir),
-                    "files": m.units.len(),
-                    "parts": m.parts,
-                    "units": units(m),
+        for repo in repos {
+            let r = Repo::load(self.store, &repo, None).map_err(fail)?;
+            let modules = outline(&r, &prefix);
+            if modules.is_empty() {
+                continue;
+            }
+            let hits = crate::query::repo_hits(self.store, &repo).map_err(fail)?;
+            let units = |m: &OutModule| -> Vec<Value> {
+                m.units
+                    .iter()
+                    .map(|u| {
+                        let holders: Vec<Value> = u
+                            .holders
+                            .iter()
+                            .map(|h| {
+                                json!({"depth": h.depth, "parts": h.holds, "part": hits.get(&r.parts[h.part].id)})
+                            })
+                            .collect();
+                        json!({"path": r.files[u.file].path, "parts": u.parts, "lines": u.lines, "units": holders})
+                    })
+                    .collect()
+            };
+            let mods: Vec<Value> = modules
+                .iter()
+                .map(|m| {
+                    let known = m.module.map(|i| &r.modules[i]);
+                    json!({
+                        "name": known.map(|k| &k.name),
+                        "kind": known.map(|k| &k.kind),
+                        "dir": known.map(|k| &k.dir),
+                        "files": m.units.len(),
+                        "parts": m.parts,
+                        "units": units(m),
+                    })
                 })
-            })
-            .collect();
-        out.push(json!({
-            "repo": repo,
-            "files": modules.iter().map(|m| m.units.len()).sum::<usize>(),
-            "parts": modules.iter().map(|m| m.parts).sum::<usize>(),
-            "module_count": modules.iter().filter(|m| m.module.is_some()).count(),
-            "modules": mods,
-            "edges": shown_edges(&r, &modules),
-        }));
+                .collect();
+            // Keys in the order `serde_json::Value` prints them.
+            seq.serialize_element(&RepoData {
+                edges: ShownEdges {
+                    r: &r,
+                    modules: &modules,
+                },
+                files: modules.iter().map(|m| m.units.len()).sum(),
+                module_count: modules.iter().filter(|m| m.module.is_some()).count(),
+                modules: mods,
+                parts: modules.iter().map(|m| m.parts).sum(),
+                repo: &repo,
+            })?;
+        }
+        seq.end()
     }
-    Ok(out)
+}
+
+#[derive(Serialize)]
+struct RepoData<'a> {
+    edges: ShownEdges<'a>,
+    files: usize,
+    module_count: usize,
+    modules: Vec<Value>,
+    parts: usize,
+    repo: &'a str,
+}
+
+struct ShownEdges<'a> {
+    r: &'a Repo,
+    modules: &'a [OutModule],
+}
+
+#[derive(Serialize)]
+struct EdgeRef<'a> {
+    from: &'a str,
+    how: &'static str,
+    kind: &'static str,
+    to: &'a str,
+}
+
+impl Serialize for ShownEdges<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut seq = s.serialize_seq(None)?;
+        shown_edges(self.r, self.modules, &mut |kind, from, to, how| {
+            seq.serialize_element(&EdgeRef {
+                from,
+                how,
+                kind,
+                to,
+            })
+        })?;
+        seq.end()
+    }
 }
 
 /// Repos and path prefix a map target names; none means "list the repos of this workspace store".
-fn map_scope(store: &Store, target: Option<&str>) -> Option<(Vec<String>, String)> {
+pub(crate) fn map_scope(store: &Store, target: Option<&str>) -> Option<(Vec<String>, String)> {
     let single = store.roots.len() == 1 && store.roots[0].name.is_empty();
     match target {
         None if single => Some((vec![String::new()], String::new())),
@@ -845,10 +1038,10 @@ fn map_scope(store: &Store, target: Option<&str>) -> Option<(Vec<String>, String
 
 #[derive(serde::Serialize)]
 struct RepoCount {
-    repo: String,
     files: i64,
-    parts: i64,
     module_count: i64,
+    parts: i64,
+    repo: String,
 }
 
 fn repo_counts(store: &Store) -> Result<Vec<RepoCount>> {
@@ -960,20 +1153,34 @@ fn holders(r: &Repo, ps: &[usize]) -> Vec<Holder> {
     out
 }
 
-/// Edges that start in a file of the outline.
-fn shown_edges(r: &Repo, modules: &[OutModule]) -> Vec<Edge> {
+/// Visits the edges that start in a file of the outline; the first error stops the walk.
+fn shown_edges<E>(
+    r: &Repo,
+    modules: &[OutModule],
+    visit: &mut Visit<'_, Result<(), E>>,
+) -> Result<(), E> {
     let shown: HashSet<&str> = modules
         .iter()
         .flat_map(|m| &m.units)
         .map(|u| r.files[u.file].path.as_str())
         .collect();
-    edges_of(r)
-        .into_iter()
-        .filter(|e| shown.contains(e.from.split("::").next().unwrap_or(&e.from)))
-        .collect()
+    let mut failed = Ok(());
+    let _ = visit_edges(r, &KINDS, &mut |kind, from, to, how| {
+        if !shown.contains(from.split("::").next().unwrap_or(from)) {
+            return ControlFlow::Continue(());
+        }
+        match visit(kind, from, to, how) {
+            Ok(()) => ControlFlow::Continue(()),
+            Err(e) => {
+                failed = Err(e);
+                ControlFlow::Break(())
+            }
+        }
+    });
+    failed
 }
 
-fn render(r: &Repo, modules: &[OutModule], out: &mut String) -> Result<()> {
+fn render(r: &Repo, modules: &[OutModule], out: &mut dyn Write) -> std::io::Result<()> {
     for m in modules {
         let files = m.units.len();
         match m.module.map(|i| &r.modules[i]) {
@@ -1008,8 +1215,7 @@ fn render(r: &Repo, modules: &[OutModule], out: &mut String) -> Result<()> {
             }
         }
     }
-    for e in shown_edges(r, modules) {
-        writeln!(out, "{} {} -> {} [{}]", e.kind, e.from, e.to, e.how)?;
-    }
-    Ok(())
+    shown_edges(r, modules, &mut |kind, from, to, how| {
+        writeln!(out, "{kind} {from} -> {to} [{how}]")
+    })
 }

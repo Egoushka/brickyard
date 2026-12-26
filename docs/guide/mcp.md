@@ -56,7 +56,7 @@ CLI only. Output is the same text as the command line prints. If something fails
 | `text` | `literals` (required), `repo`, `path`, `ignore_case`, `ref`, `all` | Lines of the git-tracked and new text files that hold any of the literals, under the part, heading or key around each; `ref` searches a commit. |
 | `callers` | `name` (required), `repo`, `all` | Parts that call or use a name, marked `exact` or `by-name` (mentions from other languages and scripts included), and the files (tests apart) that import its module. Ends with what was searched. |
 | `dups` | `all`, `page` | Groups of same-shape parts, most duplicated lines first: totals and one page. |
-| `map` | `target` | Modules, units and imports/calls/tests edges of a repo or path prefix; each edge marked `exact` or `by-name`. |
+| `map` | `target`, `page` | Modules, units and imports/calls/tests edges of a repo or path prefix; each edge marked `exact` or `by-name`. |
 | `refresh` | none | Re-index changed files now and report counts. |
 
 ### Checked change requests

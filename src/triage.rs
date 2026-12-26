@@ -2439,7 +2439,15 @@ pub fn correlate(store: &Store, opts: &CorrelateOpts) -> Result<String> {
     let mut parts_facts: Vec<PartFacts> = Vec::new();
     for part in &seed_parts {
         if !edges_by_repo.contains_key(&part.repo) {
-            edges_by_repo.insert(part.repo.clone(), graph::edges(store, &part.repo)?);
+            let into: HashSet<String> = seed_parts
+                .iter()
+                .filter(|p| p.repo == part.repo)
+                .map(|p| format!("{}::{}", p.path, p.qname))
+                .collect();
+            let edges = graph::edges_where(store, &part.repo, |kind, _, to| {
+                kind != "imports" && into.contains(to)
+            })?;
+            edges_by_repo.insert(part.repo.clone(), edges);
         }
         let edges = &edges_by_repo[&part.repo];
         let id = format!("{}::{}", part.path, part.qname);

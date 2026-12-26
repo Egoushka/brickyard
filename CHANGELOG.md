@@ -3,6 +3,10 @@
 
 ## Unreleased (2026-12-20)
 
+### Changed
+- **map on a large repo:** an answer longer than one page shows folders with their file and part counts and the command for the rest; `--all` and `--json` keep everything, and MCP `page` returns one page of it
+- **memory on a large repo:** `map`, `audit`, `campaign`, `triage` and the change tools no longer hold every edge between parts at once; on a repo of 22,000 files `map` took more than 26 GB and did not finish
+
 ### Added
 - **check a change:** `brickyard check --dir DIR --base REV [--head REV]` reports copies of existing functions, same-shape copies left untouched and weak tests on the added lines of a diff; `--json` for hooks, warn only, one row per finding in the facts store (shown, fixed, waived, ignored); `brickyard waive` accepts its ids
 - **facts store:** test results, coverage, waivers, bugs, campaigns and the ledger live in a database of their own with its own forward-only schema, so a new index format or repo list keeps them; `doctor` prints its path, version and row counts
