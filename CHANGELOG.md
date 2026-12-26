@@ -6,6 +6,7 @@
 ### Changed
 - **map on a large repo:** an answer longer than one page shows folders with their file and part counts and the command for the rest; `--all` and `--json` keep everything, and MCP `page` returns one page of it
 - **memory on a large repo:** `map`, `audit`, `campaign`, `triage` and the change tools no longer hold every edge between parts at once; on a repo of 22,000 files `map` took more than 26 GB and did not finish
+- **withheld names:** a copy of a secret file is withheld with its mark at the end or before the extension (`secrets copy.yaml`, `id_rsa (1)`, `.id_rsa.swp`), so is what `show` and `callers` read through a link that passes a secret name, and `show --json` prints neither source nor signature for such a path
 
 ### Added
 - **check a change:** `brickyard check --dir DIR --base REV [--head REV]` reports copies of existing functions, same-shape copies left untouched and weak tests on the added lines of a diff; `--json` for hooks, warn only, one row per finding in the facts store (shown, fixed, waived, ignored); `brickyard waive` accepts its ids

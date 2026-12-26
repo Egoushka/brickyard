@@ -1028,11 +1028,14 @@ pub fn show_parts(store: &Store, targets: &[String], findings: bool) -> Result<V
                 .filter(|h| h.path == path)
                 .collect();
             hits.sort_by_key(|h| (h.start_line, h.end_line));
-            all.extend(hits.into_iter().map(|part| Shown {
-                part,
-                stale: false,
-                source: None,
-                open_findings: None,
+            all.extend(hits.into_iter().map(|mut part| {
+                query::withhold(store, &mut part);
+                Shown {
+                    part,
+                    stale: false,
+                    source: None,
+                    open_findings: None,
+                }
             }));
         }
     }

@@ -567,6 +567,29 @@ fn map_withholds_an_indexed_file_that_became_a_link_to_a_secret() {
     assert!(!out.contains("login"), "{out}");
 }
 
+/// The same content, moved under a secret name with a link left behind: the index still matches it.
+#[cfg(unix)]
+#[test]
+fn show_as_json_withholds_an_indexed_file_that_became_a_link_to_a_secret() {
+    let dir = linked_secret();
+    let d = dir.path();
+    let before = run(d, &["show", "--json", "src/a.py:1"]);
+    assert!(
+        before.contains("x = p") && before.contains("(p)"),
+        "{before}"
+    );
+    std::fs::rename(d.join("src/a.py"), d.join("conf/a.env")).unwrap();
+    std::os::unix::fs::symlink("../conf/a.env", d.join("src/a.py")).unwrap();
+    // One part, and every part of the file: neither its source nor its signature is printed.
+    for target in ["src/a.py:1", "src/a.py"] {
+        let (_, out) = call(d, &["--no-refresh", "show", "--json", target]);
+        assert!(out.contains("load"), "{out}");
+        assert!(!out.contains("x = p"), "{out}");
+        assert!(!out.contains("(p)"), "{out}");
+        assert!(out.contains("withheld"), "{out}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn callers_withholds_a_secret_behind_an_open_link() {
