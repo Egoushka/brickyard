@@ -358,6 +358,7 @@ enum Cmd {
         /// Keep no row.
         #[arg(long)]
         no_record: bool,
+        /// Print the findings as JSON.
         #[arg(long)]
         json: bool,
     },
