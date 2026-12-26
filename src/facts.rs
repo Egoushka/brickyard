@@ -103,6 +103,15 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE ledger ADD COLUMN origin TEXT NOT NULL DEFAULT '';
      CREATE UNIQUE INDEX IF NOT EXISTS ledger_origin ON ledger(origin) WHERE origin<>'';
      CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');",
+    // One row per finding `check` said, kept through its states, and one row per run.
+    "CREATE TABLE IF NOT EXISTS check_findings(
+       repo TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, rule TEXT NOT NULL, path TEXT NOT NULL,
+       name TEXT NOT NULL, other TEXT NOT NULL DEFAULT '', branch TEXT NOT NULL DEFAULT '', state TEXT NOT NULL,
+       first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, PRIMARY KEY(repo, id));
+     CREATE TABLE IF NOT EXISTS check_runs(
+       id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, base TEXT NOT NULL, head TEXT NOT NULL DEFAULT '',
+       stage TEXT NOT NULL, branch TEXT NOT NULL DEFAULT '', files INTEGER NOT NULL, findings INTEGER NOT NULL,
+       cpu_ms INTEGER NOT NULL, at INTEGER NOT NULL);",
 ];
 
 /// Where the facts of the workspace a manifest describes are kept: beside it, so they are backed up with it and stay

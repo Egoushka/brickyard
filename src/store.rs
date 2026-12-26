@@ -335,10 +335,31 @@ pub fn resolve(roots: &[PathBuf], manifest: Option<&Path>) -> Result<(Vec<Root>,
     Ok((r, None))
 }
 
+/// Whether `path` is in the `work/` folder beside a `repos.toml`: a workspace's employer folder, which is never read,
+/// however it was named.
+pub(crate) fn in_employer_folder(path: &Path) -> bool {
+    // As it was written and where it leads: the folder may be a link, and so may the way into it.
+    [std::path::absolute(path).ok(), path.canonicalize().ok()]
+        .into_iter()
+        .flatten()
+        .any(|p| {
+            p.ancestors().any(|dir| {
+                dir.file_name().is_some_and(|n| n == "work")
+                    && dir.parent().is_some_and(|w| w.join("repos.toml").is_file())
+            })
+        })
+}
+
 /// Roots from plain paths: the directory name is the repo name; a clash gets its parent's name too.
 pub fn plain_roots(paths: &[PathBuf]) -> Result<Vec<Root>> {
     let mut roots: Vec<Root> = Vec::new();
     for p in paths {
+        if in_employer_folder(p) {
+            anyhow::bail!(
+                "{} is in the employer folder, which is never read",
+                p.display()
+            );
+        }
         let path = p
             .canonicalize()
             .with_context(|| format!("root {}", p.display()))?;
@@ -358,7 +379,10 @@ pub fn plain_roots(paths: &[PathBuf]) -> Result<Vec<Root>> {
             lazy: false,
         });
     }
-    Ok(with_worktrees(roots))
+    let mut roots = with_worktrees(roots);
+    // Nor a worktree that was put there.
+    roots.retain(|r| !in_employer_folder(&r.path));
+    Ok(roots)
 }
 
 /// Branch or short revision of a git checkout (works for `.git` dirs and worktree `.git` files).

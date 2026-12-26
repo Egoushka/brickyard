@@ -2057,7 +2057,7 @@ fn processes() -> Vec<(i32, i32)> {
 
 /// Kill a child and everything it started: git's helpers would otherwise go on downloading. All are frozen
 /// first, so none starts another meanwhile. No process group of their own: an interrupt must still reach them.
-fn kill_tree(child: u32) {
+pub(crate) fn kill_tree(child: u32) {
     let send = |pid: i32, signal: Signal| {
         if let Some(pid) = Pid::from_raw(pid) {
             let _ = kill_process(pid, signal);

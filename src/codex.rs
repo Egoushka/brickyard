@@ -158,7 +158,7 @@ impl Finding {
     }
 }
 
-fn finding_id(rule: &str, key: &str) -> String {
+pub(crate) fn finding_id(rule: &str, key: &str) -> String {
     let h = blake3::hash(format!("{rule}|{key}").as_bytes()).to_hex();
     h[..12].to_string()
 }
@@ -1102,6 +1102,28 @@ fn parse_until(raw: &str) -> Result<i64> {
     Ok(days * 86_400_000 + 86_400_000 - 1)
 }
 
+/// What a waiver is recorded against.
+struct Waived<'a> {
+    id: &'a str,
+    rule: &'a str,
+    severity: Severity,
+    repo: &'a str,
+    path: &'a str,
+    place: &'a str,
+}
+
+/// The rule, repo and path of a finding `check` kept.
+fn checked(store: &Store, id: &str) -> Result<Option<[String; 3]>> {
+    Ok(store
+        .facts()?
+        .query_row(
+            "SELECT rule, repo, path FROM check_findings WHERE id=?1",
+            [id],
+            |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?]),
+        )
+        .optional()?)
+}
+
 /// Record a waiver for an existing finding. A waiver needs a reason and is visible in audit.
 pub fn waive(store: &Store, finding: &str, reason: &str) -> Result<String> {
     waive_until(store, finding, reason, None)
@@ -1130,10 +1152,30 @@ pub fn waive_until(
         None => None,
     };
     let all = audit(store, None, None)?;
-    let target = all
-        .iter()
-        .find(|f| f.id == finding)
-        .ok_or_else(|| anyhow!("no finding {finding}; run brickyard audit"))?;
+    let said;
+    let target = match all.iter().find(|f| f.id == finding) {
+        Some(f) => Waived {
+            id: &f.id,
+            rule: f.rule,
+            severity: f.severity,
+            repo: &f.repo,
+            path: &f.path,
+            place: &f.place,
+        },
+        // One `check` said, which is about a diff and so in no audit.
+        None => {
+            said = checked(store, finding)?
+                .ok_or_else(|| anyhow!("no finding {finding}; run brickyard audit"))?;
+            Waived {
+                id: finding,
+                rule: &said[0],
+                severity: Severity::Preference,
+                repo: &said[1],
+                path: &said[2],
+                place: &said[2],
+            }
+        }
+    };
     if target.severity == Severity::Invariant {
         bail!(
             "invariant finding {} ({}) cannot be waived; fix it",
@@ -1159,9 +1201,9 @@ pub fn waive_until(
     crate::coord::record(
         store,
         "waiver",
-        &target.repo,
-        &target.path,
-        &target.id,
+        target.repo,
+        target.path,
+        target.id,
         "",
         reason,
     )?;

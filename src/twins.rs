@@ -70,22 +70,22 @@ pub struct Twin {
 
 /// One function of a source text, with what the comparison reads of it.
 #[derive(Clone)]
-struct Function {
-    part: Part,
+pub(crate) struct Function {
+    pub(crate) part: Part,
     /// Words of its identifiers and literals; comments and docstrings left out.
-    words: BTreeSet<String>,
+    pub(crate) words: BTreeSet<String>,
     /// Every whole word of its text.
-    said: HashSet<String>,
+    pub(crate) said: HashSet<String>,
     /// Identifiers it takes from somewhere else: not its own name, a plain call of itself or a `self.` member.
-    taken: HashSet<String>,
+    pub(crate) taken: HashSet<String>,
     /// Its tokens as written, and with its own names numbered in order of first use.
-    text: Vec<String>,
-    renamed: Vec<String>,
+    pub(crate) text: Vec<String>,
+    pub(crate) renamed: Vec<String>,
     /// Defined inside another function, so nobody else can call it.
-    nested: bool,
+    pub(crate) nested: bool,
 }
 
-fn describe(part: &Part) -> Added {
+pub(crate) fn describe(part: &Part) -> Added {
     Added {
         name: part.name.clone(),
         qname: part.qname.clone(),
@@ -105,7 +105,7 @@ fn callable(kind: &str) -> bool {
 
 /// A name its author did not choose, so a second one is expected: a program entry, a constructor (`new` in Rust) or
 /// dunder method, a method of a trait implementation.
-fn by_contract(name: &str, qname: &str) -> bool {
+pub(crate) fn by_contract(name: &str, qname: &str) -> bool {
     matches!(name, "main" | "new" | "constructor")
         || (name.starts_with("__") && name.ends_with("__"))
         || qname
@@ -114,7 +114,7 @@ fn by_contract(name: &str, qname: &str) -> bool {
 }
 
 /// Test code, including the test-support and end-to-end trees beside it, whose helpers are no part to reuse.
-fn testing(path: &str, name: &str, qname: &str) -> bool {
+pub(crate) fn testing(path: &str, name: &str, qname: &str) -> bool {
     crate::graph::is_test(path, name, qname)
         || path
             .split(['/', '-', '_', '.'])
@@ -142,7 +142,7 @@ fn same_name(a: &BTreeSet<String>, b: &BTreeSet<String>) -> bool {
 type Parsed = (Vec<Function>, usize);
 
 /// The functions and methods of one source text that `wanted` asks about. None when it could not be parsed.
-fn functions(lang: Lang, src: &[u8], wanted: impl Fn(&Part) -> bool) -> Option<Parsed> {
+pub(crate) fn functions(lang: Lang, src: &[u8], wanted: impl Fn(&Part) -> bool) -> Option<Parsed> {
     let parsed = parse::try_parse_file(lang, src)?;
     let errors = parsed.errors.len();
     let parts: Vec<Part> = parsed
@@ -278,7 +278,7 @@ fn own_use(lang: Lang, n: Node, src: &[u8]) -> bool {
 }
 
 /// The functions `new` has that `old` did not: not edited ones, and not renamed or moved within the file.
-fn added(lang: Lang, old: &str, new: &str) -> Option<Parsed> {
+pub(crate) fn added(lang: Lang, old: &str, new: &str) -> Option<Parsed> {
     let before: Vec<Part> = parse::try_parse_file(lang, old.as_bytes())?
         .parts
         .into_iter()
@@ -309,12 +309,12 @@ fn added(lang: Lang, old: &str, new: &str) -> Option<Parsed> {
 }
 
 /// Where the changed file sits in the store.
-struct Place {
-    repo: String,
-    rel: String,
+pub(crate) struct Place {
+    pub(crate) repo: String,
+    pub(crate) rel: String,
     /// The linked worktree the file is in: the same repo's candidates are read from it, so a function the change
     /// moved away is not found in the main checkout.
-    worktree: Option<PathBuf>,
+    pub(crate) worktree: Option<PathBuf>,
 }
 
 /// None for a file in no repo of the store, or in a directory a repo leaves out.
@@ -507,7 +507,7 @@ fn alone(lang: Lang, part: &Candidate, text: &[u8]) -> Option<Function> {
 const SECRET: &str = "it opens a file named as secret, so it is not read";
 
 /// The language a file is compared in, or why it cannot be.
-fn built_in(path: &str) -> Result<Lang, String> {
+pub(crate) fn built_in(path: &str) -> Result<Lang, String> {
     match Lang::from_path(path) {
         None => Err("no language is known by this file's name".to_string()),
         Some(lang @ Lang::Added(_)) => Err(format!(
@@ -518,7 +518,7 @@ fn built_in(path: &str) -> Result<Lang, String> {
     }
 }
 
-fn gave_up(lang: Lang) -> String {
+pub(crate) fn gave_up(lang: Lang) -> String {
     format!("the {} parser gave up on this file", lang.name())
 }
 
@@ -544,7 +544,7 @@ impl Miss {
 
 /// The candidates' files as they are now, each read once.
 #[derive(Default)]
-struct Files(HashMap<PathBuf, Result<Source, Miss>>);
+pub(crate) struct Files(HashMap<PathBuf, Result<Source, Miss>>);
 
 struct Source {
     bytes: Vec<u8>,
@@ -566,16 +566,26 @@ impl Source {
             ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::IsADirectory => Miss::Gone,
             kind => Miss::unchecked(format!("it cannot be read: {kind}")),
         })?;
+        Ok(Source::of(bytes))
+    }
+
+    fn of(bytes: Vec<u8>) -> Source {
         let hash = blake3::hash(&bytes).to_hex()[..32].to_string();
-        Ok(Source {
+        Source {
             bytes,
             hash,
             parsed: None,
-        })
+        }
     }
 }
 
 impl Files {
+    /// Answer for `file` with this text, or as gone, whatever the disk holds.
+    pub(crate) fn put(&mut self, file: PathBuf, bytes: Option<Vec<u8>>) {
+        let source = bytes.map(Source::of).ok_or(Miss::Gone);
+        self.0.insert(file, source);
+    }
+
     /// The candidate as the file has it now: cut at the indexed bytes when it has not changed, else found again by name.
     fn function(&mut self, file: &Path, wanted: &Candidate) -> Result<Function, Miss> {
         let source = self
@@ -623,7 +633,7 @@ pub struct Skipped {
 
 /// Candidates that were not compared, each once whatever number of functions asked about it.
 #[derive(Default)]
-struct Missed {
+pub(crate) struct Missed {
     /// By reason, and whether they may be named.
     unchecked: BTreeMap<(String, bool), BTreeSet<Spot>>,
     gone: BTreeSet<Spot>,
@@ -633,7 +643,7 @@ struct Missed {
 type Spot = (String, String, usize);
 
 impl Missed {
-    fn into_skipped(self) -> Vec<Skipped> {
+    pub(crate) fn into_skipped(self) -> Vec<Skipped> {
         self.unchecked
             .into_iter()
             .map(|((why, named), all)| {
@@ -672,7 +682,7 @@ fn preferred(a: &Twin, b: &Twin, own: &str) -> Ordering {
 }
 
 /// Every twin of one added function, by preference; the candidates that could not be looked at go to `missed`.
-fn twins_of(
+pub(crate) fn twins_of(
     store: &Store,
     place: &Place,
     new: &Function,

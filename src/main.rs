@@ -280,6 +280,30 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ReferencesCmd,
     },
+    /// What a diff brought in, on its changed lines: a copy of an existing function, a copy left behind, a weak test.
+    /// Warns only. Reads the index as it is and keeps one row per finding. Exit 0: checked. 3: not checked.
+    Check {
+        /// The repo's main checkout, a linked worktree of it, or a folder inside one.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// The commit the change is compared with, from where the two part.
+        #[arg(long)]
+        base: String,
+        /// The commit to read. Without it: the files as they are, uncommitted and new ones included.
+        #[arg(long)]
+        head: Option<String>,
+        /// `ship` before the change is sent, `merge` after it landed: a finding still there then counts as ignored.
+        #[arg(long, value_enum)]
+        at: CheckStage,
+        /// The change's branch, whose findings this run may close. At ship: the one checked out.
+        #[arg(long)]
+        branch: Option<String>,
+        /// Keep no row.
+        #[arg(long)]
+        no_record: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// For each function a change added to one file, the existing one that seems to do the same job. Reads the store
     /// as it is: no refresh, no write.
     Twins {
@@ -878,6 +902,57 @@ fn languages(cmd: &LanguagesCmd) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum CheckStage {
+    Ship,
+    Merge,
+}
+
+/// The store and the facts a `check` reads and writes.
+fn check_places(cli: &Cli) -> Result<brickyard::check::Places> {
+    let manifest = cli
+        .manifest
+        .clone()
+        .or_else(|| std::env::var_os("BRICKYARD_MANIFEST").map(PathBuf::from));
+    let (roots, used) = brickyard::store::resolve(&cli.root, manifest.as_deref())?;
+    let db = cli
+        .db
+        .clone()
+        .unwrap_or_else(|| brickyard::store::default_db_roots(&roots));
+    // A database named by hand keeps its facts beside it, as for every other command.
+    let facts = match used.as_deref().filter(|_| cli.db.is_none()) {
+        Some(m) => brickyard::facts::beside(m)?,
+        None => db.with_extension("facts.db"),
+    };
+    let kept_out = used
+        .as_deref()
+        .and_then(|m| m.canonicalize().ok())
+        .and_then(|m| Some(m.parent()?.join("work")));
+    Ok(brickyard::check::Places {
+        roots,
+        db,
+        facts,
+        kept_out,
+    })
+}
+
+/// Run one `check` and print it; the exit code says whether anything was looked at.
+fn check(cli: &Cli, request: &brickyard::check::Request, json: bool) -> Result<()> {
+    let report = match check_places(cli) {
+        Ok(places) => brickyard::check::run(places, request),
+        Err(e) => brickyard::check::Report::failed(request, format!("{e:#}")),
+    };
+    if json {
+        println!("{}", serde_json::to_string(&report)?);
+    } else {
+        print!("{}", brickyard::check::lines(&report));
+    }
+    if report.not_checked.is_some() {
+        std::process::exit(3);
+    }
+    Ok(())
+}
+
 fn twins(
     cli: &Cli,
     file: &std::path::Path,
@@ -933,6 +1008,36 @@ fn main() -> Result<()> {
         let (report, ok) = brickyard::doctor::report(&root, cli.db.as_deref(), facts.as_deref());
         print!("{report}");
         std::process::exit(if ok { 0 } else { 1 });
+    }
+    // Before the store is opened: `check` reads the index as it is and writes only facts.
+    if let Cmd::Check {
+        dir,
+        base,
+        head,
+        at,
+        branch,
+        no_record,
+        json,
+    } = &cli.cmd
+    {
+        let request = brickyard::check::Request {
+            dir: dir.clone(),
+            base: base.clone(),
+            head: head.clone(),
+            at: match at {
+                CheckStage::Ship => brickyard::check::Stage::Ship,
+                CheckStage::Merge => brickyard::check::Stage::Merge,
+            },
+            branch: branch.clone(),
+            record: !no_record,
+            checker: std::env::var_os("BRICKYARD_AGENT_CHECKS")
+                .map_or_else(|| PathBuf::from("agent-checks"), PathBuf::from),
+            patience: std::env::var("BRICKYARD_AGENT_CHECKS_SECONDS")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .map_or(brickyard::check::PATIENCE, std::time::Duration::from_secs),
+        };
+        return check(&cli, &request, *json);
     }
     // Before the store is opened: `twins` only reads it, and a change that adds no function needs none.
     if let Cmd::Twins {
@@ -1523,6 +1628,7 @@ fn main() -> Result<()> {
         | Cmd::Languages { .. }
         | Cmd::Taste { .. }
         | Cmd::Twins { .. }
+        | Cmd::Check { .. }
         | Cmd::References { .. } => {
             unreachable!("handled above")
         }

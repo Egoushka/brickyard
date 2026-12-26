@@ -2,7 +2,7 @@
 //! tree, and the same for a commit that is not checked out.
 
 use anyhow::{Result, bail};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 /// A root git can answer for. A plain directory inside some other checkout is not one: git would answer with the
@@ -184,4 +184,120 @@ pub(crate) fn blob(root: &Path, rev: &str, path: &str) -> Option<Vec<u8>> {
     let spec = format!("{rev}:./{path}");
     let out = run(root, &["cat-file", "blob", &spec])?;
     out.status.success().then_some(out.stdout)
+}
+
+fn said(root: &Path, args: &[&str]) -> Option<String> {
+    let out = run(root, args)?;
+    let text = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    (out.status.success() && !text.is_empty()).then_some(text)
+}
+
+/// The top of the checkout `dir` is in.
+pub(crate) fn toplevel(dir: &Path) -> Option<PathBuf> {
+    said(dir, &["rev-parse", "--show-toplevel"]).map(PathBuf::from)
+}
+
+/// The branch checked out; none for a detached head.
+pub(crate) fn branch(root: &Path) -> Option<String> {
+    said(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+}
+
+pub(crate) fn merge_base(root: &Path, a: &str, b: &str) -> Option<String> {
+    said(root, &["merge-base", "--end-of-options", a, b])
+}
+
+/// The first parent of a commit.
+pub(crate) fn parent(root: &Path, rev: &str) -> Option<String> {
+    let spec = format!("{rev}^");
+    said(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &spec,
+        ],
+    )
+}
+
+/// One file of a diff. `status` is git's letter; `from` is the old path of a rename.
+pub(crate) struct Change {
+    pub status: char,
+    pub from: Option<String>,
+    pub path: String,
+}
+
+/// A diff that runs no program a repo's config names.
+fn diffed(
+    root: &Path,
+    how: &[&str],
+    base: &str,
+    head: Option<&str>,
+    paths: &[&str],
+) -> Option<Vec<u8>> {
+    let mut args = vec![
+        "--literal-pathspecs",
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+    ];
+    args.extend(["--ignore-submodules", "-M"]);
+    args.extend(how);
+    args.push(base);
+    args.extend(head);
+    args.push("--");
+    args.extend(paths);
+    let out = run(root, &args)?;
+    out.status.success().then_some(out.stdout)
+}
+
+/// What `head`, or the files as they are, changed since `base`.
+pub(crate) fn changes(root: &Path, base: &str, head: Option<&str>) -> Option<Vec<Change>> {
+    let out = diffed(root, &["--name-status", "-z"], base, head, &[])?;
+    let mut fields = names(&out).into_iter();
+    let mut found = Vec::new();
+    while let Some(status) = fields.next() {
+        let status = status.chars().next()?;
+        let from = match status {
+            'R' | 'C' => Some(fields.next()?),
+            _ => None,
+        };
+        found.push(Change {
+            status,
+            from,
+            path: fields.next()?,
+        });
+    }
+    Some(found)
+}
+
+/// Files git neither tracks nor ignores.
+pub(crate) fn untracked(root: &Path) -> Option<Vec<String>> {
+    listed(root, &["ls-files", "-z", "--others", "--exclude-standard"])
+}
+
+/// The lines of `path` the change added or rewrote, as first and last line.
+pub(crate) fn added_lines(
+    root: &Path,
+    base: &str,
+    head: Option<&str>,
+    from: &str,
+    path: &str,
+) -> Option<Vec<(usize, usize)>> {
+    let paths = if from == path {
+        vec![path]
+    } else {
+        vec![from, path]
+    };
+    let out = diffed(root, &["-U0"], base, head, &paths)?;
+    let hunks = out.split(|&b| b == b'\n').filter_map(|line| {
+        let line = std::str::from_utf8(line.strip_prefix(b"@@ -")?).ok()?;
+        let new = line.split_once(" +")?.1.split_once(" @@")?.0;
+        let (first, count) = new.split_once(',').unwrap_or((new, "1"));
+        let (first, count): (usize, usize) = (first.parse().ok()?, count.parse().ok()?);
+        (count > 0).then(|| (first, first + count - 1))
+    });
+    Some(hunks.collect())
 }
