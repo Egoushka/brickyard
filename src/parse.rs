@@ -1,6 +1,7 @@
 //! Tree-sitter parsing: one source file in, its parts (definitions) out.
 
 use crate::languages::{self, Def};
+use std::borrow::Cow;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator, Tree};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1542,8 +1543,45 @@ pub fn parse_file(lang: Lang, src: &[u8]) -> FileParse {
     try_parse_file(lang, src).unwrap_or_default()
 }
 
-/// None when the grammar did not load or the parser gave up.
+/// Source as text. A byte that is not UTF-8 reads as its Latin-1 letter, so an old file's names are not cut.
+pub fn readable(src: &[u8]) -> Cow<'_, str> {
+    if let Ok(text) = std::str::from_utf8(src) {
+        return Cow::Borrowed(text);
+    }
+    let mut text = String::with_capacity(src.len() + src.len() / 8);
+    for chunk in src.utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(chunk.invalid().iter().map(|&b| char::from(b)));
+    }
+    Cow::Owned(text)
+}
+
+/// None when the grammar did not load or the parser gave up. Byte offsets are those of `src`.
 pub fn try_parse_file(lang: Lang, src: &[u8]) -> Option<FileParse> {
+    let text = match readable(src) {
+        Cow::Borrowed(_) => return parse_bytes(lang, src),
+        Cow::Owned(text) => text,
+    };
+    let mut out = parse_bytes(lang, text.as_bytes())?;
+    // Where each such letter grew from one byte to two: the parser's offsets are past `src`'s by as many.
+    let mut grown = Vec::new();
+    let mut at = 0;
+    for chunk in src.utf8_chunks() {
+        at += chunk.valid().len();
+        for _ in chunk.invalid() {
+            grown.push(at + 1);
+            at += 2;
+        }
+    }
+    let back = |offset: usize| offset - grown.partition_point(|&g| g < offset);
+    for part in &mut out.parts {
+        part.start_byte = back(part.start_byte);
+        part.end_byte = back(part.end_byte);
+    }
+    Some(out)
+}
+
+fn parse_bytes(lang: Lang, src: &[u8]) -> Option<FileParse> {
     if let Lang::Added(def) = lang {
         return languages::with_tree(def, src, |tree, query| read_query(def, tree, query, src))
             .ok();
