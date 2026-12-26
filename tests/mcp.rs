@@ -479,7 +479,7 @@ fn mcp_correlate_never_reads_local_files_and_writes_are_not_idempotent() {
     for id in [6, 7] {
         send(
             json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
-            "name":"findings_import","arguments":{"source":"agent-checks","json":findings}}}),
+            "name":"findings_import","arguments":{"source":"linter","json":findings}}}),
         );
         let imported = text(&recv(id));
         assert!(imported.contains("imported 1 finding"), "{imported}");

@@ -57,10 +57,23 @@ fn map_and_audit_stay_inside_the_limit_when_the_edges_do_not() {
 
     assert_eq!(limited(d.path(), "map", "first"), Some(0));
     assert!(size("first") <= 8_000, "{}", size("first"));
-    assert_eq!(limited(d.path(), "map --all", "all"), Some(0));
-    assert!(size("all") > 50_000_000, "{}", size("all"));
-    assert_eq!(limited(d.path(), "map --json", "json"), Some(0));
-    assert!(size("json") > 100_000_000, "{}", size("json"));
+    for (ask, floor) in [("map --all", 50_000_000), ("map --json", 100_000_000)] {
+        // Nobody wants this much by accident: the size is named and nothing is printed.
+        assert_eq!(limited(d.path(), ask, "no 2>why"), Some(1));
+        assert_eq!(size("no"), 0);
+        let why = fs::read_to_string(d.path().join("why")).unwrap();
+        assert!(why.contains("add --large"), "{why}");
+        let said: u64 = why
+            .split_once("about ")
+            .and_then(|(_, rest)| rest.split_once(" MB"))
+            .and_then(|(mb, _)| mb.parse().ok())
+            .unwrap_or_else(|| panic!("no size: {why}"));
+        assert_eq!(limited(d.path(), &format!("{ask} --large"), "all"), Some(0));
+        let real = size("all");
+        assert!(real > floor, "{real}");
+        let ratio = (said * 1_000_000) as f64 / real as f64;
+        assert!((0.8..1.3).contains(&ratio), "said {said} MB, was {real}");
+    }
     // 1: there are findings.
     assert!(matches!(limited(d.path(), "audit", "audit"), Some(0 | 1)));
     assert!(size("audit") > 0);

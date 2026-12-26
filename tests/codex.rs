@@ -290,10 +290,7 @@ fn change_and_show_report_inline_findings_and_waiver_clears_them() {
 
     let (ok, shown) = cli(dir.path(), &["show", "extra.py:1"]);
     assert!(ok, "{shown}");
-    assert!(
-        shown.contains("codex findings not run: --findings"),
-        "{shown}"
-    );
+    assert!(shown.contains("code checks not run: --findings"), "{shown}");
     assert!(!shown.contains("reuse.duplicate-shape"), "{shown}");
     let (ok, full) = cli(dir.path(), &["show", "extra.py:1", "--findings"]);
     assert!(ok && full.contains("reuse.duplicate-shape"), "{full}");

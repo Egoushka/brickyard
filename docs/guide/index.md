@@ -26,11 +26,10 @@ Brickyard keeps a repository's code as a database of parts. A part is one defini
 - Not a language server. It parses files without building the project, so it knows definitions, not types or references.
 - Not a semantic search. Matching is by words in names, signatures, doc comments and paths. There are no embeddings.
 - Not a service. It is one binary that runs on your machine. The index is a file on your disk and nothing is uploaded.
-- Not released as a binary yet. You build it from source (see [Quickstart](quickstart.md)).
 
 ## Where to go next
 
-- [Quickstart](quickstart.md): build it, index a repo, run the first query.
+- [Quickstart](quickstart.md): install it (release builds for Linux and Apple silicon, or from source), index a repo, run the first query.
 - [Add a language](languages.md): turn on a shipped language or describe a new one.
 - [How it works](how-it-works.md): parts, hashes, the store and the refresh.
 - [Reference](reference.md): every command and option.

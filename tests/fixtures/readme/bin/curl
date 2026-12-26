@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stands in for curl in tests/readme_commands.rs: answers with an install script that copies the build.
+printf 'mkdir -p "$INSTALL_DIR" && cp "%s" "$INSTALL_DIR/brickyard"\n' "$FAKE_BRICKYARD"

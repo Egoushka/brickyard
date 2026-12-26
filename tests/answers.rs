@@ -33,6 +33,8 @@ fn git(dir: &Path, args: &[&str]) {
 fn call(dir: &Path, args: &[&str]) -> (bool, String) {
     let o = Command::new(env!("CARGO_BIN_EXE_brickyard"))
         .current_dir(dir)
+        // Grammars the developer has fetched must not change what these tests read.
+        .env("XDG_STATE_HOME", dir.join(".git/state"))
         .args(["--root", ".", "--db", ".git/by.db"])
         .args(args)
         .output()
@@ -217,11 +219,11 @@ fn show_runs_the_codex_only_when_asked() {
     let dir = checkout();
     let out = run(dir.path(), &["show", "memStore.Put"]);
     assert!(
-        out.ends_with("codex findings not run: --findings (MCP findings) lists them\n"),
+        out.ends_with("code checks not run: --findings (MCP findings) runs them\n"),
         "{out}"
     );
     let asked = run(dir.path(), &["show", "memStore.Put", "--findings"]);
-    assert!(!asked.contains("codex findings not run"), "{asked}");
+    assert!(!asked.contains("code checks not run"), "{asked}");
 }
 
 #[test]

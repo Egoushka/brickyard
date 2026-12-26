@@ -185,7 +185,7 @@ fn import_value(
     }))
 }
 
-/// Import findings from another checker, currently `agent-checks check --format json` or a raw list
+/// Import findings from another checker: its JSON report (`findings`, `warnings`, `allowed`) or a raw list
 /// of finding objects. Existing finding IDs are updated in place; findings are facts, not waivers.
 pub fn import_findings(
     store: &Store,
@@ -195,7 +195,7 @@ pub fn import_findings(
 ) -> Result<String> {
     let source = source.trim();
     if source.is_empty() {
-        bail!("findings import needs a source, for example agent-checks");
+        bail!("findings import needs a source: the name of the checker");
     }
     let repo = match repo.map(str::trim).filter(|s| !s.is_empty()) {
         Some(r) if store.roots.iter().any(|root| root.name == r) => r.to_string(),

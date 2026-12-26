@@ -1,33 +1,52 @@
 ---
 title: "Quickstart"
-description: "Build brickyard from source, index a repository, and run find, show and dups once."
+description: "Install brickyard, index a repository, and run find, show and dups once."
 order: 2
 section: "Get started"
 ---
 
-## Requirements
+## Install a release
+
+```bash
+f=$(mktemp) && curl -fsSL https://github.com/Egoushka/brickyard/releases/latest/download/install.sh -o "$f" && sh "$f"
+```
+
+The script checks the sha256 of the build for your OS and CPU and puts `brickyard` in `~/.local/bin`; `INSTALL_DIR`
+changes the folder and `VERSION` picks a release. It needs `curl` or `wget`, and `sha256sum` or `shasum`.
+
+| Platform | Release build |
+|---|---|
+| Linux x86_64, glibc | yes |
+| Linux arm64, glibc | yes |
+| macOS, Apple silicon | yes |
+| macOS, Intel | no: build from source |
+| Windows | no |
+
+Linux builds are made on Ubuntu 24.04. On Debian 12 (x86_64) release 1.0.0 works but prints a `GLIBC_2.39` warning.
+
+## Or build from source
+
+A source build has what `main` has, which can be more than the latest release. You need:
 
 - A Rust toolchain that supports edition 2024 and the WebAssembly runtime (Rust 1.95 or newer). CI uses the `stable` toolchain. See [Cargo.toml](../../Cargo.toml).
 - A C compiler. The tree-sitter grammars and the bundled SQLite are compiled from C during the build.
 - `git`, to clone the repository.
 
-No release binary exists yet, so you build from a clone.
-
-## Install
-
 ```bash
 git clone https://github.com/Egoushka/brickyard.git
 cd brickyard
-cargo install --path .
+cargo install --locked --path .
 ```
 
-The first build compiles several grammars and SQLite and can take several minutes. When it ends, check the binary:
+The first build compiles several grammars and SQLite and can take several minutes.
+
+Either way, check the binary:
 
 ```bash
 brickyard --version
 ```
 
-It prints `brickyard 0.1.0`.
+It prints the version and, for a build that knows it, the commit: `brickyard 1.0.0 (123456789abc)`.
 
 ## First run
 
@@ -76,6 +95,27 @@ brickyard dups
 - `brickyard find` printed lines in the form `path:start-end kind name  signature`, or `no match` if nothing fits the words.
 
 If a command prints an error instead, see [Troubleshooting](troubleshooting.md).
+
+## What it writes, and what leaves your machine
+
+brickyard keeps everything it builds outside your repositories:
+
+- `$XDG_STATE_HOME/brickyard/` (default `~/.local/state/brickyard/`): the indexes, fetched grammars and the `references` store with its clones.
+- `$XDG_CONFIG_HOME/brickyard/` (default `~/.config/brickyard/`): only a `languages.toml` you write yourself.
+- With a `repos.toml`, one folder beside it, `.brickyard/`, for claims, waivers, bugs and other records that outlive an index.
+
+The commands that change code (`brickyard mcp` offers them to an agent) write to the files you name.
+
+Your code is not sent anywhere. The network is used only when you ask for something that is elsewhere: `references add` and `references update` download other people's repositories, and `languages fetch` downloads a grammar. `notify`, `proof` and campaigns run commands that you or your repository define, and those can do anything a command can.
+
+## Remove it
+
+```bash
+rm ~/.local/bin/brickyard                      # or the folder you gave INSTALL_DIR
+rm -r ~/.local/state/brickyard ~/.config/brickyard
+```
+
+Then delete `.brickyard/` beside your `repos.toml`, if you have one, and the `brickyard` entry in your MCP client.
 
 ## Next steps
 

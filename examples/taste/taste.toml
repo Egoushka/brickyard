@@ -1,0 +1,80 @@
+# An example taste ledger. Schema and field meanings: SCHEMA.md beside this file.
+schema = "brickyard.taste.v1"
+title = "Example taste ledger"
+preface = "Verdicts on screens, kept with the date and the words used."
+source = "notes/taste.md"
+
+[[entry]]
+id = "like-2026-03-14-notes-muted-text"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-03-14"
+scope = "project"
+project = "notes-app"
+surface = "editor"
+quotes = ["finally readable"]
+verdict = '''2026-03-14, notes-app editor: lifting the muted text one step in the dark theme was **"finally readable"**.'''
+source = "notes/taste.md:5"
+
+[[entry]]
+id = "like-2026-02-02-shop-checkout"
+kind = "like"
+precedence = "owner-verdict"
+date = "2026-02-02"
+scope = "project"
+project = "shop"
+surface = "checkout"
+quotes = ["keep this one"]
+verdict = '''2026-02-02, shop checkout: one column with the total always in view. **"keep this one"**.'''
+source = "notes/taste.md:6"
+
+[[entry]]
+id = "dislike-2026-01-20-shop-status-pills"
+kind = "dislike"
+precedence = "owner-verdict"
+date = "2026-01-20"
+scope = "project"
+project = "shop"
+surface = "order list"
+object = "pull request 12"
+quotes = ["cramped", "not better, worse"]
+verdict = '''2026-01-20, shop order list: rejected as **"not better, worse"**. Two faults:
+  - **thin figures**: totals lost their weight.
+  - **status pills lacking height**: a 20 px pill with no vertical padding reads "cramped".'''
+source = "notes/taste.md:9-11"
+
+[[entry]]
+id = "rule-2026-01-05-notes-screens"
+kind = "rule"
+precedence = "owner-verdict"
+date = "2026-01-05"
+scope = "project"
+project = "notes-app"
+surface = "sidebar"
+verdict = '''2026-01-05, notes-app sidebar: show the screen before calling a change done.'''
+source = "notes/taste.md:14"
+
+[[entry.media]]
+sha256 = "0000000000000000000000000000000000000000000000000000000000000001"
+kind = "screenshot"
+label = "overview"
+
+[entry.check]
+result = "pass"
+note = "compared with the approved screen"
+
+[[entry]]
+id = "rule-chip-height"
+kind = "rule"
+precedence = "standing-rule"
+scope = "global"
+verdict = '''Chips and badges get at least 4 px of vertical padding and a height of 24 px or more.'''
+source = "notes/taste.md:18"
+
+[[entry]]
+id = "rule-primary-actions"
+kind = "rule"
+precedence = "standing-rule"
+scope = "global"
+verdict = '''Primary actions are filled buttons with a visible label, one per view.'''
+source = "notes/taste.md:19"

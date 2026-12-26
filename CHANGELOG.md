@@ -5,8 +5,19 @@
 
 ### Changed
 - **map on a large repo:** an answer longer than one page shows folders with their file and part counts and the command for the rest; `--all` and `--json` keep everything, and MCP `page` returns one page of it
+- **a very large map asks first:** `map --all` or `--json` that would pass 50 MB prints nothing, names the expected size and asks for `--large`; on a repo of 21,800 files it is 7.8 GB
 - **memory on a large repo:** `map`, `audit`, `campaign`, `triage` and the change tools no longer hold every edge between parts at once; on a repo of 22,000 files `map` took more than 26 GB and did not finish
 - **withheld names:** a copy of a secret file is withheld with its mark at the end or before the extension (`secrets copy.yaml`, `id_rsa (1)`, `.id_rsa.swp`), so is what `show` and `callers` read through a link that passes a secret name, and `show --json` prints neither source nor signature for such a path
+- **tool groups:** `brickyard mcp --tools core|all|<groups>` offers only those tools, and the server instructions name only them; the default stays `all`
+- **first-run answers:** with neither `HOME` nor `XDG_STATE_HOME` set, brickyard now says so instead of writing its index into the current folder; `index` names folders it could not read; a `--lang` or `--kind` that nothing has says what there is; a `find` answer stops at one page unless `--limit` asks for more
+- **MCP server name and words:** the server calls itself `brickyard` with its version; "codex" reads "code checks"
+- **taste ledger:** the repo no longer carries a ledger of its own; `examples/taste/` has a neutral one and its format
+- **third-party notices:** `THIRD-PARTY-NOTICES.md` holds the licence texts of everything linked into a release build
+- **version and docs:** `--version` adds the commit it was built from; the guide says that releases exist and for which platforms
+- **README commands are checked:** every command in the README runs against the build (`cargo test`) and against the latest release (`readme-release` workflow)
+- **no default board command:** `notify` runs only the command in `BRICKYARD_BOARD_CMD`, and says so when it is unset; before, it ran `wh board add`
+- **help text:** every command and argument has a description; server instructions no longer assume one setup
+- **what is indexed:** `index`, `doctor` and the first answer say when a `repos.toml` above the current repo replaces it, and `index`, `find` and `dups` say "nothing indexed" on an index with no code
 
 ### Added
 - **one answer per test:** `tests import` also takes a runner's `results` rows (status, why it runs again, last pass, what it read, CPU seconds); `tests result FILE` and MCP `test_result` answer whether a test already passed (MCP: 56 tools); rows of a repo the store does not hold are refused
@@ -17,7 +28,7 @@
 - **languages by configuration:** `brickyard languages list|check|fetch`; an entry (extensions, pinned WebAssembly grammar, query, sample) adds a language without a new release; 14 entries ship; building now needs Rust 1.95
 - **twins:** `brickyard twins FILE [--old BEFORE]` names the existing function a newly added one copies or seems to repeat; read-only, `--json` for hooks
 - **references reads:** `references find`, `show` and `list` only read the store; after a schema change or on an empty index they name `brickyard references update`, which refills it, in place of refilling it themselves
-- **references for agents:** MCP tools `references_find`, `references_show` and `references_list` (53 tools total), read-only; `--topic` on `find` and `list`; the best hit of each repository comes first; hits carry topics and a link to the file
+- **references for agents:** MCP tools `references_find`, `references_show` and `references_list`, read-only; `--topic` on `find` and `list`; the best hit of each repository comes first; hits carry topics and a link to the file
 - **references:** `brickyard references add|list|remove|update|find|show` searches selected public repositories in a store and clone folder of their own (`BRICKYARD_REFERENCES`), with repo, commit and licence on every hit; github.com repos come as source archives, the code is never built or run
 
 
@@ -28,7 +39,7 @@
 ### Features
 - **find:** ranks by the words inside a part too, matches other forms of a word, puts the caller's repo first and test code lower
 - **lookups:** `show <path>` outlines a file and `show` takes several targets; `map` on one file prints the outline and imports instead of every edge
-- **lookups:** `text` searches literals in indexed files and reports the part and line; `callers` lists who calls or uses a name and which tests import its module (MCP: 52 tools)
+- **lookups:** `text` searches literals in indexed files and reports the part and line; `callers` lists who calls or uses a name and which tests import its module
 - **callers:** reads every repo, language and script that mentions the name, says what it searched and what it did not, and marks a definition whose file changed after indexing
 - **lookups:** `find`, `show` and `callers` answer from the index, check the files they name and refresh the rest in the background; the answer says how old the index is
 - **lookups:** secret files (`.env`, key files, `credentials.json`) are named by path and line, never printed; source files are printed whatever their name

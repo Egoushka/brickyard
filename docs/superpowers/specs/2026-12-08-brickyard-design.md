@@ -20,7 +20,7 @@ The research's central finding (report.md:7-8): the catalogue is not the product
 ## Non-goals (v0)
 
 - Same-behaviour detection by running code (probe inputs, EQMiner-style). Phase P3.
-- Embeddings / meaning search. `ws code` already does hybrid search with nytka-embeddings; Brickyard stays lexical + structural until the eval shows lexical is the bottleneck.
+- Embeddings / meaning search. An existing script already does hybrid search with embeddings; Brickyard stays lexical + structural until the eval shows lexical is the bottleneck.
 - Cross-language composition, WIT contracts, Wasm builds. Phase P4+.
 - A server process, a UI, a web page. The CLI and MCP are the interface.
 
@@ -36,9 +36,9 @@ The research's central finding (report.md:7-8): the catalogue is not the product
 
 | Approach | Verdict | Why |
 |---|---|---|
-| Extend `ws code` (Python, SQLite FTS5 over chunks, D-284/D-366) | Rejected as the engine; kept as first consumer | Chunk-based, whole-workspace batch index, Python; no part identity, no shape hash, no MCP. Its 51-query eval (hit@5 30/51, 2026-12-03) becomes Brickyard's external recall check in P1. |
-| reflex (Rust, trigram index, tree-sitter, MCP) / octocode (Rust, tree-sitter, GraphRAG, MCP) | Rejected as a base; read for ideas | Search tools: find text or meaning, no part identity, no shape hash, no guard or regenerate loop. Licences unknown in the knowledge DB (`ws know`). |
-| `ws sym` (regex outline per call) | Rejected | No index; every call rescans. Good fallback, not a database. |
+| Extend an existing search script (Python, SQLite FTS5 over chunks) | Rejected as the engine; kept as first consumer | Chunk-based, whole-workspace batch index, Python; no part identity, no shape hash, no MCP. Its 51-query eval (hit@5 30/51, 2026-12-03) becomes Brickyard's external recall check in P1. |
+| reflex (Rust, trigram index, tree-sitter, MCP) / octocode (Rust, tree-sitter, GraphRAG, MCP) | Rejected as a base; read for ideas | Search tools: find text or meaning, no part identity, no shape hash, no guard or regenerate loop. Licences not checked. |
+| A regex outline per call | Rejected | No index; every call rescans. Good fallback, not a database. |
 | Bit (components + MCP) | Rejected | JS/TS only, finds by name/text, no duplicate detection (report.md:17). |
 | Unison-style content addressing | Adopted, partly | Content hash gives identity; hash match ≠ same behaviour (report.md:19), so it is identity only. |
 | LSP / rust-analyzer / Roslyn per language | Rejected for v0 | Precise but one heavy server per language, needs builds and environments (env setup succeeds on 6.69% of Python repos, report.md:118). Tree-sitter parses without building. |
@@ -77,24 +77,24 @@ rmcp stdio server, tools `find`, `show`, `dups`, `refresh`, with the same text o
 | A4 | Token-cheap output | `cargo test --test cli` | `find` output bytes ≥ the summed bytes of the hit parts' bodies (reading the answer must cost less than reading the code) |
 | A5 | Clone seed | `cargo test --test cli` | a planted renamed-variable clone is not grouped with its original, or a different-shape function is |
 | A6 | Incremental correctness | `cargo test --test cli` | after edit / delete / rename of a file, `find` returns a part that no longer exists or misses the new one |
-| A7 (live) | Index this workspace's own repo on the devbox | `brickyard find "split camel case words" --root personal/brickyard` in the wired check | the known part `split_words` is not in the output |
+| A7 (live) | Index this repo itself | `brickyard find "split camel case words" --root personal/brickyard` in the wired check | the known part `split_words` is not in the output |
 
 ## Pre-mortem (it is 2027-03 and Brickyard failed; why?)
 
-1. **Nobody called it.** Agents kept using grep. → MCP descriptions say when to call; P1 adds it to the agent setup and measures calls via `ws usage` (mcp counts already reported there).
-2. **Recall was too low to trust.** Lexical search misses intent phrasing. → A2 ratchet plus the `ws code` 51-query set in P1; embeddings only if both stall.
-3. **It became a second `ws code`.** → `ws code` is a consumer, not a twin: P1 replaces its symbol chunking with Brickyard's parts or records why not.
+1. **Nobody called it.** Agents kept using grep. → MCP descriptions say when to call; P1 adds it to the agent setup and measures calls.
+2. **Recall was too low to trust.** Lexical search misses intent phrasing. → A2 ratchet plus the 51-query set in P1; embeddings only if both stall.
+3. **It became a second search script.** → the script is a consumer, not a twin: P1 replaces its symbol chunking with Brickyard's parts or records why not.
 4. **Heavy.** Many grammars, a service, a store per repo. → One binary, no service; store is one SQLite file per root in XDG state; grammars only for languages in `repos.toml`.
 5. **Stale answers.** → refresh-before-query by default; A6.
 6. **Noise from dups.** Getters and trivial bodies swamp the list. → ordered by duplicated lines and cut at the largest drop, no fixed minimum size.
 7. **Built the catalogue, never the guard.** → P2 is the guard, and its check (a planted duplicate commit is rejected) is written now.
 
-Owner values applied: Rust (whole engine); light (no service, one file store, no browser); own UI only if needed (none); no Playwright; no fixed caps (sqrt(N) candidates, largest-drop cut, ratchet baselines); token-cheap outputs (one line per part, A4).
+Values applied: Rust (whole engine); light (no service, one file store, no browser); own UI only if needed (none); no Playwright; no fixed caps (sqrt(N) candidates, largest-drop cut, ratchet baselines); token-cheap outputs (one line per part, A4).
 
 ## Phases
 
 - **P0 (v0, this spec):** parse, index, find/show/dups/stats/eval, MCP. Checks A1-A7.
-- **P1:** run on every personal repo (repos.toml roots); add `ws code` 51-query set as an external recall check; register the MCP server in the AI setup; measure calls.
+- **P1:** run on every personal repo (repos.toml roots); add the 51-query set as an external recall check; register the MCP server in the AI setup; measure calls.
 - **P2:** `guard`: pre-commit + merge check + MCP refusal of a same-shape new function without a miss receipt. Check: a planted duplicate commit is rejected; a receipted miss passes (report.md:78).
 - **P3:** behaviour fingerprint: run parts on shared probe inputs in a sandbox; confirm or reject `dups` candidates (report.md:46, 60).
 - **P4:** `describe` + `regen`: contracts, examples, admission by tests (report.md:52, 79).

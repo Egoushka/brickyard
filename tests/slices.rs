@@ -1,6 +1,8 @@
 //! Remaining codex slices C2-C6: blueprint/config, worktrees/coordination, semantic rewrite ops and
 //! campaigns, proof cache, and board notifications.
 
+mod common;
+
 use brickyard::codex::{self, Severity};
 use brickyard::design;
 use brickyard::query::{self, FindOpts};
@@ -828,7 +830,6 @@ fn c5_proof_cache_and_failure_exit() {
 
 #[test]
 fn c6_notify_files_one_board_item_once() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let db = state.path().join("notify.db");
@@ -842,11 +843,10 @@ fn c6_notify_files_one_board_item_once() {
     );
     let log = state.path().join("board.log");
     let script = state.path().join("board.sh");
-    write(
+    common::program(
         &script,
-        "#!/bin/sh\nprintf '%s|%s\\n' \"$BRICKYARD_FINDING_ID\" \"$BRICKYARD_FINDING_TITLE\" >> \"$BOARD_LOG\"\necho b-test1\n",
+        "printf '%s|%s\\n' \"$BRICKYARD_FINDING_ID\" \"$BRICKYARD_FINDING_TITLE\" >> \"$BOARD_LOG\"\necho b-test1\n",
     );
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let log_s = log.to_str().unwrap().to_string();
     let script_s = script.to_str().unwrap().to_string();
     let envs = [
@@ -1185,7 +1185,6 @@ fn claim_is_atomic_concurrent_and_expired_takeover() {
 
 #[test]
 fn notify_is_atomic_under_concurrency() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let db = state.path().join("notify-race.db");
@@ -1199,11 +1198,10 @@ fn notify_is_atomic_under_concurrency() {
     );
     let log = state.path().join("board.log");
     let script = state.path().join("board.sh");
-    write(
+    common::program(
         &script,
-        "#!/bin/sh\nprintf '%s|%s\\n' \"$BRICKYARD_FINDING_ID\" \"$BRICKYARD_FINDING_TITLE\" >> \"$BOARD_LOG\"\necho b-race\n",
+        "printf '%s|%s\\n' \"$BRICKYARD_FINDING_ID\" \"$BRICKYARD_FINDING_TITLE\" >> \"$BOARD_LOG\"\necho b-race\n",
     );
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let n = 6;
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(n));
     let mut handles = Vec::new();

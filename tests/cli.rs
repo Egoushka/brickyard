@@ -8,7 +8,9 @@ use std::process::Command;
 fn fixtures(dir: &Path) {
     for f in std::fs::read_dir("tests/fixtures").unwrap() {
         let f = f.unwrap();
-        std::fs::copy(f.path(), dir.join(f.file_name())).unwrap();
+        if f.file_type().unwrap().is_file() {
+            std::fs::copy(f.path(), dir.join(f.file_name())).unwrap();
+        }
     }
 }
 
@@ -121,8 +123,9 @@ fn binary_prints_the_crate_version() {
     let out = String::from_utf8(o.stdout).unwrap();
     assert_eq!(
         out.trim(),
-        format!("brickyard {}", env!("CARGO_PKG_VERSION"))
+        format!("brickyard {}", env!("BRICKYARD_BUILD_VERSION"))
     );
+    assert!(out.starts_with(&format!("brickyard {}", env!("CARGO_PKG_VERSION"))));
 }
 
 #[test]

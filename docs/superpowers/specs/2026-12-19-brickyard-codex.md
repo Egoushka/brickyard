@@ -1,7 +1,7 @@
 # Brickyard codex: executable standard, proactive audit, multiagent and campaigns
 
 Status: slices C1-C6 built, 2026-12-19. Extends `2026-12-19-brickyard-change-requests.md` (the change
-plane) and `2026-12-13-brickyard-v2-construct.md` (facts, blueprints, guard/take/promote). Owner's direction:
+plane) and `2026-12-13-brickyard-v2-construct.md` (facts, blueprints, guard/take/promote). Direction:
 an executable codex with rules that can fail, proactive findings, multiagent coordination, and proof-backed
 bulk rewrites across projects so code is cheaper, predictable, faster, valid and stable.
 

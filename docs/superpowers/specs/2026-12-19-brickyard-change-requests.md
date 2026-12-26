@@ -1,9 +1,8 @@
 # Brickyard change requests: writes go through the code database
 
-Status: design, 2026-12-19. Extends `2026-12-13-brickyard-v2-construct.md` (B7 writes) and the owner's
-direction (2026-12-19): "brickyard the thing, from where code is changed in my setup. so agents won't do it by
-hands, but rather create some kinds of requests, that immediately handling and return agent result with things,
-that will allow to write better code".
+Status: design, 2026-12-19. Extends `2026-12-13-brickyard-v2-construct.md` (B7 writes) and the direction
+set on 2026-12-19: code is changed through brickyard. An agent sends a request instead of editing by hand, it is
+handled at once, and the answer carries what is needed to write better code.
 
 ## Intent
 

@@ -1,28 +1,28 @@
-# Brickyard triage, bug correlation and agent-checks boundary
+# Brickyard triage, bug correlation and checker boundary
 
 Status: slices T1–T4 built, 2026-12-20. Extends `2026-12-19-brickyard-codex.md`.
 
-Owner direction: improve brickyard and agent-checks so agents can find, understand and safely change code;
+Direction: improve brickyard and the checker beside it so agents can find, understand and safely change code;
 investigate failures by deterministic correlation, not by adding a model to the hot path.
 
-## How brickyard and agent-checks combine
+## How brickyard and a diff checker combine
 
 Keep the two tools separate and share artifacts instead of duplicating rule engines.
 
 | Concern | Owner | Why |
 |---|---|---|
-| Diff-line rules, style/security/typo checks, changed-line coverage, PR change records and in-toto verification | **agent-checks** | Fast, language-local checks on the lines a change added; useful in hooks, lefthook and GitHub Actions without a workspace index. |
+| Diff-line rules, style/security/typo checks, changed-line coverage, PR change records and in-toto verification | **the checker** | Fast, language-local checks on the lines a change added; useful in hooks, lefthook and GitHub Actions without a workspace index. |
 | Workspace index, parts, call/import/test graph, duplicate shapes, codex findings, proofs, ledger, bug records, correlation | **brickyard** | Needs the whole repository/workspace, cross-repo facts and history; owns durable facts and triage state. |
 
 Shared contract: finding JSON and proof status, not shared databases or rule implementations.
 
-1. **agent-checks -> brickyard**: `agent-checks check --format json` output is imported with
-   `brickyard findings import agent-checks FILE --repo NAME`. Imported findings get stable IDs, remain external facts
+1. **checker -> brickyard**: the JSON report of the checker output is imported with
+   `brickyard findings import checker FILE --repo NAME`. Imported findings get stable IDs, remain external facts
    (not brickyard waivers), and are attached to paths so `correlate` and codex context can see them.
-2. **brickyard -> agent-checks**: brickyard records the change scope and proof/check results; a PR's change record
-   (`Spec`/`Claim`/`Checks`/`Scope`/`Risk`/`Agent`) can cite those proof keys. `agent-checks change-record` continues
+2. **brickyard -> checker**: brickyard records the change scope and proof/check results; a PR's change record
+   (`Spec`/`Claim`/`Checks`/`Scope`/`Risk`/`Agent`) can cite those proof keys. The checker's change record continues
    to enforce the PR body, and `verify-record` validates the in-toto statement and pass status.
-3. Do not copy agent-checks rules into codex or reimplement brickyard's graph in agent-checks. Add a new rule in the
+3. Do not copy the checker rules into codex or reimplement brickyard's graph in the checker. Add a new rule in the
    checker that owns its inputs; expose its output as findings to the other.
 
 ## First slice (built 2026-12-20)

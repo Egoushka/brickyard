@@ -21,6 +21,29 @@ them with `correlate`, group shared root causes with `group_create`/`group_label
 `tests_import`/`coverage_import`/`history_refresh`, change code
 through `edit`, `add`, `replace`, `rename`, `delete` and `move` instead of hand edits, coordinate through
 `claim`/`claims`/`release`/`ledger`, and plan mechanical campaigns with `campaign_plan`/`campaign_apply` plus `proof`.
+The instructions name only the tools the server offers.
+
+### Fewer tools
+
+A client loads the description of every tool it is offered into each session. `--tools` takes `all` (the default) or
+group names joined by commas; a tool outside them is neither listed nor callable, and an unknown group is an error.
+
+```bash
+brickyard mcp --tools core
+brickyard mcp --tools core,write,design
+```
+
+| Group | Tools |
+|---|---|
+| `core` | `find`, `show`, `callers`, `edit`, `audit` |
+| `read` | `text`, `map`, `dups`, `refresh` |
+| `write` | `add`, `replace`, `rename`, `delete`, `move` |
+| `checks` | `rules`, `context`, `waive`, `notify` |
+| `references` | `references_find`, `references_show`, `references_list` |
+| `coordination` | `claim`, `release`, `claims`, `ledger` |
+| `campaigns` | `campaign_plan`, `campaign_apply`, `campaign_status`, `campaign_pause`, `campaign_resume`, `proof` |
+| `triage` | `bug_add`, `bug_list`, `bug_show`, `bug_close`, `correlate`, `findings_import`, `findings_list`, `group_create`, `group_add`, `group_label`, `group_show`, `group_list`, `tests_import`, `test_result`, `coverage_import`, `history_refresh` |
+| `design` | `design_stats`, `design_find`, `design_show`, `design_map`, `design_dups`, `design_same`, `design_guard`, `design_take`, `design_verdict` |
 
 Every tool carries truthful MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) and
 an input schema with `additionalProperties: false`, so unknown arguments are rejected. Triage tools that append ledger
@@ -106,7 +129,7 @@ waivers.
 | `coverage_import` | `json` (required), `repo` | Import LCOV or JSON line coverage. |
 | `history_refresh` | `repo`, `limit` | Refresh git churn and co-change facts from local history. |
 | `correlate` | `target`, `repo`, `stack` | Correlate a bug, finding ID/prefix, indexed path/path prefix or raw stack trace text with exact parts, callers, tests, regression gaps, findings, duplicate-shape siblings, failing tests, coverage gaps, churn/co-change, ledger history, failed proofs, groups/suggestions and related bugs across clones. Never reads local files; `stack` is raw text. |
-| `findings_import` | `source` (required), `json` (required), `repo` | Import findings from another checker, for example `agent-checks check --format json`, without duplicating its rules. |
+| `findings_import` | `source` (required), `json` (required), `repo` | Import findings from another checker's JSON report, without duplicating its rules. |
 | `findings_list` | `source`, `repo`, `path` | List imported external findings with IDs, level, rule and place. |
 
 ### Coordination and campaigns
@@ -118,7 +141,7 @@ waivers.
 | `claims` | none | List active claims and expiries. |
 | `ledger` | `limit` | Shared ledger of applied changes, refusals, waivers, claims and campaign events. |
 | `proof` | `repo`, `command`, `no_cache` | Run a repository proof command cached by tree content hash and command. |
-| `notify` | `target`, `dry_run` | File one board item per new invariant/policy finding via `BRICKYARD_BOARD_CMD`; already-filed findings are deduplicated. |
+| `notify` | `target`, `dry_run` | File each new invariant/policy finding once by running the shell command in `BRICKYARD_BOARD_CMD` (it gets `BRICKYARD_FINDING_ID`, `BRICKYARD_FINDING_TITLE`, `BRICKYARD_FINDING_BODY`); refuses when unset, `dry_run` excepted. |
 | `campaign_plan` | `name`, `rename` (`OLD=NEW`) or `rule`, `target`, `proof` | Plan a deterministic rewrite campaign across trees with conflicts and proof requirements. |
 | `campaign_apply` | `name`, `allow_unproven`, `dry_run` | Apply tree by tree with rollback on refusal or proof failure; behavior-changing items without proof stay `unproven` unless allowed. |
 | `campaign_status` | `name` | Show campaign items, proof requirement and statuses, or list campaigns. |
@@ -129,7 +152,7 @@ waivers.
 
 | Tool | Arguments | Meaning |
 |---|---|---|
-| `design_stats` | none | Design index counts by kind, level and source, plus ui-gate approvals. |
+| `design_stats` | none | Design index counts by kind, level and source, plus approvals from UI review records. |
 | `design_find` | `query`, `kind`, `repo`, `limit` | Find design tokens, components, patterns and rules by words, ranked by text match then facts. |
 | `design_show` | `at` | Show one design part by name with its facts and copy count. |
 | `design_map` | `target` | Map design levels (tokens, components, patterns) for a product or path. |
@@ -137,7 +160,7 @@ waivers.
 | `design_same` | `query`, `kind` | Every implementation of one capability grouped by shape. |
 | `design_guard` | `files`, `receipt` | Check changed/staged files for a new design part copying an existing one; a miss receipt lets it pass. |
 | `design_take` | `part`, `into`, `brief` | Place a component/token into a product, or print a porting brief. |
-| `design_verdict` | `target`, `all` | Show ui-gate records, verdicts and shots as evidence edges with fresh/stale status. |
+| `design_verdict` | `target`, `all` | Show UI review records (verdicts and screenshots) of design parts, and whether each screenshot is out of date. |
 
 ### Reference repositories
 
@@ -153,6 +176,6 @@ on the command line. These tools do not refresh, and every answer opens by sayin
 
 ## Check that it works
 
-Ask your client to list the server's tools. You should see 56 tools covering the groups above. A call to `find` returns
+Ask your client to list the server's tools. You should see 56 tools covering the groups above, or those of your `--tools` groups. A call to `find` returns
 lines like `path:start-end kind name  signature`; `rules` lists `validity.syntax [invariant]`. If the server does not
 start, see [Troubleshooting](troubleshooting.md).

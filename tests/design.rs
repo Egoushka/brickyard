@@ -385,8 +385,8 @@ fn d4_take_places_component_with_tokens_rules_and_provenance_and_briefs_across_l
         "{stext}"
     );
 
-    let tsc = Path::new("/home/node/work/personal/wheelhouse/node_modules/.bin/tsc");
-    if tsc.exists() {
+    // Type-checked only where a compiler with the fixture's types is named.
+    if let Some(tsc) = std::env::var_os("BRICKYARD_TEST_TSC") {
         let check = Command::new(tsc)
             .args(["-p", target.join("tsconfig.json").to_str().unwrap()])
             .output()
