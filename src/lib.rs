@@ -7,6 +7,7 @@ pub mod codex;
 pub mod coord;
 pub mod design;
 pub mod doctor;
+pub mod facts;
 pub mod fresh;
 mod git;
 pub mod graph;

@@ -639,6 +639,8 @@ impl Server {
         };
         store.activate_mentions(mentions);
         let run = refresh.apply(&mut store).and_then(|_| f(&mut store));
+        // The server is stopped by a signal as often as not: the backup copy cannot wait for the store to close.
+        store.keep_facts();
         run.unwrap_or_else(|e| format!("error: {e:#}\n"))
     }
 

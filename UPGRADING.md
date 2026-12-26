@@ -4,6 +4,13 @@ Each [GitHub release](https://github.com/Egoushka/brickyard/releases) lists what
 
 Versions follow [semantic versioning](https://semver.org): a patch (`x.y.Z`) is a fix, a minor (`x.Y.0`) adds something and keeps working, a major (`X.0.0`) may need changes on your side.
 
+## 1.0.0 to the next release
+
+- Test results, coverage, waivers, bugs, campaigns and the ledger move out of the index into a facts database on the first
+  open. Nothing to run. With a `repos.toml` it is `.brickyard/facts.db` beside that file: include the folder in your
+  backup. A binary older than this one still writes the old tables; the next newer one moves those rows, and the older
+  one does not see rows already moved.
+
 ## 0.5.x to 1.0.0
 
 - Every MCP tool input schema now sets `additionalProperties: false`, and tools with no arguments take a strict empty object schema. Clients that sent unknown or misspelled fields to brickyard tools now get a validation error instead of the field being silently ignored. Update MCP calls to send only documented arguments.

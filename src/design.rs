@@ -1674,8 +1674,8 @@ pub fn rationale(store: &Store, query: Option<&str>, kind: Option<&str>) -> Resu
 pub fn stats_json(store: &Store) -> Result<serde_json::Value> {
     use serde_json::{Value, json};
     // Rows of a query as objects, one key per selected column.
-    let rows = |sql: &str| -> Result<Vec<Value>> {
-        let mut st = store.conn.prepare(sql)?;
+    let rows_in = |conn: &rusqlite::Connection, sql: &str| -> Result<Vec<Value>> {
+        let mut st = conn.prepare(sql)?;
         let names: Vec<String> = st.column_names().map(str::to_string).collect();
         let mapped = st.query_map([], |r| {
             let mut o = serde_json::Map::new();
@@ -1691,7 +1691,9 @@ pub fn stats_json(store: &Store) -> Result<serde_json::Value> {
         })?;
         Ok(mapped.collect::<rusqlite::Result<_>>()?)
     };
+    let rows = |sql: &str| rows_in(&store.conn, sql);
     let one = |sql: &str| -> Result<Value> { Ok(rows(sql)?.pop().unwrap_or(Value::Null)) };
+    let facts = store.facts()?;
     let surfaces: Vec<Value> = surfaces(store)?
         .into_iter()
         .map(|(repo, shot)| json!({"name": surface_name(store, &repo), "repo": repo, "shot": shot}))
@@ -1707,9 +1709,9 @@ pub fn stats_json(store: &Store) -> Result<serde_json::Value> {
                                 count(DISTINCT CASE WHEN id<>'' THEN id END) AS shots,
                                 coalesce(sum(pass=1),0) AS pass, coalesce(sum(pass=0),0) AS fail FROM design_evidence")?,
         "surfaces": surfaces,
-        "taken": rows("SELECT repo, path, source_repo, source_path, source_chash AS source_content_hash, part
+        "taken": rows_in(facts, "SELECT repo, path, source_repo, source_path, source_chash AS source_content_hash, part
                        FROM design_taken ORDER BY repo, path")?,
-        "miss_receipts": one("SELECT count(*) AS n FROM design_misses")?["n"],
+        "miss_receipts": facts.query_row("SELECT count(*) FROM design_misses", [], |r| r.get::<_, i64>(0))?,
         "paths": rows("SELECT repo, path, count(*) AS parts FROM design_parts GROUP BY repo, path ORDER BY repo, path")?,
         "files": rows("SELECT repo, path, kind FROM design_files ORDER BY repo, path")?,
         "notes": rows("SELECT repo, path, note FROM design_notes ORDER BY repo, path, note")?,
@@ -1775,14 +1777,14 @@ pub fn stats(store: &Store) -> Result<String> {
     )?;
     surface_lines(store, &mut out)?;
     let taken: i64 = store
-        .conn
+        .facts()?
         .query_row("SELECT count(*) FROM design_taken", [], |r| r.get(0))?;
     let misses: i64 = store
-        .conn
+        .facts()?
         .query_row("SELECT count(*) FROM design_misses", [], |r| r.get(0))?;
     writeln!(out, "taken: {taken} (miss receipts: {misses})")?;
     if taken > 0 {
-        let mut tst = store.conn.prepare(
+        let mut tst = store.facts()?.prepare(
             "SELECT repo, path, source_repo, source_path, source_chash, part FROM design_taken ORDER BY repo, path",
         )?;
         let rows = tst.query_map([], |r| {
@@ -2051,7 +2053,7 @@ pub fn show_parts(store: &Store, at: &str) -> Result<Vec<Shown>> {
             Ok(changed.filter(|(_, ms, _)| *ms > since))
         })?;
         let taken_from = store
-            .conn
+            .facts()?
             .query_row(
                 "SELECT source_repo, source_path, source_chash, part, rules, evidence, at
                  FROM design_taken WHERE repo=?1 AND path=?2",
@@ -2472,7 +2474,7 @@ pub fn guard(
                 |r| r.get(0),
             )?;
             if let Some(reason) = receipt {
-                store.conn.execute(
+                store.facts()?.execute(
                     "INSERT INTO design_misses(candidate_chash, shape, reason, path, at)
                      VALUES(?1,?2,?3,?4,?5)
                      ON CONFLICT(candidate_chash, shape) DO UPDATE SET reason=excluded.reason, path=excluded.path, at=excluded.at",
@@ -2489,7 +2491,7 @@ pub fn guard(
                 continue;
             }
             let existing: Option<String> = store
-                .conn
+                .facts()?
                 .query_row(
                     "SELECT reason FROM design_misses WHERE candidate_chash=?1 AND shape=?2",
                     params![chash, c.shape],
@@ -3248,7 +3250,7 @@ pub fn take(store: &Store, at: &str, into: &str, brief: bool) -> Result<String> 
         }
     )?;
     writeln!(out, "  verdicts: {evidence_text}")?;
-    store.conn.execute(
+    store.facts()?.execute(
         "INSERT INTO design_taken(repo, path, source_repo, source_path, source_chash, part, rules, evidence, at)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
          ON CONFLICT(repo, path) DO UPDATE SET source_repo=excluded.source_repo, source_path=excluded.source_path,

@@ -1650,7 +1650,7 @@ fn guard_parts(
         }
         if let Some(reason) = receipt {
             if !req.dry_run {
-                store.conn.execute(
+                store.facts()?.execute(
                     "INSERT INTO change_misses(candidate_chash, shash, reason, path, at)
                      VALUES(?1,?2,?3,?4,?5)
                      ON CONFLICT(candidate_chash, shash) DO UPDATE SET reason=excluded.reason, path=excluded.path, at=excluded.at",
@@ -1671,7 +1671,7 @@ fn guard_parts(
             continue;
         }
         let existing: Option<String> = store
-            .conn
+            .facts()?
             .query_row(
                 "SELECT reason FROM change_misses WHERE candidate_chash=?1 AND shash=?2",
                 params![c.chash, c.shash],

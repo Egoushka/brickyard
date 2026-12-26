@@ -113,6 +113,9 @@ one repo and `brickyard show repo:path:line` takes the same prefix.
   leave the check of everything else to one background process; such an answer says how old the index is. A miss or a
   changed file is read before the answer, `text` reads the files themselves, and every other command refreshes first.
   Only changed files are reparsed. The index lives in `$XDG_STATE_HOME/brickyard/`, outside your working tree.
+- **Keeps what cannot be rebuilt.** Test results, coverage, waivers, bugs and the ledger sit in a second database that
+  no index rebuild touches: `.brickyard/facts.db` beside your `repos.toml` (ignored by git), else beside the index.
+  Back up that folder; `facts.db.copy` is the whole copy a file backup can read while brickyard runs.
 - **Queries taste verdicts.** `brickyard taste find "muted text"`, `brickyard taste show ID` and `brickyard taste render`
   read the authored seed in `workspace/taste/taste.toml` (schema `brickyard.taste.v1`, see `workspace/taste/SCHEMA.md`).
 - **Measures its own recall.** `brickyard eval` scores `find` on a labelled set and exits 1 below the baseline; CI runs

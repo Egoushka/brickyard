@@ -294,7 +294,8 @@ fn c2_waiver_expiry_and_cli_until() {
     assert_eq!(f.waived.as_deref(), Some("short expiry"));
     // Move the expiry into the past instead of sleeping past it: a loaded machine can outlast a short one.
     let moved = store
-        .conn
+        .facts()
+        .unwrap()
         .execute(
             "UPDATE codex_waivers SET expires_at = 1 WHERE expires_at > 1",
             [],
