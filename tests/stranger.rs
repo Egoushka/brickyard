@@ -3,6 +3,7 @@
 
 #![cfg(unix)]
 
+use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -213,4 +214,32 @@ fn a_reader_that_stops_early_ends_the_answer_quietly() {
         .unwrap();
     assert!(o.status.success(), "{}", said(&o));
     assert!(!said(&o).contains("panicked"), "{}", said(&o));
+}
+
+#[test]
+fn a_latin_1_name_is_read_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    // "café" and "crème" as Latin-1 bytes, before and inside the part that is shown by its offsets.
+    fs::write(
+        dir.path().join("old.py"),
+        b"def caf\xe9():\n    return 1\n\n\ndef second(cr\xe8me):\n    return caf\xe9()\n",
+    )
+    .unwrap();
+    let ask = |args: &[&str]| {
+        let o = brickyard(dir.path(), state.path(), args).output().unwrap();
+        assert!(o.status.success(), "{args:?}: {}", said(&o));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let out = ask(&["show", "old.py"]);
+    assert!(out.contains("café()"), "{out}");
+    let out = ask(&["show", "second"]);
+    assert!(
+        out.contains("def second(crème):\n    return café()"),
+        "{out}"
+    );
+    let out = ask(&["callers", "café"]);
+    assert!(out.contains("second"), "{out}");
+    let out = ask(&["text", "crème"]);
+    assert!(out.contains("def second(crème):"), "{out}");
 }
