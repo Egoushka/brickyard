@@ -125,7 +125,7 @@ one repo and `brickyard show repo:path:line` takes the same prefix.
   no index rebuild touches: `.brickyard/facts.db` beside your `repos.toml` (ignored by git), else beside the index.
   Back up that folder; `facts.db.copy` is the whole copy a file backup can read while brickyard runs.
 - **Queries taste verdicts.** `brickyard taste find "muted text"`, `brickyard taste show ID` and `brickyard taste render`
-  read the authored seed in `workspace/taste/taste.toml` (schema `brickyard.taste.v1`, see `workspace/taste/SCHEMA.md`).
+  read a ledger file you write (`--ledger`, `$BRICKYARD_TASTE_LEDGER` or `workspace/taste/taste.toml`; schema `brickyard.taste.v1`, example in [examples/taste/](examples/taste/)).
 - **Measures its own recall.** `brickyard eval` scores `find` on a labelled set and exits 1 below the baseline; CI runs
   it on every change.
 
