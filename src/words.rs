@@ -128,7 +128,7 @@ fn texts(file: &Queued, roots: &[(String, PathBuf)]) -> (String, Vec<[String; 4]
             names(&p.qname),
             joined(&p.sig),
             joined(&p.doc),
-            joined(&String::from_utf8_lossy(body.unwrap_or_default())),
+            joined(&crate::parse::readable(body.unwrap_or_default())),
         ]
     };
     (

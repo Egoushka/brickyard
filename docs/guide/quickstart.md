@@ -22,7 +22,8 @@ changes the folder and `VERSION` picks a release. It needs `curl` or `wget`, and
 | macOS, Intel | no: build from source |
 | Windows | no |
 
-Linux builds are made on Ubuntu 24.04. On Debian 12 (x86_64) release 1.0.0 works but prints a `GLIBC_2.39` warning.
+From the next release, Linux builds are made on Ubuntu 22.04, so they run on Debian 12, Ubuntu 22.04 and newer.
+Release 1.0.0 was built on Ubuntu 24.04: on Debian 12 it works but prints a `GLIBC_2.39` warning on every command.
 
 ## Or build from source
 

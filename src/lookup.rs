@@ -132,6 +132,9 @@ pub fn outline(store: &Store, repo: &str, path: &str) -> Result<String> {
 
 fn outline_of(at: &str, path: &str, src: &[u8]) -> Result<String> {
     let lang = Lang::from_path(path).with_context(|| format!("no parser for {path}"))?;
+    // Parts, constants and lines all come from the same text, so an old file reads the same in each.
+    let text = parse::readable(src);
+    let src = text.as_bytes();
     let parsed = parse::parse_file(lang, src);
     let lines: Vec<&[u8]> = src.split(|&b| b == b'\n').collect();
     let constants = parse::constants(lang, src);
@@ -498,7 +501,7 @@ impl<'a> Show<'a> {
         if text::binary(&bytes) {
             return Ok(format!("{head}: binary, {} bytes\n", bytes.len()));
         }
-        let content = String::from_utf8_lossy(&bytes);
+        let content = parse::readable(&bytes);
         if self.withholds(repo, path) {
             return Ok(Self::withheld(&head, &content, want));
         }
@@ -517,7 +520,7 @@ impl<'a> Show<'a> {
                 });
                 match part {
                     Some(p) => {
-                        let body = String::from_utf8_lossy(&bytes[p.start_byte..p.end_byte]);
+                        let body = parse::readable(&bytes[p.start_byte..p.end_byte]);
                         writeln!(out, "{head}:{}-{}\n{body}", p.start_line, p.end_line)?;
                         self.sourced = true;
                         self.findings(&mut out, repo, path)?;
@@ -740,7 +743,7 @@ impl<'a> Show<'a> {
             "{head}:{}-{}\n{}",
             h.start_line,
             h.end_line,
-            String::from_utf8_lossy(body)
+            parse::readable(body)
         )?;
         self.sourced = true;
         self.findings(out, &h.repo, &h.path)
@@ -942,7 +945,7 @@ impl<'a> Show<'a> {
             for p in parse::parse_file(lang, &src).parts {
                 if p.name == name || p.qname == name || p.qname.ends_with(&suffix) {
                     let head = self.headed(repo, path);
-                    let body = String::from_utf8_lossy(&src[p.start_byte..p.end_byte]).into_owned();
+                    let body = parse::readable(&src[p.start_byte..p.end_byte]).into_owned();
                     found.push((
                         repo,
                         path,

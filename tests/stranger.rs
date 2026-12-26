@@ -3,6 +3,7 @@
 
 #![cfg(unix)]
 
+use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -213,6 +214,191 @@ fn a_reader_that_stops_early_ends_the_answer_quietly() {
         .unwrap();
     assert!(o.status.success(), "{}", said(&o));
     assert!(!said(&o).contains("panicked"), "{}", said(&o));
+}
+
+#[test]
+fn a_latin_1_name_is_read_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    // "café" and "crème" as Latin-1 bytes, before and inside the part that is shown by its offsets.
+    fs::write(
+        dir.path().join("old.py"),
+        b"def caf\xe9():\n    return 1\n\n\ndef second(cr\xe8me):\n    return caf\xe9()\n",
+    )
+    .unwrap();
+    let ask = |args: &[&str]| {
+        let o = brickyard(dir.path(), state.path(), args).output().unwrap();
+        assert!(o.status.success(), "{args:?}: {}", said(&o));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let out = ask(&["show", "old.py"]);
+    assert!(out.contains("café()"), "{out}");
+    let out = ask(&["show", "second"]);
+    assert!(
+        out.contains("def second(crème):\n    return café()"),
+        "{out}"
+    );
+    let out = ask(&["show", "old.py:6"]);
+    assert!(out.contains("return café()"), "{out}");
+    let out = ask(&["callers", "café"]);
+    assert!(out.contains("second"), "{out}");
+    let out = ask(&["text", "crème"]);
+    assert!(out.contains("def second(crème):"), "{out}");
+
+    // A constant's line in a file outline, and a name in a style sheet.
+    fs::write(dir.path().join("limits.py"), b"CAF\xc9 = 1\n").unwrap();
+    fs::write(
+        dir.path().join("style.css"),
+        b".bouton-cr\xe9er { color: red; }\n",
+    )
+    .unwrap();
+    let out = ask(&["show", "limits.py"]);
+    assert!(out.contains("CAFÉ = 1"), "{out}");
+    let out = ask(&["design", "find", "bouton"]);
+    assert!(out.contains(".bouton-créer"), "{out}");
+}
+
+/// A style name with a letter outside ASCII is one name, in a UTF-8 file as in a Latin-1 one.
+#[test]
+fn a_style_name_is_not_cut_at_an_accented_letter() {
+    let dir = repo(&[]);
+    fs::write(
+        dir.path().join("style.css"),
+        ".bouton-créer { color: var(--côté); }\n.élan { --côté: red; }\n",
+    )
+    .unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let db = state.path().join("index.db");
+    let db = db.to_str().unwrap();
+    for name in ["bouton", "élan"] {
+        let o = brickyard(
+            dir.path(),
+            state.path(),
+            &["--db", db, "design", "find", name],
+        )
+        .output()
+        .unwrap();
+        assert!(o.status.success(), "{}", said(&o));
+    }
+    let index = rusqlite::Connection::open(db).unwrap();
+    for name in [".bouton-créer", ".élan", "--côté"] {
+        let n: i64 = index
+            .query_row(
+                "SELECT count(*) FROM design_parts WHERE name=?1",
+                [name],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "{name}");
+    }
+}
+
+/// An index written by an older build holds what that build read. The next refresh reads every file again, once,
+/// although no file changed, and leaves the records beside the index as they were.
+#[test]
+fn an_older_builds_index_is_read_again_once_and_keeps_its_records() {
+    let twin =
+        "def {n}(text):\n    parts = text.split(\",\")\n    return [p.strip() for p in parts]\n";
+    let dir = repo(&[
+        ("a.py", twin.replace("{n}", "split_a")),
+        ("b.py", twin.replace("{n}", "split_b")),
+    ]);
+    fs::write(
+        dir.path().join("old.py"),
+        b"def cr\xe9er():\n    return 1\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("style.css"),
+        b".bouton-cr\xe9er { color: red; }\n",
+    )
+    .unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let db = state.path().join("index.db");
+    let run = |args: &[&str]| {
+        let all = [&["--db", db.to_str().unwrap()], args].concat();
+        brickyard(dir.path(), state.path(), &all).output().unwrap()
+    };
+    let ask = |args: &[&str]| {
+        let o = run(args);
+        assert!(o.status.success(), "{args:?}: {}", said(&o));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    // `audit` ends with 1 while a finding is open.
+    let findings = || -> Vec<serde_json::Value> {
+        serde_json::from_slice(&run(&["audit", "--json"]).stdout).unwrap()
+    };
+
+    ask(&["index"]);
+    // Style sheets are read by the design commands, not by `index`.
+    ask(&["design", "find", "bouton"]);
+    let finding = findings()
+        .iter()
+        .find(|f| f["rule"] == "reuse.duplicate-shape")
+        .map(|f| f["id"].as_str().unwrap().to_string())
+        .expect("the two twins are a finding");
+    ask(&["waive", &finding, "--reason", "kept apart on purpose"]);
+    ask(&[
+        "claim",
+        "split text",
+        "--agent",
+        "one",
+        "--reason",
+        "merge the twins",
+    ]);
+    ask(&["bug", "add", "spaces are lost"]);
+    ask(&["group", "create", "one splitter", "--finding", &finding]);
+    let records = || {
+        [
+            ask(&["claims"]),
+            ask(&["bug", "list"]),
+            ask(&["group", "list"]),
+            ask(&["ledger"]),
+        ]
+    };
+    let before = records();
+
+    // What an older build leaves behind: a cut name, and nothing that says which version read the file.
+    let index = rusqlite::Connection::open(&db).unwrap();
+    for sql in [
+        "UPDATE parts SET name='cr', qname='cr' WHERE name='créer'",
+        "UPDATE design_parts SET name='.bouton-cr' WHERE name='.bouton-créer'",
+    ] {
+        assert_eq!(index.execute(sql, []).unwrap(), 1, "{sql}");
+    }
+    index.execute_batch("DROP TABLE parsed_by").unwrap();
+    let count = |sql: &str| -> i64 { index.query_row(sql, [], |r| r.get(0)).unwrap() };
+
+    let out = ask(&["index"]);
+    assert!(out.contains("reparsed 3 "), "{out}");
+    ask(&["design", "find", "bouton"]);
+    assert_eq!(count("SELECT count(*) FROM parts WHERE name='créer'"), 1);
+    assert_eq!(count("SELECT count(*) FROM parts WHERE name='cr'"), 0);
+    assert_eq!(
+        count("SELECT count(*) FROM design_parts WHERE name='.bouton-créer'"),
+        1
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM design_parts WHERE name='.bouton-cr'"),
+        0
+    );
+
+    // A second refresh reads nothing: not the code, and not the style sheet, whose mark it would overwrite.
+    index
+        .execute("UPDATE design_parts SET doc='left alone'", [])
+        .unwrap();
+    let out = ask(&["index"]);
+    assert!(out.contains("reparsed 0 "), "{out}");
+    ask(&["design", "find", "bouton"]);
+    assert_eq!(
+        count("SELECT count(*) FROM design_parts WHERE doc<>'left alone'"),
+        0
+    );
+
+    assert_eq!(records(), before);
+    let waived = findings();
+    let waived = waived.iter().find(|f| f["id"] == finding.as_str()).unwrap();
+    assert_eq!(waived["waived"], "kept apart on purpose", "{waived}");
 }
 
 #[test]
