@@ -8,12 +8,16 @@
 #       against the latest release, installed with the README's own install line. A command the release
 #       cannot run fails, unless the README names it in its "Not in the latest release yet:" paragraph.
 #
+# Commands are read from `sh`, `bash` and `console` blocks and inline code; a name or file they ask about is added
+# to the repository. README_FILE checks another file.
+#
 # In that paragraph each `item` starts with a subcommand; other words must be among the arguments, and each
 # UPPERCASE word stands for one argument the command must have at least (`show NAME NAME`: two targets or more).
 set -eu
 
 src=$(cd "$(dirname "$0")/.." && pwd)
-readme=$src/README.md
+readme=${README_FILE:-$src/README.md}
+case $readme in /*) ;; *) readme=$PWD/$readme ;; esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -32,10 +36,13 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
 mkdir -p "$HOME" "$work/repo/src" "$work/repo/workspace"
 
 if [ "$released" = yes ]; then
-  awk '/^## /{install = ($0 == "## Install")} install && /^```sh$/{block = 1; next} block && /^```/{exit} block' \
-    "$readme" >"$work/install-line"
-  [ -s "$work/install-line" ] || { echo "README has no sh block under ## Install"; exit 1; }
-  INSTALL_DIR="$work/bin" sh -e "$work/install-line"
+  # The lines that name install.sh, from the first shell block that has any.
+  awk '
+    /^```/ { if (found) exit; fence = !fence; shell = fence && /^```(sh|bash)$/; more = 0; next }
+    shell && (more || /install\.sh/) { sub(/^\$ /, ""); print; found = 1; more = /\\$/ }
+  ' "$readme" >"$work/install-line"
+  [ -s "$work/install-line" ] || { echo "README has no shell block with an install.sh line"; exit 1; }
+  (cd "$work" && INSTALL_DIR="$work/bin" sh -e install-line)
   BIN=$work/bin/brickyard
 fi
 "$BIN" --version
@@ -96,12 +103,7 @@ of this software, to deal in the Software without restriction, subject to the fo
 The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software.
 TXT
-cd "$work/repo"
-git init -q
-git add -A
-git -c user.name=readme -c user.email=readme@example.com commit -qm fixture
-
-# One line per command: "run" from a ```sh block, "span" from inline code (which may wrap over lines).
+# One line per command: "run" from a shell block, "span" from inline code (which may wrap over lines).
 awk '
   function flush(   n, part, i) {
     n = split(text, part, "`")
@@ -109,12 +111,52 @@ awk '
       if (part[i] == "brickyard" || part[i] ~ /^brickyard /) print "span\t" part[i]
     text = ""
   }
-  /^```/ { flush(); if (fence) fence = 0; else { fence = 1; shell = ($0 ~ /^```(sh|bash)$/) }; next }
-  fence { if (shell && $0 ~ /^brickyard /) print "run\t" $0; next }
+  /^```/ { flush(); if (fence) fence = 0; else { fence = 1; shell = ($0 ~ /^```(sh|bash|console)$/) }; next }
+  fence {
+    if (shell) {
+      sub(/^\$ /, "")
+      sub(/^.* -- brickyard /, "brickyard ")
+      sub(/ +(\||>|&&|;) .*$/, "")
+      if ($0 ~ /^brickyard /) print "run\t" $0
+    }
+    next
+  }
   /^$/ || /^#/ || /^- / { flush() }
   { text = text " " $0 }
   END { flush() }
 ' "$readme" | awk '!seen[$0]++' >"$work/commands"
+
+cd "$work/repo"
+# What a command asks about has to exist: a name becomes a definition, a path a file.
+tab=$(printf '\t')
+while IFS=$tab read -r how line; do
+  eval "set -- $line"
+  case ${2:-} in show | callers | twins) ;; *) continue ;; esac
+  shift 2
+  for word in "$@"; do
+    case $word in
+      -* | [0-9]* | /* | *..* | REPO | repo:* | ID) ;;
+      */* | *.rs | *.py | *.cs | *.ts | *.js | *.go)
+        file=${word%%:*}
+        [ ! -e "$file" ] || continue
+        mkdir -p "$(dirname "$file")"
+        case $file in
+          *.cs) echo 'class Added { static int Twice(int x) { return x * 2; } }' ;;
+          *.py) printf 'def added():\n    pass\n' ;;
+          *.rs) echo 'pub fn added() {}' ;;
+          *.go) printf 'package main\n\nfunc added() {}\n' ;;
+          *) echo 'function added() {}' ;;
+        esac >"$file"
+        ;;
+      *[!A-Za-z0-9_.]*) ;;
+      *.*) printf 'class %s:\n    def %s(self):\n        pass\n' "${word%.*}" "${word##*.}" >>stubs.py ;;
+      *) printf 'def %s():\n    pass\n' "$word" >>stubs.py ;;
+    esac
+  done
+done <"$work/commands"
+git init -q
+git add -A
+git -c user.name=readme -c user.email=readme@example.com commit -qm fixture
 
 awk '/^Not in the latest release yet:/{f = 1} f && /^$/{exit} f' "$readme" | tr '\n' ' ' |
   awk -F '`' '{ for (i = 2; i <= NF; i += 2) print $i }' >"$work/ahead"
@@ -153,7 +195,6 @@ mcp_tools() {
 }
 
 failed=0
-tab=$(printf '\t')
 while IFS=$tab read -r how line; do
   eval "set -- $line"
   shift
