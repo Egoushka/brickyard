@@ -12,7 +12,22 @@ permissions:
   id-token: write
   attestations: write
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: read
+      contents: read
+    steps:
+      - name: CI succeeded on the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/release-gate.sh?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/release-gate.sh"
+          bash "$RUNNER_TEMP/release-gate.sh" "$TAG" "ci" "debian (ubuntu-22.04)" "debian (ubuntu-22.04-arm)"
   release:
+    needs: gate
     uses: Egoushka/ci/.github/workflows/release-binary-rust.yml@v1
     secrets: inherit
     with:

@@ -17,6 +17,7 @@
 - **third-party notices:** `THIRD-PARTY-NOTICES.md` holds the licence texts of everything linked into a release build
 - **version and docs:** `--version` adds the commit it was built from; the guide says that releases exist and for which platforms
 - **README commands are checked:** every command in the README runs against the build (`cargo test`) and against the latest release (`readme-release` workflow)
+- **a release waits for CI:** the release workflow publishes nothing unless `ci` and both Debian jobs succeeded on the tagged commit; if it was tagged while they ran, run the release again after
 - **no default board command:** `notify` runs only the command in `BRICKYARD_BOARD_CMD`, and says so when it is unset; before, it ran `wh board add`
 - **help text:** every command and argument has a description; server instructions no longer assume one setup
 - **what is indexed:** `index`, `doctor` and the first answer say when a `repos.toml` above the current repo replaces it, and `index`, `find` and `dups` say "nothing indexed" on an index with no code
