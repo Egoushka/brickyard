@@ -1,16 +1,23 @@
 #!/usr/bin/env bash
-# Refuses a release unless every named CI job succeeded on exactly the commit behind the tag.
+# Refuses a release unless every named CI job succeeded on exactly the commit that gets built: REF is that commit, or
+# refs/tags/NAME where the build takes the tag by name. A tag can move, so a run that builds a commit passes the commit.
 # A job that did not run, was skipped or cancelled, failed or is still running counts as not successful.
 set -euo pipefail
 
-tag=${1:?usage: release-gate.sh TAG JOB...}
+ref=${1:?usage: release-gate.sh REF JOB...}
 shift
 if [ "$#" = 0 ]; then
   echo "release gate: no jobs named" >&2
   exit 2
 fi
 
-sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq .sha)
+sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha)
+# CI tests a commit itself only on main. Elsewhere its runs are a pull request's, which test a merge of it.
+where=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$sha" --jq .status)
+if [ "$where" != identical ] && [ "$where" != behind ]; then
+  echo "release gate: $sha is not on main" >&2
+  exit 1
+fi
 runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?per_page=100" \
   --jq '.check_runs[] | [.app.slug, .name, .status, .conclusion // "none"] | @tsv')
 
