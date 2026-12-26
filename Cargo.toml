@@ -10,6 +10,7 @@ blake3 = "1.8.9"
 clap = { version = "4.6.10", features = ["derive"] }
 flate2 = "1"
 ignore = "0.4.35"
+libc = "0.2"
 rayon = "1.12.0"
 rmcp = { version = "3.12.1", features = ["server", "macros", "transport-io"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }

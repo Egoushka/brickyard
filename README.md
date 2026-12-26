@@ -104,6 +104,12 @@ one repo and `brickyard show repo:path:line` takes the same prefix.
   built-in languages: a file of another, or one named as secret, is answered `not checked`, and so are candidates it
   could not compare, with their count and the reason, and a file in no repo of the store. A candidate that was
   deleted, moved or renamed since the index was written is left out, because the function is no longer there.
+- **Checks a change before it lands.** `brickyard check --dir . --base origin/main` reads the diff (commits, the
+  worktree and untracked files; `--head REV` for a commit) and names, for the added lines only, functions that copy an
+  existing one, same-shape copies the change left untouched, and weak tests (from `agent-checks`, when it is
+  installed). It warns and never fails a build: exit 0 checked, 3 not checked with the reason. Each finding is a row in
+  the facts store that ends as fixed, waived (`brickyard waive ID --reason`) or ignored at `--at merge`. It does not
+  refresh the index, so run it before the refresh that follows a merge.
 - **Triages bugs from evidence.** `brickyard bug add` stores a symptom, repro and stack trace; `brickyard correlate`
   follows frames and paths to exact parts, callers, tests, duplicate siblings, open findings, imported checker findings,
   root-cause groups and grouping suggestions, regression gaps, failing tests, coverage gaps, git churn/co-change, recent

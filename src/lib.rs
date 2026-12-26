@@ -3,6 +3,7 @@ mod budget;
 pub mod callers;
 pub mod campaign;
 pub mod change;
+pub mod check;
 pub mod codex;
 pub mod coord;
 pub mod design;
