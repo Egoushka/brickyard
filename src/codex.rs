@@ -221,7 +221,11 @@ impl Scope {
         }
     }
 
-    fn matches(&self, repo: &str, path: &str) -> bool {
+    pub fn in_repo(&self, repo: &str) -> bool {
+        self.repo.as_ref().is_none_or(|r| r == repo)
+    }
+
+    pub fn matches(&self, repo: &str, path: &str) -> bool {
         if let Some(r) = &self.repo
             && r != repo
         {
@@ -235,7 +239,7 @@ impl Scope {
     }
 }
 
-fn display(repo: &str, path: &str) -> String {
+pub(crate) fn display(repo: &str, path: &str) -> String {
     if repo.is_empty() {
         path.to_string()
     } else {
@@ -1033,7 +1037,7 @@ pub fn render_audit(findings: &[Finding]) -> String {
     out
 }
 
-pub fn rules_text() -> String {
+pub fn rules_text(store: &Store) -> String {
     let mut out = format!("rules ({}):\n", RULES.len());
     for r in RULES {
         let _ = writeln!(
@@ -1047,6 +1051,9 @@ pub fn rules_text() -> String {
             r.fix
         );
     }
+    out.push_str(&crate::testsmells::rules_text(&crate::testsmells::smells(
+        store,
+    )));
     out
 }
 
@@ -1410,6 +1417,15 @@ pub fn context(store: &Store, target: &str) -> Result<String> {
     for f in shown {
         let _ = writeln!(out, "  {}", finding_line(f));
     }
+    let scopes: Vec<Scope> = if pack.is_path {
+        vec![Scope::parse(store, Some(target))]
+    } else {
+        pack.parts
+            .iter()
+            .map(|h| Scope::file(&h.repo, &h.path))
+            .collect()
+    };
+    out.push_str(&crate::testsmells::context_text(store, &scopes)?);
     if let Some(first) = shown.first() {
         let _ = writeln!(
             out,

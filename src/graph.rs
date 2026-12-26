@@ -528,6 +528,7 @@ pub fn is_test(path: &str, name: &str, qname: &str) -> bool {
     let stem = leaf.split('.').next().unwrap_or(leaf);
     segs.any(|s| matches!(s, "tests" | "test" | "__tests__" | "spec" | "specs"))
         || stem.starts_with("test_")
+        || stem.starts_with("test-")
         || stem.ends_with("_test")
         || stem.ends_with("Tests")
         || stem.ends_with("Test")

@@ -20,6 +20,7 @@ pub mod references;
 mod sections;
 pub mod store;
 pub mod taste;
+pub mod testsmells;
 pub mod text;
 pub mod triage;
 pub mod twins;

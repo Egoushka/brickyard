@@ -929,7 +929,7 @@ impl Server {
         description = "List executable codex rules: ID, severity (invariant/policy/preference/fact), check and next step.",
         input_schema = strict_empty_schema(), annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false))]
     async fn rules(&self) -> String {
-        crate::codex::rules_text()
+        self.with_mentions(&[], |s| Ok(crate::codex::rules_text(s)))
     }
 
     #[tool(

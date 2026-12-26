@@ -70,7 +70,8 @@ fn rule_ids(findings: &[codex::Finding]) -> Vec<&'static str> {
 
 #[test]
 fn rules_are_executable_and_listed_with_severity_and_next_step() {
-    let text = codex::rules_text();
+    let dir = tempfile::tempdir().unwrap();
+    let text = codex::rules_text(&open(dir.path()));
     assert!(text.contains("validity.syntax [invariant]"), "{text}");
     assert!(
         text.contains("reuse.duplicate-shape [preference]"),
@@ -426,5 +427,71 @@ fn severity_filter_keeps_rules_tightened_to_that_severity() {
     assert!(
         pref.iter().all(|f| f.rule != "reuse.duplicate-shape"),
         "{pref:?}"
+    );
+}
+
+#[test]
+fn context_names_the_tests_that_call_the_code_and_only_those() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir.path().join("lib.py"),
+        "def add(a, b):\n    return a + b\n",
+    );
+    write(
+        &dir.path().join("other.py"),
+        "def drop(a):\n    return None\n",
+    );
+    write(
+        &dir.path().join("test_lib.py"),
+        "from lib import add\n\ndef test_adds():\n    assert add(1, 2) == 3\n",
+    );
+    let store = open(dir.path());
+    let ctx = codex::context(&store, "lib.py").unwrap();
+    assert!(ctx.contains("test_lib.py: test_adds"), "{ctx}");
+    let ctx = codex::context(&store, "other.py").unwrap();
+    assert!(!ctx.contains("tests of this code"), "{ctx}");
+}
+
+#[test]
+fn context_names_the_tests_that_read_or_run_a_file_they_never_call() {
+    let dir = tempfile::tempdir().unwrap();
+    write(&dir.path().join("conf/profile.json"), "{}\n");
+    write(&dir.path().join("bin/sync"), "#!/bin/sh\n");
+    write(&dir.path().join("tool.py"), "def run():\n    return 0\n");
+    write(
+        &dir.path().join("tests/test-profiles.sh"),
+        "jq . \"$ROOT/conf/profile.json\"\n\"$ROOT/bin/sync\" --check\n",
+    );
+    write(
+        &dir.path().join("test-tool.mjs"),
+        "execFileSync(\"python3\", [\"tool.py\"]);\n",
+    );
+    write(
+        &dir.path().join("test_other.py"),
+        "PATH = \"my-tool.py\"\nDOC = \"profile.json.bak\"\nSYNC = \"sync\"\n",
+    );
+    let store = open(dir.path());
+    for (target, line) in [
+        ("conf/profile.json", "tests/test-profiles.sh: profile.json"),
+        ("bin/sync", "tests/test-profiles.sh: bin/sync"),
+        ("./tool.py", "test-tool.mjs: tool.py"),
+    ] {
+        let ctx = codex::context(&store, target.trim_start_matches("./")).unwrap();
+        assert!(ctx.contains(line), "{target}: {ctx}");
+        assert!(!ctx.contains("test_other.py"), "{target}: {ctx}");
+    }
+}
+
+#[test]
+fn rules_list_the_test_smells_an_indexed_repo_defines() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir.path().join("src/agent_checks/data/test-smells.toml"),
+        "[[smell]]\nid = \"sleep-in-test\"\nsummary = \"A fixed sleep.\"\nmessage = \"Poll.\"\nseverity = \"error\"\nloop_ok = true\n",
+    );
+    let text = codex::rules_text(&open(dir.path()));
+    assert!(
+        text.contains("sleep-in-test [refused]: A fixed sleep. — next: Poll."),
+        "{text}"
     );
 }
