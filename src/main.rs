@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
+    bin_name = "brickyard",
     version = env!("BRICKYARD_BUILD_VERSION"),
     about = "Code kept as a database of parts (functions, methods, types): find, read, check and change them"
 )]
