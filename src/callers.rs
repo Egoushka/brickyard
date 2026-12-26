@@ -72,7 +72,7 @@ fn mentions(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
-    let content = String::from_utf8_lossy(&bytes);
+    let content = parse::readable(&bytes);
     if text::binary(&bytes) || !content.contains(word) {
         return Ok(Vec::new());
     }

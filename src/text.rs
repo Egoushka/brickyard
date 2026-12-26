@@ -389,7 +389,7 @@ fn search_root(root: &Scope, needles: &[String], q: &Search, wanted: &str) -> Re
         .map(|path| {
             let matched = content(&root.top, &path, rev).map(|bytes| {
                 let bytes = bytes.filter(|b| !binary(b))?;
-                let mut content = String::from_utf8_lossy(&bytes).into_owned();
+                let mut content = crate::parse::readable(&bytes).into_owned();
                 let mut lines = matching(&content, needles, q.ignore_case);
                 // Dropped here, so that nothing later can print it.
                 if secret(&path) {
