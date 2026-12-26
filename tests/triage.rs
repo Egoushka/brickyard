@@ -1,5 +1,7 @@
 //! Bug records, external findings import and deterministic correlation.
 
+mod common;
+
 use brickyard::store::{Root, Store};
 use brickyard::triage::{self, CorrelateOpts, NewBug};
 use serde_json::json;
@@ -1302,8 +1304,6 @@ fn correlate_reports_all_evidence_without_fixed_caps() {
 
 #[test]
 fn grouping_suggestions_shell_quote_untrusted_paths_and_skip_unknown_findings() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     let evil = "evil '$(touch PWNED)' `touch PWNED2`.py";
     write(&dir.path().join(evil), "def evil():\n    return 1\n");
@@ -1360,8 +1360,7 @@ fn grouping_suggestions_shell_quote_untrusted_paths_and_skip_unknown_findings() 
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let stub = bin.join("brickyard");
-    write(&stub, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE\"\n");
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::program(&stub, "printf '%s\\n' \"$@\" > \"$CAPTURE\"\n");
     let capture = dir.path().join("captured.txt");
     let path = format!(
         "{}:{}",

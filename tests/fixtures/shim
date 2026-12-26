@@ -1,0 +1,3 @@
+#!/bin/sh
+# Runs what a test wrote beside this link. See tests/common/mod.rs.
+exec sh "$0.sh" "$@"

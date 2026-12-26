@@ -1,6 +1,8 @@
 //! `brickyard references`: code we did not write, in a store of its own. Fixtures are local git repos; an https
 //! address reaches them through git's own URL rewrite, so no test touches the network.
 
+mod common;
+
 use brickyard::archive::{self, Fetch, Limit};
 use brickyard::query::FindOpts;
 use brickyard::references::References;
@@ -709,20 +711,15 @@ fn asks_for_a_password() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>)
 #[cfg(unix)]
 #[test]
 fn a_clone_of_another_host_has_no_credential_to_offer() {
-    use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
     let (port, seen) = asks_for_a_password();
     let base = format!("http://127.0.0.1:{port}");
     let asked = f.path("asked");
     let script = f.path("askpass.sh");
-    f.write(
-        "askpass.sh",
-        &format!(
-            "#!/bin/sh\necho askpass >> '{}'\necho secret\n",
-            asked.display()
-        ),
+    common::program(
+        &script,
+        &format!("echo askpass >> '{}'\necho secret\n", asked.display()),
     );
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     f.write(
         "home/.netrc",
         "machine 127.0.0.1 login netrc password secret\n",

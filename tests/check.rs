@@ -1,5 +1,7 @@
 //! `check`: what one diff brought in. Each test builds a workspace of real git repos, indexes it, changes one and asks.
 
+mod common;
+
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -433,13 +435,12 @@ fn weak_tests_are_what_the_checker_says_about_added_lines() {
     );
     // It names an old line and a new one: only the new one is the diff's.
     let checker = ws.dir.path().join("agent-checks");
-    write(
+    common::program(
         &checker,
         "#!/bin/sh\ncat <<'END'\n{\"findings\":[],\"warnings\":[\
          {\"rule\":\"sleep-in-test\",\"path\":\"tests/test_a.py\",\"line\":5,\"text\":\"time.sleep(1)\",\"message\":\"old\"},\
          {\"rule\":\"sleep-in-test\",\"path\":\"tests/test_a.py\",\"line\":9,\"text\":\"time.sleep(2)\",\"message\":\"A fixed sleep.\"}]}\nEND\n",
     );
-    std::fs::set_permissions(&checker, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let out = ws
         .command(&[
@@ -539,8 +540,7 @@ fn not_checked(out: &Output) -> String {
 
 fn script(ws: &Workspace, body: &str) -> PathBuf {
     let path = ws.dir.path().join("agent-checks");
-    write(&path, body);
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::program(&path, body);
     path
 }
 
