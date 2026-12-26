@@ -744,12 +744,15 @@ impl<'a> Calls<'a> {
     }
 }
 
+/// Takes one edge: its kind, both ends and how it was resolved.
+type Visit<'a, R> = dyn FnMut(&'static str, &str, &str, &'static str) -> R + 'a;
+
 /// Visits every imports, calls and tests edge of a repo once, in `Edge` order, holding the edges of one caller at a
 /// time. `kinds` leaves out the work for edges nobody asked for.
 fn visit_edges(
     r: &Repo,
     kinds: &[&str],
-    visit: &mut dyn FnMut(&'static str, &str, &str, &'static str) -> ControlFlow<()>,
+    visit: &mut Visit<'_, ControlFlow<()>>,
 ) -> ControlFlow<()> {
     let (imports, imported) = imports_of(r);
     let calls = Calls::new(r, imported);
@@ -769,9 +772,7 @@ fn visit_edges(
         .map(|p| is_test(&r.files[p.file].path, &p.name, &p.qname))
         .collect();
     let emit_calls =
-        |kind: &'static str,
-         visit: &mut dyn FnMut(&'static str, &str, &str, &'static str) -> ControlFlow<()>|
-         -> ControlFlow<()> {
+        |kind: &'static str, visit: &mut Visit<'_, ControlFlow<()>>| -> ControlFlow<()> {
             let tests = kind == "tests";
             let mut targets: BTreeSet<(&str, &'static str)> = BTreeSet::new();
             for same in callers.chunk_by(|&a, &b| ids[a] == ids[b]) {
@@ -1156,7 +1157,7 @@ fn holders(r: &Repo, ps: &[usize]) -> Vec<Holder> {
 fn shown_edges<E>(
     r: &Repo,
     modules: &[OutModule],
-    visit: &mut dyn FnMut(&'static str, &str, &str, &'static str) -> Result<(), E>,
+    visit: &mut Visit<'_, Result<(), E>>,
 ) -> Result<(), E> {
     let shown: HashSet<&str> = modules
         .iter()
