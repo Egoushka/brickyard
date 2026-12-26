@@ -121,36 +121,39 @@ fn insert_campaign(
 ) -> Result<()> {
     let now = now_millis();
     let plan_json = serde_json::to_string(&plan)?;
-    store
-        .facts()?
-        .execute("DELETE FROM campaign_items WHERE campaign_id=?1", [name])?;
-    store.facts()?.execute(
-        "INSERT INTO campaigns(id, name, status, plan_json, detail, proof_cmd, at, updated_at)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?7)
-         ON CONFLICT(id) DO UPDATE SET name=excluded.name, status=excluded.status,
-           plan_json=excluded.plan_json, detail=excluded.detail, proof_cmd=excluded.proof_cmd,
-           updated_at=excluded.updated_at",
-        params![name, name, status, plan_json, detail, proof_cmd, now],
-    )?;
-    for it in items {
+    store.in_one_commit(|| {
+        store
+            .facts()?
+            .execute("DELETE FROM campaign_items WHERE campaign_id=?1", [name])?;
         store.facts()?.execute(
-            "INSERT INTO campaign_items(campaign_id, idx, repo, path, at, op, new_name, detail,
-               proof_required, tests, status) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-            params![
-                name,
-                it.idx,
-                it.repo,
-                it.path,
-                it.at,
-                it.op,
-                it.new_name,
-                it.detail,
-                if it.proof_required { 1 } else { 0 },
-                it.tests,
-                it.status
-            ],
+            "INSERT INTO campaigns(id, name, status, plan_json, detail, proof_cmd, at, updated_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?7)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name, status=excluded.status,
+               plan_json=excluded.plan_json, detail=excluded.detail, proof_cmd=excluded.proof_cmd,
+               updated_at=excluded.updated_at",
+            params![name, name, status, plan_json, detail, proof_cmd, now],
         )?;
-    }
+        for it in items {
+            store.facts()?.execute(
+                "INSERT INTO campaign_items(campaign_id, idx, repo, path, at, op, new_name, detail,
+                   proof_required, tests, status) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                params![
+                    name,
+                    it.idx,
+                    it.repo,
+                    it.path,
+                    it.at,
+                    it.op,
+                    it.new_name,
+                    it.detail,
+                    if it.proof_required { 1 } else { 0 },
+                    it.tests,
+                    it.status
+                ],
+            )?;
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 

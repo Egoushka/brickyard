@@ -1,5 +1,6 @@
 //! Facts that cannot be rebuilt stay through a new index format, an older binary and a change of the repo list.
 
+use brickyard::campaign::{self, PlanMode};
 use brickyard::store::Store;
 use brickyard::triage;
 use std::path::Path;
@@ -161,4 +162,68 @@ fn a_workspace_keeps_one_facts_file_through_a_change_of_its_repo_list() {
         "*\n"
     );
     assert!(run(&["doctor"]).contains("test_failures 1"));
+}
+
+/// From here on, writing the row `when` picks out of `table` fails.
+fn fail_at(store: &Store, table: &str, when: &str) {
+    store
+        .facts()
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TRIGGER stop_{table} BEFORE INSERT ON {table} WHEN {when} BEGIN SELECT RAISE(ABORT, 'stop'); END"
+        ))
+        .unwrap();
+}
+
+#[test]
+fn a_report_that_fails_part_way_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "repo/lib.py",
+        "def add(a, b):\n    return a + b\n",
+    );
+    let (root, db) = (dir.path().join("repo"), dir.path().join("s.db"));
+    let mut store = Store::open(&root, Some(&db)).unwrap();
+    store.refresh().unwrap();
+    fail_at(&store, "coverage", "NEW.line = 2");
+    fail_at(&store, "test_failures", "NEW.name = 'second'");
+    fail_at(&store, "external_findings", "NEW.line = 2");
+
+    assert!(triage::import_coverage(&store, None, COVERED).is_err());
+    let two = r#"{"failures": [{"name": "first", "path": "lib.py"}, {"name": "second", "path": "lib.py"}]}"#;
+    assert!(triage::import_test_failures(&store, None, two).is_err());
+    let found = r#"[{"rule": "r", "path": "lib.py", "line": 1}, {"rule": "r", "path": "lib.py", "line": 2}]"#;
+    assert!(triage::import_findings(&store, "agent-checks", None, found).is_err());
+
+    let facts = store.facts().unwrap();
+    for table in ["coverage", "test_failures", "external_findings", "ledger"] {
+        assert_eq!(count(facts, table), 0, "{table}");
+    }
+}
+
+#[test]
+fn a_plan_that_cannot_be_saved_leaves_the_earlier_one() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "repo/lib.py",
+        "def add(a, b):\n    return a + b\n",
+    );
+    let (root, db) = (dir.path().join("repo"), dir.path().join("s.db"));
+    let mut store = Store::open(&root, Some(&db)).unwrap();
+    store.refresh().unwrap();
+    let rename = |new: &str| {
+        let mode = PlanMode::Rename {
+            old: "add".into(),
+            new: new.into(),
+        };
+        campaign::plan(&store, "x", None, mode, None)
+    };
+    rename("plus").unwrap();
+    let before = count(store.facts().unwrap(), "campaign_items");
+    assert!(before > 0);
+    fail_at(&store, "campaign_items", "1");
+    assert!(rename("sum").is_err());
+    assert_eq!(count(store.facts().unwrap(), "campaign_items"), before);
 }
