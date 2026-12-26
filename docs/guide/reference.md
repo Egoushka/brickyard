@@ -321,7 +321,7 @@ brickyard taste render
 
 Queries and renders the structured taste ledger v1 (`brickyard.taste.v1`) from the authored seed in
 `workspace/taste/taste.toml`; it does not need the code index or SQLite. The schema and field meanings are in
-[workspace/taste/SCHEMA.md](../../workspace/taste/SCHEMA.md).
+[examples/taste/SCHEMA.md](../../examples/taste/SCHEMA.md).
 
 | Option | Meaning |
 |---|---|

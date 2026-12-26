@@ -48,7 +48,7 @@ fi
 "$BIN" --version
 
 # The repository the commands run in: it has what the README's examples name.
-cp -R "$src/workspace/taste" "$work/repo/workspace/taste"
+cp -R "$src/examples/taste" "$work/repo/workspace/taste"
 taste_id=$(sed -n 's/^id = "\(.*\)"$/\1/p' "$work/repo/workspace/taste/taste.toml" | head -n 1)
 cat >"$work/repo/src/config.rs" <<'RS'
 /// Retries before giving up.

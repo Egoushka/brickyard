@@ -1,4 +1,4 @@
-//! Structured taste ledger v1: authored seed in `workspace/taste/`, queryable and renderable without a code index.
+//! Structured taste ledger v1: a file of your own, queryable and renderable without a code index.
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
