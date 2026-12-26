@@ -748,14 +748,15 @@ Import per-test failures (JUnit XML or JSON) as structured facts
 Usage: brickyard tests [OPTIONS] <COMMAND>
 
 Commands:
-  import  Import per-test failures from JUnit XML or JSON (FILE or `-` for stdin)
+  import  Import per-test failures from JUnit XML or JSON, or `results` rows (FILE or `-` for stdin)
+  result  Did a test file already pass, what did it read and cost, why would it run again
   help    Print this message or the help of the given subcommand(s)
 ```
 
 ### `brickyard tests import`
 
 ```text
-Import per-test failures from JUnit XML or JSON (FILE or `-` for stdin)
+Import per-test failures from JUnit XML or JSON, or `results` rows (FILE or `-` for stdin)
 
 Usage: brickyard tests import [OPTIONS] <FILE>
 
@@ -764,6 +765,21 @@ Arguments:
 
 Options:
       --repo <REPO>          Repo the results belong to, when several are indexed
+```
+
+### `brickyard tests result`
+
+```text
+Did a test file already pass, what did it read and cost, why would it run again
+
+Usage: brickyard tests result [OPTIONS] <TEST>
+
+Arguments:
+  <TEST>  Test file, by path or name
+
+Options:
+      --repo <REPO>          Repo the results belong to, when several are indexed
+      --reads                Also list what its last pass read
 ```
 
 ### `brickyard coverage`

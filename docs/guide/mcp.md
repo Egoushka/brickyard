@@ -37,7 +37,7 @@ brickyard mcp --tools core,write,design
 |---|---|
 | `core` | `find`, `show`, `callers`, `edit`, `audit` |
 | `read` | `text`, `map`, `dups`, `refresh` |
-| `write` | `add`, `replace`, `rename`, `delete`, `move`, `take` |
+| `write` | `add`, `replace`, `rename`, `delete`, `move` |
 | `checks` | `rules`, `context`, `waive`, `notify` |
 | `references` | `references_find`, `references_show`, `references_list` |
 | `coordination` | `claim`, `release`, `claims`, `ledger` |
