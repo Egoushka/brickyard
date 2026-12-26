@@ -22,6 +22,7 @@ pub mod parse;
 pub mod proof;
 pub mod query;
 pub mod references;
+pub mod results;
 mod sections;
 pub mod store;
 pub mod taste;

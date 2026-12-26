@@ -20,6 +20,7 @@
 - **what is indexed:** `index`, `doctor` and the first answer say when a `repos.toml` above the current repo replaces it, and `index`, `find` and `dups` say "nothing indexed" on an index with no code
 
 ### Added
+- **one answer per test:** `tests import` also takes a runner's `results` rows (status, why it runs again, last pass, what it read, CPU seconds); `tests result FILE` and MCP `test_result` answer whether a test already passed (MCP: 56 tools); rows of a repo the store does not hold are refused
 - **check a change:** `brickyard check --dir DIR --base REV [--head REV]` reports copies of existing functions, same-shape copies left untouched and weak tests on the added lines of a diff; `--json` for hooks, warn only, one row per finding in the facts store (shown, fixed, waived, ignored); `brickyard waive` accepts its ids
 - **facts store:** test results, coverage, waivers, bugs, campaigns and the ledger live in a database of their own with its own forward-only schema, so a new index format or repo list keeps them; `doctor` prints its path, version and row counts
 - **every repo of ours:** a `repos.toml` store indexes every personal or infra repo that is not archived, not only the active ones, and never anything under `work/`

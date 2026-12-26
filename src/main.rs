@@ -660,13 +660,24 @@ enum GroupCmd {
 
 #[derive(Subcommand)]
 enum TestsCmd {
-    /// Import per-test failures from JUnit XML or JSON (FILE or `-` for stdin).
+    /// Import per-test failures from JUnit XML or JSON, or `results` rows (FILE or `-` for stdin).
     Import {
         /// Report file, or `-` for stdin.
         file: PathBuf,
         /// Repo the results belong to, when several are indexed.
         #[arg(long)]
         repo: Option<String>,
+    },
+    /// Did a test file already pass, what did it read and cost, why would it run again.
+    Result {
+        /// Test file, by path or name.
+        test: String,
+        /// Repo the results belong to, when several are indexed.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Also list what its last pass read.
+        #[arg(long)]
+        reads: bool,
     },
 }
 
@@ -1695,6 +1706,9 @@ fn main() -> Result<()> {
             TestsCmd::Import { file, repo } => {
                 let raw = read_input(&file, "test report")?;
                 brickyard::triage::import_test_failures(&store, repo.as_deref(), &raw)?
+            }
+            TestsCmd::Result { test, repo, reads } => {
+                brickyard::results::answer(&store, &test, repo.as_deref(), reads)?
             }
         },
         Cmd::Coverage { cmd } => match cmd {

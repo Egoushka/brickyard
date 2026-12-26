@@ -39,6 +39,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "group_show",
             "group_list",
             "tests_import",
+            "test_result",
             "coverage_import",
             "history_refresh",
         ],

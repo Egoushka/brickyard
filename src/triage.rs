@@ -1702,6 +1702,9 @@ fn parse_test_failures(input: &str) -> Result<Vec<RawFailure>> {
 
 /// Import structured per-test failures (JUnit XML or JSON) into the store.
 pub fn import_test_failures(store: &Store, repo: Option<&str>, input: &str) -> Result<String> {
+    if crate::results::is_report(input) {
+        return crate::results::import(store, repo, input);
+    }
     let repo = resolve_repo(store, repo)?;
     let failures = parse_test_failures(input)?;
     let at = now_millis();
