@@ -132,6 +132,9 @@ pub fn outline(store: &Store, repo: &str, path: &str) -> Result<String> {
 
 fn outline_of(at: &str, path: &str, src: &[u8]) -> Result<String> {
     let lang = Lang::from_path(path).with_context(|| format!("no parser for {path}"))?;
+    // Parts, constants and lines all come from the same text, so an old file reads the same in each.
+    let text = parse::readable(src);
+    let src = text.as_bytes();
     let parsed = parse::parse_file(lang, src);
     let lines: Vec<&[u8]> = src.split(|&b| b == b'\n').collect();
     let constants = parse::constants(lang, src);
@@ -143,7 +146,7 @@ fn outline_of(at: &str, path: &str, src: &[u8]) -> Result<String> {
             // A function held by a variable has only the name for a signature; its first line has the arguments.
             let sig = match lines.get(p.start_line - 1) {
                 Some(line) if p.sig == p.name => {
-                    Cow::Owned(parse::readable(line).trim().to_string())
+                    Cow::Owned(String::from_utf8_lossy(line).trim().to_string())
                 }
                 _ => Cow::Borrowed(p.sig.as_str()),
             };

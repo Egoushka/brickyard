@@ -5,7 +5,7 @@
 //! is an uppercase TSX/JSX/TS/JS function or a CSS class, and two components are the same shape when the code
 //! parser's clone key (`shash`) matches or the CSS selector normalises to the same string.
 
-use crate::store::Store;
+use crate::store::{PARSER_VERSION, Store};
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -256,7 +256,7 @@ fn parse_css(text: &str) -> Vec<Part> {
             let after = &rest[pos + 2..];
             let name_len = after
                 .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .take_while(|c| css_name_char(*c))
                 .map(char::len_utf8)
                 .sum::<usize>();
             if name_len == 0 {
@@ -315,23 +315,26 @@ fn parse_css(text: &str) -> Vec<Part> {
     out
 }
 
+/// A character of a style name. CSS allows letters outside ASCII in one, so `.créer` is one name.
+fn css_name_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '-'
+}
+
 fn css_classes(selector: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let bytes = selector.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
+        // `.` is one byte, so the text after it starts on a character boundary.
         if bytes[i] == b'.'
-            && i + 1 < bytes.len()
-            && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_')
+            && selector[i + 1..].starts_with(|c: char| c.is_alphabetic() || c == '_')
         {
             let start = i + 1;
-            let mut end = start;
-            while end < bytes.len()
-                && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'-')
-            {
-                end += 1;
-            }
+            let end = start
+                + selector[start..]
+                    .find(|c: char| !css_name_char(c))
+                    .unwrap_or(selector.len() - start);
             let class = format!(".{}", &selector[start..end]);
             if seen.insert(class.clone()) {
                 out.push(class);
@@ -880,12 +883,7 @@ fn collect_token_uses(rel: &str, text: &str) -> Vec<(String, i64)> {
             let end = after.find(')').unwrap_or(after.len());
             let inner = after[..end].trim();
             let name = inner.split(',').next().unwrap_or("").trim();
-            if name.starts_with("--")
-                && name.len() > 2
-                && name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-            {
+            if name.starts_with("--") && name.len() > 2 && name.chars().all(css_name_char) {
                 *counts.entry(name.to_string()).or_default() += 1;
             }
             rest = &after[end.min(after.len())..];
@@ -898,9 +896,7 @@ fn collect_token_uses(rel: &str, text: &str) -> Vec<(String, i64)> {
                 let inner = after[..end].trim();
                 if !inner.is_empty()
                     && inner.len() < 80
-                    && inner
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                    && inner.chars().all(|c| css_name_char(c) || c == '.')
                 {
                     *counts.entry(inner.to_string()).or_default() += 1;
                 }
@@ -1223,26 +1219,26 @@ pub fn refresh(
 ) -> Result<()> {
     type Key = (String, String);
     let known: HashMap<Key, (i64, i64, i64, String)> = {
-        let mut st = conn.prepare("SELECT repo, path, id, mtime, size, hash FROM design_files")?;
+        // One read by another parser version has a stamp and hash that no file has, so it is read again.
+        let mut st = conn.prepare(
+            "SELECT f.repo, f.path, f.id, f.mtime, f.size, f.hash, p.version FROM design_files f
+             LEFT JOIN parsed_by p ON p.repo=f.repo AND p.path=f.path AND p.design=1 AND p.hash=f.hash",
+        )?;
         let rows = st.query_map([], |r| {
-            Ok((
-                (r.get(0)?, r.get(1)?),
-                (r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?),
-            ))
+            let held = if r.get::<_, Option<i64>>(6)? == Some(PARSER_VERSION) {
+                (r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)
+            } else {
+                (r.get(2)?, -1, -1, String::new())
+            };
+            Ok(((r.get(0)?, r.get(1)?), held))
         })?;
         rows.collect::<rusqlite::Result<_>>()?
     };
     let mut seen: HashSet<Key> = HashSet::new();
-    // (key, file, content hash, kind, parsed parts, token uses, rationale rows)
-    type ParsedRow<'a> = (
-        Key,
-        &'a DesignFile,
-        String,
-        &'static str,
-        Vec<Part>,
-        Vec<(String, i64)>,
-        Vec<Rationale>,
-    );
+    // Parsed parts, token uses and rationale rows; none for a file whose content is what was read before.
+    type Read = (Vec<Part>, Vec<(String, i64)>, Vec<Rationale>);
+    // (key, file, content hash, kind, what was read)
+    type ParsedRow<'a> = (Key, &'a DesignFile, String, &'static str, Option<Read>);
     let mut parsed: Vec<ParsedRow<'_>> = Vec::new();
     for f in files {
         let key = (f.repo.clone(), f.rel.clone());
@@ -1266,31 +1262,27 @@ pub fn refresh(
         if let Some((_, _, _, old_hash)) = known.get(&key)
             && *old_hash == h
         {
-            parsed.push((key, f, h, kind, Vec::new(), Vec::new(), Vec::new()));
+            parsed.push((key, f, h, kind, None));
             continue;
         }
-        let text = String::from_utf8_lossy(&bytes);
-        parsed.push((
-            key,
-            f,
-            h,
-            kind,
+        let text = crate::parse::readable(&bytes);
+        let read = (
             parse_design_file(&f.rel, &text),
             collect_token_uses(&f.rel, &text),
             parse_rationale(&f.rel, &text),
-        ));
+        );
+        parsed.push((key, f, h, kind, Some(read)));
     }
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    for (key, f, h, kind, parts, uses, rationale) in &parsed {
-        let parts = &parts[..];
-        if parts.is_empty() && known.contains_key(key) {
-            // Same content (or a file with no parsed parts): only metadata moved.
+    for (key, f, h, kind, read) in &parsed {
+        let Some((parts, uses, rationale)) = read else {
+            // Same content: only metadata moved.
             tx.execute(
                 "UPDATE design_files SET mtime=?1, size=?2 WHERE repo=?3 AND path=?4",
                 params![f.mtime, f.size, f.repo, f.rel],
             )?;
             continue;
-        }
+        };
         tx.execute(
             "DELETE FROM design_parts WHERE origin='design' AND repo=?1 AND path=?2",
             params![f.repo, f.rel],
@@ -1307,6 +1299,10 @@ pub fn refresh(
             "INSERT INTO design_files(repo, path, mtime, size, hash, kind) VALUES(?1,?2,?3,?4,?5,?6)
              ON CONFLICT(repo, path) DO UPDATE SET mtime=excluded.mtime, size=excluded.size, hash=excluded.hash, kind=excluded.kind",
             params![f.repo, f.rel, f.mtime, f.size, h, kind],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO parsed_by(repo, path, design, hash, version) VALUES(?1,?2,1,?3,?4)",
+            params![f.repo, f.rel, h, PARSER_VERSION],
         )?;
         for part in parts {
             insert_part(&tx, &f.repo, &f.rel, "design", part)?;
@@ -1347,6 +1343,10 @@ pub fn refresh(
             )?;
             tx.execute(
                 "DELETE FROM design_rationale WHERE repo=?1 AND path=?2",
+                params![key.0, key.1],
+            )?;
+            tx.execute(
+                "DELETE FROM parsed_by WHERE repo=?1 AND path=?2 AND design=1",
                 params![key.0, key.1],
             )?;
             tx.execute("DELETE FROM design_files WHERE id=?1", [id])?;
@@ -2774,7 +2774,7 @@ fn token_defs(store: &Store, part: &TakePart, snippet: &str) -> Result<Vec<Token
         let after = &rest[pos + 4..];
         let len = after
             .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            .take_while(|c| css_name_char(*c))
             .map(char::len_utf8)
             .sum::<usize>();
         if len > 2 {
