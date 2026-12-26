@@ -1,13 +1,11 @@
 # Every command in the README, run against the binary a stranger downloads: the latest release, installed with the
 # README's own line. `cargo test` runs the same script against the build (tests/readme_commands.rs). A README that is
 # ahead of the release stays green when its "Not in the latest release yet:" paragraph names what is missing.
-# A change of the README triggers it, and a release, and a week; a change of the script is tested by `cargo test`.
+# A pull request that changes the README triggers it, and a release, and a week; a change of the script is tested by
+# `cargo test`. Not a push to main: a gap between README and release is closed by releasing, not by the next commit.
 name: readme-release
 on:
   pull_request:
-    paths: [README.md]
-  push:
-    branches: [main]
     paths: [README.md]
   workflow_run:
     workflows: [release]
