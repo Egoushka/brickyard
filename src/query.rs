@@ -554,6 +554,12 @@ pub fn dups(store: &Store, all: bool) -> Result<Vec<DupGroup>> {
         groups.last_mut().expect("pushed").members.push(hit);
     }
     for g in &mut groups {
+        crate::store::one_checkout(&mut g.members, None, |h| {
+            [&h.repo, &h.path, &h.qname, &h.shash]
+        });
+    }
+    groups.retain(|g| g.members.len() > 1);
+    for g in &mut groups {
         let sizes: Vec<i64> = g
             .members
             .iter()

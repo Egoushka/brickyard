@@ -2,7 +2,8 @@
 //! which callers and tests reach the changed parts, and a refreshed store. A refused request writes nothing.
 
 use crate::parse::{self, Lang};
-use crate::store::{Root, Store};
+use crate::store::{Root, Store, one_checkout};
+use crate::worktree::{self, Caller};
 use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,9 @@ pub struct Request {
     pub agent: Option<String>,
     #[serde(default)]
     pub dry_run: bool,
+    /// The absolute path of the checkout the caller works in; needed when the repo has linked worktrees.
+    #[serde(default)]
+    pub dir: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -78,6 +82,13 @@ fn refuse(op: &str, place: &str, reason: &str, details: &[String]) -> anyhow::Er
     Refusal(Outcome::refused(op, place, reason, details)).into()
 }
 
+/// Every write passes here: a file outside the caller's own checkout is refused, never written.
+fn writable(caller: &Caller, abs: &Path, op: &str, place: &str) -> Result<()> {
+    caller
+        .may_write(abs)
+        .map_err(|e| refuse(op, place, &e.to_string(), &[]))
+}
+
 fn request_mentions(store: &Store, req: &Request) -> Vec<String> {
     let mut mentions = Vec::new();
     if let Some(repo) = req.repo.as_deref().filter(|s| !s.is_empty()) {
@@ -99,22 +110,55 @@ fn request_mentions(store: &Store, req: &Request) -> Vec<String> {
 /// Handle one request on a store the caller already refreshed. Store/IO failures are `Err`; a
 /// refusal is an outcome with `ok: false`.
 pub fn run(store: &mut Store, req: &Request) -> Result<Outcome> {
+    run_from(store, req, None)
+}
+
+/// `run` for a caller that stands in a directory, as a command line does.
+pub fn run_from(store: &mut Store, req: &Request, standing: Option<&Path>) -> Result<Outcome> {
+    let (req, caller) = match aimed(store, req, standing) {
+        Ok(aimed) => aimed,
+        Err(refused) => return Ok(refused),
+    };
     // Worktree roots are indexed when a request first targets one; the initial refresh only held metadata.
-    if store.activate_mentions(request_mentions(store, req)) {
+    if store.activate_mentions(request_mentions(store, &req)) | caller.added {
         store.refresh()?;
     }
-    execute_and_record(store, req)
+    execute_and_record(store, &req, &caller)
 }
 
 /// Handle one request after activating its mentions and refreshing the store once (MCP tool calls).
 pub(crate) fn run_fresh(store: &mut Store, req: &Request) -> Result<Outcome> {
-    store.activate_mentions(request_mentions(store, req));
+    let (req, caller) = match aimed(store, req, None) {
+        Ok(aimed) => aimed,
+        Err(refused) => return Ok(refused),
+    };
+    store.activate_mentions(request_mentions(store, &req));
     store.refresh()?;
-    execute_and_record(store, req)
+    execute_and_record(store, &req, &caller)
 }
 
-fn execute_and_record(store: &mut Store, req: &Request) -> Result<Outcome> {
-    let result = match execute(store, req) {
+/// The request pointed at the caller's checkout, or the refusal that says why it cannot be.
+fn aimed(
+    store: &mut Store,
+    req: &Request,
+    standing: Option<&Path>,
+) -> std::result::Result<(Request, Caller), Outcome> {
+    let mut req = req.clone();
+    match worktree::aim(store, &mut req, standing) {
+        Ok(caller) => Ok((req, caller)),
+        Err(e) => {
+            let place = req
+                .path
+                .clone()
+                .or_else(|| req.at.clone())
+                .unwrap_or_default();
+            Err(Outcome::refused(&req.op, &place, &format!("{e:#}"), &[]))
+        }
+    }
+}
+
+fn execute_and_record(store: &mut Store, req: &Request, caller: &Caller) -> Result<Outcome> {
+    let result = match execute(store, req, caller) {
         Ok(out) => Ok(out),
         Err(err) => match err.downcast_ref::<Refusal>() {
             Some(r) => Ok(r.0.clone()),
@@ -171,7 +215,7 @@ pub fn request_repo(store: &Store, req: &Request) -> Option<String> {
     None
 }
 
-fn execute(store: &mut Store, req: &Request) -> Result<Outcome> {
+fn execute(store: &mut Store, req: &Request, caller: &Caller) -> Result<Outcome> {
     let op = req.op.as_str();
     if !matches!(
         op,
@@ -185,13 +229,13 @@ fn execute(store: &mut Store, req: &Request) -> Result<Outcome> {
         ));
     }
     if op == "rename" {
-        return rename_op(store, req);
+        return rename_op(store, req, caller);
     }
     if op == "delete" {
-        return delete_op(store, req);
+        return delete_op(store, req, caller);
     }
     if op == "move" {
-        return move_op(store, req);
+        return move_op(store, req, caller);
     }
     let (repo, rel, abs, old_text, new_text) = match op {
         "edit" => edit_text(store, req)?,
@@ -200,6 +244,7 @@ fn execute(store: &mut Store, req: &Request) -> Result<Outcome> {
         _ => unreachable!(),
     };
     let display = display_path(&repo, &rel);
+    writable(caller, &abs, op, &display)?;
     let lang = Lang::from_path(&rel);
 
     // 1. Syntax: tree-sitter errors and missing nodes in the new content refuse the whole request.
@@ -505,7 +550,7 @@ fn indexed_file_text(store: &Store, p: &RowPart, op: &str) -> Result<String> {
     Ok(text)
 }
 
-fn rename_op(store: &mut Store, req: &Request) -> Result<Outcome> {
+fn rename_op(store: &mut Store, req: &Request, caller: &Caller) -> Result<Outcome> {
     let op = "rename";
     let at = req
         .at
@@ -631,6 +676,7 @@ fn rename_op(store: &mut Store, req: &Request) -> Result<Outcome> {
                 .map_err(|_| refuse(op, fpath, "file is not valid UTF-8", &[]))?;
             (abs, ftext)
         };
+        writable(caller, &abs, op, fpath)?;
         let Some(flang) = Lang::from_path(fpath) else {
             continue;
         };
@@ -769,7 +815,7 @@ fn rename_op(store: &mut Store, req: &Request) -> Result<Outcome> {
     })
 }
 
-fn delete_op(store: &mut Store, req: &Request) -> Result<Outcome> {
+fn delete_op(store: &mut Store, req: &Request, caller: &Caller) -> Result<Outcome> {
     let op = "delete";
     let at = req
         .at
@@ -778,6 +824,7 @@ fn delete_op(store: &mut Store, req: &Request) -> Result<Outcome> {
     let p = one_part(store, at, op)?;
     let display = display_path(&p.repo, &p.path);
     let text = indexed_file_text(store, &p, op)?;
+    writable(caller, &part_abs(store, &p, op)?, op, at)?;
     let (start, end) = (p.start_byte as usize, p.end_byte as usize);
     if start > end
         || end > text.len()
@@ -897,7 +944,7 @@ fn delete_op(store: &mut Store, req: &Request) -> Result<Outcome> {
     })
 }
 
-fn move_op(store: &mut Store, req: &Request) -> Result<Outcome> {
+fn move_op(store: &mut Store, req: &Request, caller: &Caller) -> Result<Outcome> {
     let op = "move";
     let at = req
         .at
@@ -930,6 +977,7 @@ fn move_op(store: &mut Store, req: &Request) -> Result<Outcome> {
         .ok_or_else(|| anyhow!("unknown repo {}", p.repo))?;
     check_root(root, &dest_rel).map_err(|e| refuse(op, &dest_rel, &e.to_string(), &[]))?;
     let dest_abs = root.path.join(&dest_rel);
+    writable(caller, &dest_abs, op, &dest_rel)?;
     ensure_inside(&root.path, &dest_abs).map_err(|e| refuse(op, &dest_rel, &e.to_string(), &[]))?;
     let display = display_path(&p.repo, &p.path);
     let dest_display = display_path(&p.repo, &dest_rel);
@@ -1086,6 +1134,7 @@ fn move_op(store: &mut Store, req: &Request) -> Result<Outcome> {
     write_edges(&mut out, "tests", &tests, store, &p.repo, depth)?;
     if !req.dry_run {
         let src_abs = part_abs(store, &p, op)?;
+        writable(caller, &src_abs, op, at)?;
         if let Some(parent) = dest_abs.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -1582,10 +1631,9 @@ fn other_store_parts(store: &Store, repo: &str, rel: &str) -> Result<Vec<(String
     let mut st = store.conn.prepare(
         "SELECT f.repo, f.path, p.start_line, p.end_line, p.kind, p.qname, p.sig, p.shash, p.chash
          FROM parts p JOIN files f ON f.id = p.file_id
-         WHERE NOT (f.repo = ?1 AND f.path = ?2)
          ORDER BY f.repo, f.path, p.start_line",
     )?;
-    let rows = st.query_map(params![repo, rel], |r| {
+    let rows = st.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
@@ -1600,7 +1648,12 @@ fn other_store_parts(store: &Store, repo: &str, rel: &str) -> Result<Vec<(String
             },
         ))
     })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let mut parts: Vec<(String, String, Shape)> = rows.collect::<rusqlite::Result<_>>()?;
+    one_checkout(&mut parts, Some(repo), |(r, p, s)| {
+        [r, p, &s.qname, &s.shash]
+    });
+    parts.retain(|(r, p, _)| r != repo || p != rel);
+    Ok(parts)
 }
 
 fn now_millis() -> i64 {

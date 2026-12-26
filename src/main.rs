@@ -1302,7 +1302,8 @@ fn main() -> Result<()> {
             if dry_run {
                 req.dry_run = true;
             }
-            let out = brickyard::change::run(&mut store, &req)?;
+            let here = std::env::current_dir().ok();
+            let out = brickyard::change::run_from(&mut store, &req, here.as_deref())?;
             print!("{}", out.text);
             std::io::stdout().flush()?;
             if !out.ok {
@@ -1525,8 +1526,14 @@ fn main() -> Result<()> {
                 allow_unproven,
                 dry_run,
             } => {
-                let (text, ok) =
-                    brickyard::campaign::apply(&mut store, &name, allow_unproven, dry_run)?;
+                let (text, ok) = brickyard::campaign::apply(
+                    &mut store,
+                    &name,
+                    allow_unproven,
+                    dry_run,
+                    None,
+                    std::env::current_dir().ok().as_deref(),
+                )?;
                 print!("{text}");
                 if !ok {
                     std::process::exit(1);
@@ -1611,7 +1618,8 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             DesignCmd::Take { part, into, brief } => {
-                brickyard::design::take(&store, &part, &into, brief)?
+                let here = std::env::current_dir().ok();
+                brickyard::design::take(&mut store, &part, &into, brief, None, here.as_deref())?
             }
             DesignCmd::Rationale { words, kind } => {
                 let q = words.join(" ");

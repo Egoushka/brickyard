@@ -3103,10 +3103,39 @@ fn render_brief(input: BriefInput<'_>) -> Result<String> {
     Ok(out)
 }
 
-pub fn take(store: &Store, at: &str, into: &str, brief: bool) -> Result<String> {
+/// Take a design part into `into`. Files are written in the caller's own checkout of that repo, named by `dir`, an
+/// absolute `into` or where a command line stands, or not at all.
+pub fn take(
+    store: &mut Store,
+    at: &str,
+    into: &str,
+    brief: bool,
+    dir: Option<&str>,
+    standing: Option<&Path>,
+) -> Result<String> {
     let part =
         lookup_part(store, at)?.ok_or_else(|| anyhow::anyhow!("no design part matches {at}"))?;
-    let target = resolve_target(store, into)?;
+    let mut target = resolve_target(store, into)?;
+    let absolute = Path::new(into).is_absolute().then_some(into);
+    let (tree, caller) = crate::worktree::tree_for(store, &target.repo, dir, absolute, standing)?;
+    let tree_root = root_for(store, &tree).canonicalize().ok();
+    let moved = match (
+        &tree_root,
+        root_for(store, &target.repo).canonicalize(),
+        target.path.canonicalize(),
+    ) {
+        (Some(new), Ok(old), Ok(path)) if !path.starts_with(new) => {
+            path.strip_prefix(&old).ok().map(|rest| new.join(rest))
+        }
+        _ => None,
+    };
+    if let Some(path) = moved {
+        target = Target { repo: tree, path };
+    }
+    if !brief {
+        caller.may_write(&target.path)?;
+    }
+    let store: &Store = store;
     let tlang = target_lang(store, &target)?;
     let slang = source_lang(&part);
     let rules = rules_for(store, &part, 8)?;

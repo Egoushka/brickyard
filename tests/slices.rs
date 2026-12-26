@@ -1584,7 +1584,7 @@ fn design_take_into_lazy_worktree_stays_indexed_after_reopen() {
     let roots = brickyard::store::plain_roots(std::slice::from_ref(&alpha)).unwrap();
     let mut store = Store::open_roots(roots, Some(&db)).unwrap();
     store.refresh().unwrap();
-    let taken = design::take(&store, "--brand-live", "alpha@take", false).unwrap();
+    let taken = design::take(&mut store, "--brand-live", "alpha@take", false, None, None).unwrap();
     assert!(taken.contains("wrote: styles/tokens.css"), "{taken}");
     assert!(w1.join("styles/tokens.css").exists());
 

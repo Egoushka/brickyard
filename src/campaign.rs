@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn now_millis() -> i64 {
@@ -525,6 +525,8 @@ pub fn apply(
     name: &str,
     allow_unproven: bool,
     dry_run: bool,
+    dir: Option<&str>,
+    standing: Option<&Path>,
 ) -> Result<(String, bool)> {
     let campaign = load_campaign(store, name)?;
     if campaign.status == "paused" {
@@ -553,6 +555,29 @@ pub fn apply(
     let mut ok = true;
     let proof_cmd = campaign.proof_cmd.clone();
     for (repo, items) in by_repo {
+        // Each tree is written in the caller's own checkout of it, or not at all. `dir` speaks only for its repo.
+        let listed = root_of(store, &repo)?.path.clone();
+        let theirs = dir.filter(|d| crate::worktree::same_repo(&listed, Path::new(d)));
+        let aimed = crate::worktree::tree_for(store, &repo, theirs, None, standing).and_then(
+            |(tree, caller)| {
+                let root = root_of(store, &tree)?.path.clone();
+                caller.may_write(&root)?;
+                Ok((tree, root))
+            },
+        );
+        let (tree, root) = match aimed {
+            Ok(aimed) => aimed,
+            Err(why) => {
+                let shown = if repo.is_empty() { "(root)" } else { &repo };
+                let _ = writeln!(out, "tree {shown}: refused: {why:#}");
+                ok = false;
+                continue;
+            }
+        };
+        let at_dir = root
+            .canonicalize()
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned());
         if dry_run {
             let mut lines = String::new();
             let _ = writeln!(
@@ -571,7 +596,7 @@ pub fn apply(
                     all_ok = false;
                     continue;
                 }
-                let (res, applied) = run_item(store, name, it, true)?;
+                let (res, applied) = run_item(store, name, it, &tree, at_dir.as_deref(), true)?;
                 let _ = writeln!(
                     lines,
                     "  [would {}] {} {} -> {}",
@@ -590,7 +615,7 @@ pub fn apply(
             }
             continue;
         }
-        let snapshot = snapshot_tree(store, &repo)?;
+        let snapshot = snapshot_tree(store, &tree)?;
         let mut applied_idx: Vec<i64> = Vec::new();
         let mut failed = false;
         for it in &items {
@@ -608,7 +633,7 @@ pub fn apply(
                 ok = false;
                 continue;
             }
-            match run_item(store, name, it, false) {
+            match run_item(store, name, it, &tree, at_dir.as_deref(), false) {
                 Ok((res, true)) => {
                     applied_idx.push(it.idx);
                     let _ = writeln!(
@@ -621,7 +646,7 @@ pub fn apply(
                 Ok((res, false)) => {
                     let reason = first_line(&res);
                     if !applied_idx.is_empty() {
-                        restore_tree(store, &repo, &snapshot)?;
+                        restore_tree(store, &tree, &snapshot)?;
                         for idx in &applied_idx {
                             update_item(
                                 store,
@@ -640,7 +665,7 @@ pub fn apply(
                 Err(err) => {
                     // An error can happen after a file was written (e.g. refresh failure), so restore
                     // the snapshot even when no earlier item was recorded as applied.
-                    restore_tree(store, &repo, &snapshot)?;
+                    restore_tree(store, &tree, &snapshot)?;
                     for idx in &applied_idx {
                         update_item(
                             store,
@@ -670,10 +695,10 @@ pub fn apply(
                 .is_some_and(|i| i.proof_required)
         });
         if has_proof_item && !proof_cmd.is_empty() {
-            let result = match crate::proof::run(store, &repo, &proof_cmd, false) {
+            let result = match crate::proof::run(store, &tree, &proof_cmd, false) {
                 Ok(result) => result,
                 Err(err) => {
-                    restore_tree(store, &repo, &snapshot)?;
+                    restore_tree(store, &tree, &snapshot)?;
                     let reason = format!("proof error; tree rolled back: {err}");
                     for idx in &applied_idx {
                         let it = campaign.items.iter().find(|i| i.idx == *idx);
@@ -694,7 +719,7 @@ pub fn apply(
                 }
             };
             if !result.ok {
-                restore_tree(store, &repo, &snapshot)?;
+                restore_tree(store, &tree, &snapshot)?;
                 let reason = format!(
                     "proof failed; tree rolled back: {}",
                     result
@@ -775,6 +800,8 @@ fn run_item(
     store: &mut Store,
     campaign_name: &str,
     it: &Item,
+    tree: &str,
+    dir: Option<&str>,
     dry_run: bool,
 ) -> Result<(String, bool)> {
     // A test-only caller is the proof surface for a duplicate copy: pass the test count as receipt.
@@ -782,7 +809,8 @@ fn run_item(
         .then(|| format!("covered by {} test caller(s)", it.tests));
     let req = crate::change::Request {
         op: it.op.clone(),
-        repo: (!it.repo.is_empty()).then(|| it.repo.clone()),
+        repo: (!tree.is_empty()).then(|| tree.to_string()),
+        dir: dir.map(str::to_string),
         path: Some(it.path.clone()),
         at: Some(it.at.clone()),
         new: (!it.new_name.is_empty()).then(|| it.new_name.clone()),

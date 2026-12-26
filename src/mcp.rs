@@ -216,6 +216,9 @@ pub struct DesignTakeArgs {
     into: String,
     /// Print a porting brief instead of writing files.
     brief: Option<bool>,
+    /// Absolute path of the checkout you work in. Needed when the repo has more than one checkout and no path here
+    /// is absolute.
+    dir: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -480,6 +483,9 @@ pub struct CampaignApplyArgs {
     allow_unproven: Option<bool>,
     /// Report what would happen without writing or changing status.
     dry_run: Option<bool>,
+    /// Absolute path of the checkout you work in. Needed when the repo has more than one checkout and no path here
+    /// is absolute.
+    dir: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -515,6 +521,9 @@ pub struct EditArgs {
     dry_run: Option<bool>,
     /// Optional agent/session id recorded in the shared ledger.
     agent: Option<String>,
+    /// Absolute path of the checkout you work in. Needed when the repo has more than one checkout and no path here
+    /// is absolute.
+    dir: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -534,6 +543,9 @@ pub struct AddArgs {
     dry_run: Option<bool>,
     /// Optional agent/session id recorded in the shared ledger.
     agent: Option<String>,
+    /// Absolute path of the checkout you work in. Needed when the repo has more than one checkout and no path here
+    /// is absolute.
+    dir: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -549,6 +561,9 @@ pub struct ReplaceArgs {
     dry_run: Option<bool>,
     /// Optional agent/session id recorded in the shared ledger.
     agent: Option<String>,
+    /// Absolute path of the checkout you work in. Needed when the repo has more than one checkout and no path here
+    /// is absolute.
+    dir: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -562,6 +577,9 @@ pub struct RenameArgs {
     dry_run: Option<bool>,
     /// Optional agent/session id recorded in the shared ledger.
     agent: Option<String>,
+    /// Absolute path of the checkout you work in. Needed when the repo has more than one checkout and no path here
+    /// is absolute.
+    dir: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -575,6 +593,9 @@ pub struct DeleteArgs {
     dry_run: Option<bool>,
     /// Optional agent/session id recorded in the shared ledger.
     agent: Option<String>,
+    /// Absolute path of the checkout you work in. Needed when the repo has more than one checkout and no path here
+    /// is absolute.
+    dir: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -590,6 +611,9 @@ pub struct MoveArgs {
     dry_run: Option<bool>,
     /// Optional agent/session id recorded in the shared ledger.
     agent: Option<String>,
+    /// Absolute path of the checkout you work in. Needed when the repo has more than one checkout and no path here
+    /// is absolute.
+    dir: Option<String>,
 }
 
 /// A lookup's answer, with the line that says when it may be behind the files.
@@ -817,6 +841,7 @@ impl Server {
             receipt: a.receipt,
             agent: a.agent,
             dry_run: a.dry_run.unwrap_or(false),
+            dir: a.dir,
             ..Default::default()
         };
         self.run_change(&req)
@@ -841,6 +866,7 @@ impl Server {
             receipt: a.receipt,
             agent: a.agent,
             dry_run: a.dry_run.unwrap_or(false),
+            dir: a.dir,
             ..Default::default()
         };
         self.run_change(&req)
@@ -863,6 +889,7 @@ impl Server {
             receipt: a.receipt,
             agent: a.agent,
             dry_run: a.dry_run.unwrap_or(false),
+            dir: a.dir,
             ..Default::default()
         };
         self.run_change(&req)
@@ -884,6 +911,7 @@ impl Server {
             new: Some(a.new),
             agent: a.agent,
             dry_run: a.dry_run.unwrap_or(false),
+            dir: a.dir,
             ..Default::default()
         };
         self.run_change(&req)
@@ -905,6 +933,7 @@ impl Server {
             receipt: a.receipt,
             agent: a.agent,
             dry_run: a.dry_run.unwrap_or(false),
+            dir: a.dir,
             ..Default::default()
         };
         self.run_change(&req)
@@ -928,6 +957,7 @@ impl Server {
             receipt: a.receipt,
             agent: a.agent,
             dry_run: a.dry_run.unwrap_or(false),
+            dir: a.dir,
             ..Default::default()
         };
         self.run_change(&req)
@@ -1397,6 +1427,8 @@ impl Server {
                 &a.name,
                 a.allow_unproven.unwrap_or(false),
                 a.dry_run.unwrap_or(false),
+                a.dir.as_deref(),
+                None,
             )?;
             Ok(text)
         })
@@ -1682,7 +1714,14 @@ impl Server {
     )]
     async fn design_take(&self, Parameters(a): Parameters<DesignTakeArgs>) -> String {
         self.with_mentions(&[&a.into], |s| {
-            crate::design::take(s, &a.part, &a.into, a.brief.unwrap_or(false))
+            crate::design::take(
+                s,
+                &a.part,
+                &a.into,
+                a.brief.unwrap_or(false),
+                a.dir.as_deref(),
+                None,
+            )
         })
     }
 
@@ -1706,7 +1745,7 @@ impl Server {
 impl ServerHandler for Server {
     fn get_info(&self) -> InitializeResult {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "brickyard: a database of code parts across the owner's repos. Before writing a function, call find with what it should do plus the words its code probably uses; reuse a hit via show. Before grepping or reading a file in ranges: show <path> outlines a file and show takes several names at once, text searches literals under the part around them, callers lists who uses a name and which tests import a module; inside a linked git worktree these and map read the worktree. Before building something new or choosing an approach, call references_find to see how public repos did it. Call rules and audit or context before changing code. Change code through edit, add, replace, rename, delete and move, not hand edits: they refuse syntax errors, duplicate-shaped parts and unsafe renames/deletes, and answer with changed parts, callers, tests, refreshed index and remaining codex findings. Use claim/claims/release before parallel work and ledger to see what others changed. Plan and apply mechanical campaigns with campaign_plan/campaign_apply (per-tree rollback, proven/unproven labels); prove with proof and file only new high-impact findings with notify. Record bugs with bug_add and investigate them with correlate; import diff-check findings from agent-checks with findings_import instead of duplicating its rules. Group shared root causes with group_create/group_label, import failing tests, coverage and git history with tests_import/coverage_import/history_refresh. Waive a finding only with a recorded reason; invariants must be fixed.",
+            "brickyard: a database of code parts across the owner's repos. Before writing a function, call find with what it should do plus the words its code probably uses; reuse a hit via show. Before grepping or reading a file in ranges: show <path> outlines a file and show takes several names at once, text searches literals under the part around them, callers lists who uses a name and which tests import a module; inside a linked git worktree these and map read the worktree. Before building something new or choosing an approach, call references_find to see how public repos did it. Call rules and audit or context before changing code. Change code through edit, add, replace, rename, delete and move, not hand edits (in a repo with more than one checkout pass `dir`, the absolute path of yours, or an absolute path): they refuse syntax errors, duplicate-shaped parts and unsafe renames/deletes, and answer with changed parts, callers, tests, refreshed index and remaining codex findings. Use claim/claims/release before parallel work and ledger to see what others changed. Plan and apply mechanical campaigns with campaign_plan/campaign_apply (per-tree rollback, proven/unproven labels); prove with proof and file only new high-impact findings with notify. Record bugs with bug_add and investigate them with correlate; import diff-check findings from agent-checks with findings_import instead of duplicating its rules. Group shared root causes with group_create/group_label, import failing tests, coverage and git history with tests_import/coverage_import/history_refresh. Waive a finding only with a recorded reason; invariants must be fixed.",
         )
     }
 }

@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use rayon::prelude::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::cell::{Cell, OnceCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -67,6 +67,42 @@ impl std::fmt::Display for Refresh {
 /// The repo a root belongs to: a worktree root is named `repo@branch`.
 pub(crate) fn base_repo(root: &str) -> &str {
     root.split('@').next().unwrap_or(root)
+}
+
+/// Checkouts of one repository hold mostly the same parts, so what compares parts reads each once: from the checkout
+/// in hand (`mine`), then the main one, then the rest. Another checkout adds only the parts no earlier one has at the
+/// same place or under the same name and shape, so what a parallel session alone has written is still compared.
+/// `part` gives repo, path, qualified name and shape.
+pub(crate) fn one_checkout<T>(
+    items: &mut Vec<T>,
+    mine: Option<&str>,
+    part: impl Fn(&T) -> [&str; 4],
+) {
+    if !items.iter().any(|item| part(item)[0].contains('@')) {
+        return;
+    }
+    let mut roots: BTreeMap<(bool, &str), Vec<usize>> = BTreeMap::new();
+    for (i, item) in items.iter().enumerate() {
+        let root = part(item)[0];
+        roots.entry((mine != Some(root), root)).or_default().push(i);
+    }
+    let (mut places, mut names) = (HashSet::new(), HashSet::new());
+    let mut keep = vec![true; items.len()];
+    for ((_, root), members) in &roots {
+        let base = base_repo(root);
+        for &i in members {
+            let [_, path, qname, shape] = part(&items[i]);
+            keep[i] =
+                !places.contains(&(base, path, qname)) && !names.contains(&(base, qname, shape));
+        }
+        for &i in members {
+            let [_, path, qname, shape] = part(&items[i]);
+            places.insert((base, path, qname));
+            names.insert((base, qname, shape));
+        }
+    }
+    let mut keep = keep.into_iter();
+    items.retain(|_| keep.next().unwrap_or(true));
 }
 
 /// Bumped when the tables change; an older store is only a cache, so it is dropped and rebuilt.
@@ -1123,6 +1159,36 @@ impl Store {
         }
     }
 
+    /// The root of a linked worktree of `repo` at `dir`, added when the store does not list it yet, and active. Its
+    /// name, and whether the store has to be refreshed to read it.
+    pub(crate) fn worktree_root(&mut self, repo: &str, dir: &Path) -> (String, bool) {
+        let listed = self
+            .roots
+            .iter()
+            .find(|r| r.path.canonicalize().is_ok_and(|p| p == dir))
+            .map(|r| r.name.clone());
+        let name = listed.unwrap_or_else(|| {
+            let leaf = dir
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let base = if repo.is_empty() { "repo" } else { repo };
+            let label = git_branch(dir).unwrap_or_else(|| leaf.clone());
+            let mut name = format!("{base}@{label}");
+            if self.roots.iter().any(|r| r.name == name) {
+                name = format!("{base}@{label}-{leaf}");
+            }
+            self.roots.push(Root {
+                name: name.clone(),
+                path: dir.to_path_buf(),
+                skip: Vec::new(),
+                lazy: true,
+            });
+            name
+        });
+        let added = self.activate(&name);
+        (name, added)
+    }
+
     /// Index a discovered worktree root on first reference. Returns true when it was newly activated.
     pub fn activate(&mut self, name: &str) -> bool {
         if !self.roots.iter().any(|r| r.name == name && r.lazy) {
@@ -1886,6 +1952,46 @@ fn drop_file_parts(tx: &rusqlite::Transaction, file_id: i64) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn another_checkout_adds_only_what_it_alone_has() {
+        fn part<'a>(v: &'a [&'static str; 4]) -> [&'a str; 4] {
+            *v
+        }
+        let kept = |mine| {
+            let mut parts = vec![
+                ["app", "a.py", "foo", "s1"],
+                ["app", "a.py", "bar", "s2"],
+                ["app@side", "a.py", "foo", "s9"],
+                ["app@side", "b.py", "bar", "s2"],
+                ["app@side", "new.py", "helper", "s1"],
+                ["kit", "a.py", "foo", "s1"],
+            ];
+            one_checkout(&mut parts, mine, part);
+            parts
+                .iter()
+                .map(|p| format!("{}:{}:{}", p[0], p[1], p[2]))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            kept(None),
+            [
+                "app:a.py:foo",
+                "app:a.py:bar",
+                "app@side:new.py:helper",
+                "kit:a.py:foo"
+            ]
+        );
+        assert_eq!(
+            kept(Some("app@side")),
+            [
+                "app@side:a.py:foo",
+                "app@side:b.py:bar",
+                "app@side:new.py:helper",
+                "kit:a.py:foo"
+            ]
+        );
+    }
 
     #[test]
     fn a_scoped_refresh_keeps_what_the_other_repos_refused() {

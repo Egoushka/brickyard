@@ -4,7 +4,7 @@
 use crate::graph::{self, Edge};
 use crate::parse;
 use crate::query;
-use crate::store::Store;
+use crate::store::{Store, one_checkout};
 use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -443,6 +443,7 @@ struct DupMember {
     end_line: i64,
     kind: String,
     qname: String,
+    shape: String,
 }
 
 impl DupMember {
@@ -480,6 +481,7 @@ fn check_duplicates(store: &Store, scope: &Scope, rule: &Rule) -> Result<Vec<Fin
                 end_line: r.get(4)?,
                 kind: r.get(5)?,
                 qname: r.get(6)?,
+                shape: r.get(0)?,
             },
         ))
     })?;
@@ -489,7 +491,17 @@ fn check_duplicates(store: &Store, scope: &Scope, rule: &Rule) -> Result<Vec<Fin
         groups.entry(shash).or_default().push(member);
     }
     let mut out = Vec::new();
-    for (shash, members) in groups {
+    for (shash, mut members) in groups {
+        let mine = members
+            .iter()
+            .find(|m| scope.matches(&m.repo, &m.path))
+            .map(|m| m.repo.clone());
+        one_checkout(&mut members, mine.as_deref(), |m| {
+            [&m.repo, &m.path, &m.qname, &m.shape]
+        });
+        if members.len() < 2 {
+            continue;
+        }
         let Some(anchor) = members
             .iter()
             .find(|m| scope.matches(&m.repo, &m.path))
