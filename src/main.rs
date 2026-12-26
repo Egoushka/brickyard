@@ -908,8 +908,8 @@ enum CheckStage {
     Merge,
 }
 
-/// Run one `check` and print it; the exit code says whether anything was looked at.
-fn check(cli: &Cli, request: &brickyard::check::Request, json: bool) -> Result<()> {
+/// The store and the facts a `check` reads and writes.
+fn check_places(cli: &Cli) -> Result<brickyard::check::Places> {
     let manifest = cli
         .manifest
         .clone()
@@ -928,13 +928,20 @@ fn check(cli: &Cli, request: &brickyard::check::Request, json: bool) -> Result<(
         .as_deref()
         .and_then(|m| m.canonicalize().ok())
         .and_then(|m| Some(m.parent()?.join("work")));
-    let places = brickyard::check::Places {
+    Ok(brickyard::check::Places {
         roots,
         db,
         facts,
         kept_out,
+    })
+}
+
+/// Run one `check` and print it; the exit code says whether anything was looked at.
+fn check(cli: &Cli, request: &brickyard::check::Request, json: bool) -> Result<()> {
+    let report = match check_places(cli) {
+        Ok(places) => brickyard::check::run(places, request),
+        Err(e) => brickyard::check::Report::failed(request, format!("{e:#}")),
     };
-    let report = brickyard::check::run(places, request)?;
     if json {
         println!("{}", serde_json::to_string(&report)?);
     } else {
@@ -1025,6 +1032,10 @@ fn main() -> Result<()> {
             record: !no_record,
             checker: std::env::var_os("BRICKYARD_AGENT_CHECKS")
                 .map_or_else(|| PathBuf::from("agent-checks"), PathBuf::from),
+            patience: std::env::var("BRICKYARD_AGENT_CHECKS_SECONDS")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .map_or(brickyard::check::PATIENCE, std::time::Duration::from_secs),
         };
         return check(&cli, &request, *json);
     }

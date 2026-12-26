@@ -643,7 +643,7 @@ pub(crate) struct Missed {
 type Spot = (String, String, usize);
 
 impl Missed {
-    fn into_skipped(self) -> Vec<Skipped> {
+    pub(crate) fn into_skipped(self) -> Vec<Skipped> {
         self.unchecked
             .into_iter()
             .map(|((why, named), all)| {

@@ -515,3 +515,172 @@ fn two_refreshes_and_a_reader_at_once_all_answer() {
         assert!(out.status.success(), "{}{}", text(&out), err(&out));
     }
 }
+
+/// `check --json` of `app` at ship, as it came out.
+fn ship(ws: &Workspace) -> Command {
+    ws.command(&[
+        "check",
+        "--json",
+        "--at",
+        "ship",
+        "--base",
+        &ws.base,
+        "--dir",
+        ws.app().to_str().unwrap(),
+    ])
+}
+
+/// What a run that could not look at the change says: exit 3, JSON, a reason.
+fn not_checked(out: &Output) -> String {
+    assert_eq!(out.status.code(), Some(3), "{}{}", text(out), err(out));
+    let answer: Value = serde_json::from_str(&text(out)).unwrap();
+    answer["not_checked"].as_str().unwrap().to_string()
+}
+
+fn script(ws: &Workspace, body: &str) -> PathBuf {
+    let path = ws.dir.path().join("agent-checks");
+    write(&path, body);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[test]
+fn a_manifest_that_cannot_be_read_is_not_checked_and_not_an_error() {
+    let ws = Workspace::new(&[("main.py", "def start():\n    return 1\n")]);
+    write(&ws.dir.path().join("repos.toml"), "[[repo]\n");
+
+    let why = not_checked(&ship(&ws).output().unwrap());
+
+    assert!(why.contains("repos.toml"), "{why}");
+}
+
+#[test]
+fn git_failing_part_way_is_not_checked_and_not_an_error() {
+    let ws = Workspace::new(&[("main.py", "def start():\n    return 1\n")]);
+    write(&ws.app().join("main.py"), "def start():\n    return 2\n");
+    // The base is still a commit, but what it held is gone: the diff cannot be made.
+    let tree = git(&ws.app(), &["rev-parse", &format!("{}^{{tree}}", ws.base)]);
+    let (dir, file) = tree.split_at(2);
+    std::fs::remove_file(ws.app().join(".git/objects").join(dir).join(file)).unwrap();
+
+    let why = not_checked(&ship(&ws).output().unwrap());
+
+    assert!(why.contains("git"), "{why}");
+}
+
+#[test]
+fn findings_are_kept_when_their_rows_cannot_be_written() {
+    let ws = Workspace::new(&[("main.py", "def start():\n    return 1\n")]);
+    write(&ws.app().join("urls.py"), SLUG);
+    let facts = ws.dir.path().join(".brickyard");
+    let _ = std::fs::remove_dir_all(&facts);
+    write(&facts, "a file where the folder should be");
+
+    let answer = ws.check(&ws.app(), &ws.base, &["--at", "ship"]);
+
+    assert_eq!(findings(&answer).len(), 1);
+    let unchecked = answer["unchecked"].to_string();
+    assert!(unchecked.contains("no row was kept"), "{unchecked}");
+}
+
+#[test]
+fn a_checker_that_never_answers_is_killed_and_said() {
+    let ws = Workspace::new(&[("main.py", "def start():\n    return 1\n")]);
+    write(&ws.app().join("urls.py"), SLUG);
+    let pid = ws.dir.path().join("child.pid");
+    // It starts a program of its own, which holds the output open too.
+    let checker = script(
+        &ws,
+        &format!(
+            "#!/bin/sh\nsleep 60 &\necho $! > '{}'\nwait\n",
+            pid.display()
+        ),
+    );
+
+    let out = ship(&ws)
+        .env("BRICKYARD_AGENT_CHECKS", &checker)
+        .env("BRICKYARD_AGENT_CHECKS_SECONDS", "5")
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(0), "{}", err(&out));
+    let answer: Value = serde_json::from_str(&text(&out)).unwrap();
+    assert_eq!(findings(&answer).len(), 1);
+    let unchecked = answer["unchecked"].to_string();
+    assert!(unchecked.contains("did not answer"), "{unchecked}");
+    let child = std::fs::read_to_string(&pid).unwrap();
+    let stat = Path::new("/proc").join(child.trim()).join("stat");
+    let asked = std::time::Instant::now();
+    // Gone, or dead and not yet collected.
+    while std::fs::read_to_string(&stat).is_ok_and(|s| !s.contains(") Z ")) {
+        assert!(asked.elapsed().as_secs() < 10, "{child} still runs");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_candidate_that_cannot_be_read_is_said_and_closes_no_row() {
+    let ws = Workspace::new(&[("main.py", "def start():\n    return 1\n")]);
+    write(&ws.app().join("urls.py"), SLUG);
+    let shown = ws.check(&ws.app(), &ws.base, &["--at", "ship"]);
+    assert_eq!(findings(&shown).len(), 1);
+    let original = ws.dir.path().join("personal/lib/git_url.py");
+    std::fs::set_permissions(&original, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let answer = ws.check(&ws.app(), &ws.base, &["--at", "ship"]);
+
+    let unchecked = answer["unchecked"].to_string();
+    assert!(unchecked.contains("urls.py"), "{unchecked}");
+    assert!(unchecked.contains("lib:git_url.py"), "{unchecked}");
+    assert_eq!(answer["closed"]["fixed"], 0);
+    assert_eq!(ws.rows()[0].1, "shown");
+}
+
+#[test]
+fn a_source_that_is_not_utf8_is_said() {
+    let ws = Workspace::new(&[("main.py", "def start():\n    return 1\n")]);
+    let wide = |marked: bool| {
+        let mut bytes: Vec<u8> = if marked { vec![0xff, 0xfe] } else { Vec::new() };
+        bytes.extend(SLUG.encode_utf16().flat_map(u16::to_le_bytes));
+        bytes
+    };
+    std::fs::write(ws.app().join("marked.py"), wide(true)).unwrap();
+    std::fs::write(ws.app().join("bare.py"), wide(false)).unwrap();
+    std::fs::write(ws.app().join("latin.py"), b"NAME = \"caf\xe9\"\n").unwrap();
+
+    let answer = ws.check(&ws.app(), &ws.base, &["--at", "ship"]);
+
+    let unchecked = answer["unchecked"].to_string();
+    for name in ["marked.py", "bare.py", "latin.py"] {
+        assert!(unchecked.contains(name), "{name}: {unchecked}");
+    }
+}
+
+#[test]
+fn a_root_named_inside_the_employer_folder_is_never_read() {
+    let ws = Workspace::new(&[("main.py", "def start():\n    return 1\n")]);
+    let employer = ws.dir.path().join("work/emp");
+    let dir = employer.to_str().unwrap();
+    let by_root = |args: &[&str]| {
+        Command::new(BIN)
+            .args(["--root", dir])
+            .args(args)
+            .current_dir(ws.dir.path())
+            .env("XDG_STATE_HOME", ws.state.path())
+            .env_remove("BRICKYARD_MANIFEST")
+            .output()
+            .unwrap()
+    };
+
+    let indexed = by_root(&["index"]);
+    assert!(!indexed.status.success(), "{}", text(&indexed));
+    assert!(
+        err(&indexed).contains("employer folder"),
+        "{}",
+        err(&indexed)
+    );
+    let why = not_checked(&by_root(&[
+        "check", "--json", "--at", "ship", "--base", "HEAD", "--dir", dir,
+    ]));
+    assert!(why.contains("employer folder"), "{why}");
+}

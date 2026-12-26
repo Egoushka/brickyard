@@ -9,13 +9,19 @@ use crate::twins::{self, Files, Function, Missed, Place, Same, Twin};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const COPY: &str = "reuse.copy";
 const UNTOUCHED: &str = "reuse.untouched-copy";
+
+/// How long `agent-checks` gets. It answers a diff in well under a second, and a caller of `check` gives the whole
+/// run some 20: by then it is hung, and what was found still has to reach the caller.
+pub const PATIENCE: Duration = Duration::from_secs(10);
 
 /// When the check is asked: before a change is sent, or after it landed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -37,6 +43,8 @@ pub struct Request {
     pub record: bool,
     /// The `agent-checks` program.
     pub checker: PathBuf,
+    /// How long it may take before it is killed.
+    pub patience: Duration,
 }
 
 /// Where the store and its facts are.
@@ -120,31 +128,50 @@ struct Diff {
     gone: Vec<String>,
 }
 
-pub fn run(places: Places, request: &Request) -> Result<Report> {
-    let started = Instant::now();
-    let mut report = Report {
-        version: 1,
-        repo: None,
-        base: None,
-        head: None,
-        at: request.at,
-        branch: request.branch.clone(),
-        not_checked: None,
-        files: 0,
-        lines_added: 0,
-        unchecked: Vec::new(),
-        findings: Vec::new(),
-        closed: Closed::default(),
-        index_age_s: None,
-        cpu_ms: 0,
-        wall_ms: 0,
-    };
-    if let Err(why) = look(places, request, &mut report)? {
+impl Report {
+    fn new(request: &Request) -> Report {
+        Report {
+            version: 1,
+            repo: None,
+            base: None,
+            head: None,
+            at: request.at,
+            branch: request.branch.clone(),
+            not_checked: None,
+            files: 0,
+            lines_added: 0,
+            unchecked: Vec::new(),
+            findings: Vec::new(),
+            closed: Closed::default(),
+            index_age_s: None,
+            cpu_ms: 0,
+            wall_ms: 0,
+        }
+    }
+
+    /// Nothing was looked at, for this reason.
+    pub fn failed(request: &Request, why: String) -> Report {
+        let mut report = Report::new(request);
         report.not_checked = Some(why);
+        report
+    }
+}
+
+/// Never fails: whatever goes wrong is in the report, so that no caller takes a failure for a clean diff.
+pub fn run(places: Places, request: &Request) -> Report {
+    let started = Instant::now();
+    let mut report = Report::new(request);
+    match look(places, request, &mut report) {
+        Ok(Ok(())) => {}
+        Ok(Err(why)) => report.not_checked = Some(why),
+        Err(e) => {
+            report.findings.clear();
+            report.not_checked = Some(format!("{e:#}"));
+        }
     }
     report.cpu_ms = cpu_ms();
     report.wall_ms = started.elapsed().as_millis() as u64;
-    Ok(report)
+    report
 }
 
 /// The repo `dir` belongs to, the checkout to read and whether that is a linked worktree. `Err` says why it is not to
@@ -154,7 +181,9 @@ fn locate(places: &Places, dir: &Path) -> std::result::Result<(Root, PathBuf, bo
         .canonicalize()
         .map_err(|e| format!("{} cannot be read: {e}", dir.display()))?;
     let kept_out = places.kept_out.as_ref().and_then(|p| p.canonicalize().ok());
-    let out = |p: &Path| kept_out.as_ref().is_some_and(|k| p.starts_with(k));
+    let out = |p: &Path| {
+        kept_out.as_ref().is_some_and(|k| p.starts_with(k)) || crate::store::in_employer_folder(p)
+    };
     // Before git is asked anything: nothing of that folder is read.
     let employer = || {
         format!(
@@ -342,18 +371,41 @@ fn look(
     if report.branch.is_none() && request.at == Stage::Ship {
         report.branch = git::branch(&top);
     }
+    // The findings are worth saying whatever becomes of their rows.
+    let note = |report: &mut Report, reason: String| {
+        report.unchecked.push(Unchecked {
+            path: "*".to_string(),
+            reason,
+        });
+    };
     if request.record {
-        record(
+        match record(
             &places.facts,
             request,
             &root.name,
             &diff,
             tests_read,
             report,
-        )?;
+        ) {
+            Ok(conn) => {
+                if let Err(e) = crate::facts::keep_copy(&conn, &places.facts) {
+                    note(
+                        report,
+                        format!("the rows are kept, but not their copy: {e:#}"),
+                    );
+                }
+            }
+            Err(e) => {
+                report.closed = Closed::default();
+                note(report, format!("no row was kept: {e:#}"));
+            }
+        }
     } else if places.facts.exists() {
-        let conn = crate::facts::open(&places.facts)?;
-        mark_waived(&conn, &mut report.findings)?;
+        let waived = crate::facts::open(&places.facts)
+            .and_then(|conn| mark_waived(&conn, &mut report.findings));
+        if let Err(e) = waived {
+            note(report, format!("waivers not read: {e:#}"));
+        }
     }
     Ok(Ok(()))
 }
@@ -395,7 +447,8 @@ fn copies(
     for file in &diff.files {
         files.put(abs(&file.path), file.new.clone().map(String::into_bytes));
     }
-    let mut missed = Missed::default();
+    // By changed file: a candidate that was not compared leaves that file not fully looked at.
+    let mut missed: BTreeMap<&str, Missed> = BTreeMap::new();
     let mut out = Vec::new();
     // The added functions seen so far, for a change that writes one thing twice.
     let mut written: Vec<(String, Function)> = Vec::new();
@@ -431,8 +484,9 @@ fn copies(
             worktree: worktree.clone(),
         };
         let lines: HashSet<usize> = added.iter().map(|f| f.part.start_line).collect();
+        let missed = missed.entry(file.path.as_str()).or_default();
         for f in added.iter().filter(|f| counts(&file.path, f)) {
-            let existing = twins::twins_of(store, &place, f, &mut files, &mut missed)?
+            let existing = twins::twins_of(store, &place, f, &mut files, missed)?
                 .into_iter()
                 .find(|t| t.same != Same::Job)
                 .or_else(|| {
@@ -478,7 +532,7 @@ fn copies(
             if equal(f, was).is_some() {
                 continue;
             }
-            let mut left: Vec<Twin> = twins::twins_of(store, &place, was, &mut files, &mut missed)?
+            let mut left: Vec<Twin> = twins::twins_of(store, &place, was, &mut files, missed)?
                 .into_iter()
                 .filter(|t| t.same != Same::Job)
                 .collect();
@@ -491,6 +545,21 @@ fn copies(
                     }),
             );
             out.extend(left.into_iter().map(|t| untouched(repo, &file.path, f, t)));
+        }
+    }
+    for (path, missed) in missed {
+        for skipped in missed.into_skipped() {
+            let files = match skipped.files.len() {
+                0 => String::new(),
+                _ => format!(" ({})", skipped.files.join(", ")),
+            };
+            report.unchecked.push(Unchecked {
+                path: path.to_string(),
+                reason: format!(
+                    "{} candidate(s) not compared: {}{files}",
+                    skipped.count, skipped.why
+                ),
+            });
         }
     }
     Ok(out)
@@ -641,15 +710,21 @@ fn weak_tests(
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("AGENT_CHECKS_BASE");
-    let said = match command.output() {
-        Ok(said) => said,
+    let (status, said) = match answered(&mut command, request.patience) {
+        Ok(Some(said)) => said,
+        Ok(None) => {
+            return failed(format!(
+                "{} did not answer in {} s and was killed",
+                request.checker.display(),
+                request.patience.as_secs()
+            ));
+        }
         Err(e) => return failed(format!("{}: {e}", request.checker.display())),
     };
-    let Ok(checked) = serde_json::from_slice::<Checked>(&said.stdout) else {
+    let Ok(checked) = serde_json::from_slice::<Checked>(&said) else {
         return failed(format!(
-            "{} gave no report ({})",
-            request.checker.display(),
-            said.status
+            "{} gave no report ({status})",
+            request.checker.display()
         ));
     };
     for s in checked.findings.into_iter().chain(checked.warnings) {
@@ -675,6 +750,41 @@ fn weak_tests(
         });
     }
     true
+}
+
+/// Run `command` and take what it printed. None: no answer within `patience`, and it and all it started are killed.
+fn answered(
+    command: &mut Command,
+    patience: Duration,
+) -> std::io::Result<Option<(ExitStatus, Vec<u8>)>> {
+    let started = Instant::now();
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut pipe = child.stdout.take();
+    let (send, got) = mpsc::channel();
+    // Read on the side: a program that fills the pipe and waits would otherwise never end.
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = pipe.as_mut().map(|p| p.read_to_end(&mut bytes));
+        if matches!(read, Some(Ok(_))) {
+            let _ = send.send(bytes);
+        }
+    });
+    if let Ok(bytes) = got.recv_timeout(patience) {
+        // Its output is closed; it may still be running.
+        while started.elapsed() < patience {
+            if let Some(status) = child.try_wait()? {
+                return Ok(Some((status, bytes)));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    crate::references::kill_tree(child.id());
+    child.wait()?;
+    Ok(None)
 }
 
 fn now_millis() -> i64 {
@@ -704,7 +814,7 @@ fn record(
     diff: &Diff,
     tests_read: bool,
     report: &mut Report,
-) -> Result<()> {
+) -> Result<Connection> {
     let mut conn = crate::facts::open(facts)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     mark_waived(&tx, &mut report.findings)?;
@@ -781,8 +891,7 @@ fn record(
         ],
     )?;
     tx.commit()?;
-    crate::facts::keep_copy(&conn, facts)?;
-    Ok(())
+    Ok(conn)
 }
 
 /// User and system time of this process and of the children it waited for.
