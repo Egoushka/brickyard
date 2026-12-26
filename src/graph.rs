@@ -807,6 +807,85 @@ fn visit_edges(
     ControlFlow::Continue(())
 }
 
+/// Above this many bytes `map --all` and `--json` ask for `--large`.
+const LARGE_MAP: u64 = 50_000_000;
+
+/// Refuses a whole map too large to want by accident, naming its size. The size is added up from the edges without
+/// writing them: it takes seconds where printing them takes minutes and gigabytes.
+pub fn refuse_large_map(store: &Store, target: Option<&str>, json: bool) -> Result<()> {
+    // The text of one file is its outline and imports: its edges are only counted.
+    if !json
+        && target.is_some_and(|t| crate::lookup::files_named(store, t).is_ok_and(|f| f.len() == 1))
+    {
+        return Ok(());
+    }
+    let Some((repos, prefix)) = map_scope(store, target) else {
+        return Ok(());
+    };
+    let (mut edges, mut names) = (0, 0);
+    for repo in repos {
+        let r = Repo::load(store, &repo, None)?;
+        let (more, longer) = edge_totals(&r, &outline(&r, &prefix));
+        edges += more;
+        names += longer;
+    }
+    // What one edge takes besides the names of its two ends.
+    let bytes = names + edges * if json { 125 } else { 20 };
+    if bytes <= LARGE_MAP {
+        return Ok(());
+    }
+    let size = match bytes {
+        1_000_000_000.. => format!("{:.1} GB", bytes as f64 / 1e9),
+        _ => format!("{} MB", bytes / 1_000_000),
+    };
+    anyhow::bail!(
+        "this map would be about {size} ({edges} edges). `brickyard map PATH` opens one folder or file; add --large to print all of it."
+    )
+}
+
+/// How many edges leave the shown files, and the bytes of the names at their ends.
+fn edge_totals(r: &Repo, modules: &[OutModule]) -> (u64, u64) {
+    let shown: HashSet<usize> = modules
+        .iter()
+        .flat_map(|m| &m.units)
+        .map(|u| u.file)
+        .collect();
+    let (imports, imported) = imports_of(r);
+    let calls = Calls::new(r, imported);
+    let id_len: Vec<u64> = r
+        .parts
+        .iter()
+        .map(|p| (r.files[p.file].path.len() + 2 + p.qname.len()) as u64)
+        .collect();
+    let test_part: Vec<bool> = r
+        .parts
+        .iter()
+        .map(|p| is_test(&r.files[p.file].path, &p.name, &p.qname))
+        .collect();
+    let paths: HashSet<&str> = shown.iter().map(|&f| r.files[f].path.as_str()).collect();
+    let (mut edges, mut names) = (0, 0);
+    for e in imports.iter().filter(|e| paths.contains(e.from.as_str())) {
+        edges += 1;
+        names += (e.from.len() + e.to.len()) as u64;
+    }
+    for (si, part) in r.parts.iter().enumerate() {
+        if part.calls.is_empty() || !shown.contains(&part.file) {
+            continue;
+        }
+        calls.of(si, &mut |ti, _| {
+            // A test's call into code is listed again as a `tests` edge.
+            let times = if test_part[si] && !test_part[ti] {
+                2
+            } else {
+                1
+            };
+            edges += times;
+            names += times * (id_len[si] + id_len[ti]);
+        });
+    }
+    (edges, names)
+}
+
 const KINDS: [&str; 3] = ["calls", "imports", "tests"];
 
 /// The edges of a repo that `want` (kind, from, to) keeps.

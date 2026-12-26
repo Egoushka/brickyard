@@ -5,6 +5,7 @@
 
 ### Changed
 - **map on a large repo:** an answer longer than one page shows folders with their file and part counts and the command for the rest; `--all` and `--json` keep everything, and MCP `page` returns one page of it
+- **a very large map asks first:** `map --all` or `--json` that would pass 50 MB prints nothing, names the expected size and asks for `--large`; on a repo of 21,800 files it is 7.8 GB
 - **memory on a large repo:** `map`, `audit`, `campaign`, `triage` and the change tools no longer hold every edge between parts at once; on a repo of 22,000 files `map` took more than 26 GB and did not finish
 - **withheld names:** a copy of a secret file is withheld with its mark at the end or before the extension (`secrets copy.yaml`, `id_rsa (1)`, `.id_rsa.swp`), so is what `show` and `callers` read through a link that passes a secret name, and `show --json` prints neither source nor signature for such a path
 - **tool groups:** `brickyard mcp --tools core|all|<groups>` offers only those tools, and the server instructions name only them; the default stays `all`

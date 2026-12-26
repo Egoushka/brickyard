@@ -150,6 +150,9 @@ enum Cmd {
         /// Print every module, unit and edge, however long; without it a long map shows folders and counts.
         #[arg(long)]
         all: bool,
+        /// With --all or --json: print it even when it is larger than 50 MB.
+        #[arg(long)]
+        large: bool,
     },
     /// Recall of find on a labelled set; exits 1 below the baseline.
     Eval {
@@ -1538,8 +1541,14 @@ fn main() -> Result<()> {
             return Ok(());
         }
         Cmd::Map {
-            target, json: true, ..
+            target,
+            json: true,
+            large,
+            ..
         } => {
+            if !large {
+                brickyard::graph::refuse_large_map(&store, target.as_deref(), true)?;
+            }
             let map = brickyard::graph::MapData {
                 store: &store,
                 target: target.as_deref(),
@@ -1551,8 +1560,14 @@ fn main() -> Result<()> {
             String::new()
         }
         Cmd::Map {
-            target, all: true, ..
+            target,
+            all: true,
+            large,
+            ..
         } => {
+            if !large {
+                brickyard::graph::refuse_large_map(&store, target.as_deref(), false)?;
+            }
             stream(|out| brickyard::graph::map_to(&store, target.as_deref(), out))?;
             String::new()
         }
