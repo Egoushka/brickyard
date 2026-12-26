@@ -229,7 +229,8 @@ fn context_pack_returns_rules_matching_parts_and_findings() {
         task_ctx.contains("find") || task_ctx.contains("add"),
         "{task_ctx}"
     );
-    assert!(task_ctx.contains("open finding"), "{task_ctx}");
+    // A task in plain words asks what exists, not what is wrong with the store.
+    assert!(!task_ctx.contains("open finding"), "{task_ctx}");
 }
 
 #[test]
@@ -263,7 +264,7 @@ fn cli_audit_context_rules_and_waive_work_with_exit_codes() {
     let (ok, audit_after) = cli(dir.path(), &["audit", "--severity", "preference"]);
     assert!(ok, "all preference findings waived: {audit_after}");
     let (ok, ctx) = cli(dir.path(), &["context", "add two numbers"]);
-    assert!(ok && ctx.contains("codex rules:"), "{ctx}");
+    assert!(ok && ctx.contains("context: task"), "{ctx}");
 }
 
 #[test]

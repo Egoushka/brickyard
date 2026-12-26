@@ -255,7 +255,7 @@ fn ordered(
     Ok((hits, matched))
 }
 
-fn searchable(query: &str) -> Result<Vec<String>> {
+pub(crate) fn searchable(query: &str) -> Result<Vec<String>> {
     let words: Vec<String> = split_words(query)
         .into_iter()
         .filter(|w| !STOP.contains(&w.as_str()))

@@ -1000,7 +1000,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Small context pack for a task or path: codex rules, matching parts and relevant/top open findings. Call before planning a change.",
+        description = "A task in plain words: the closest existing parts with their callers, so you reuse instead of rewriting. A path or part name: codex rules, matching parts and open findings. Call before writing or planning a change.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

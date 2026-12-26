@@ -35,12 +35,9 @@ module (none)  files 5, parts 17
 $ map zzqqxx
 nothing under zzqqxx
 $ context retry with backoff
-codex rules: 7 — validity.syntax [invariant], reuse.duplicate-shape [preference], proof.untested-callers [preference], structure.import-cycle [policy], structure.layer-direction [policy], structure.boundary [policy], structure.entry-point [policy]
-context: task "retry with backoff"; 1 part(s) in 1 file(s)
-  billing.py:4-13 fn retry_with_backoff  def retry_with_backoff(call, attempts):
-open findings on matched files (1 of 1 open):
-  134f85414d20 [preference] reuse.duplicate-shape@v1 billing.py:16-18: fn invoice_total has the same shape as 1 other part(s) — 2 parts share shape; e.g. billing.py:21-23; brickyard dups | next: reuse one copy (brickyard show) or pass a receipt if they genuinely differ
-next: fix it or record a waiver: brickyard waive 134f85414d20 --reason "..."
+context: task "retry with backoff"; 1 close part(s)
+  billing.py:4-13 fn retry_with_backoff  def retry_with_backoff(call, attempts):  (0 caller(s))
+next: show billing.py:4 and reuse or extend it before writing a new one
 $ context billing.py
 codex rules: 7 — validity.syntax [invariant], reuse.duplicate-shape [preference], proof.untested-callers [preference], structure.import-cycle [policy], structure.layer-direction [policy], structure.boundary [policy], structure.entry-point [policy]
 context: path billing.py; 1 open finding(s) in scope, 1 open total

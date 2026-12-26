@@ -895,7 +895,7 @@ fn record(
 }
 
 /// User and system time of this process and of the children it waited for.
-fn cpu_ms() -> u64 {
+pub(crate) fn cpu_ms() -> u64 {
     [libc::RUSAGE_SELF, libc::RUSAGE_CHILDREN]
         .into_iter()
         .map(|who| {

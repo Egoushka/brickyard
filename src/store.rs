@@ -371,11 +371,20 @@ pub fn resolve(roots: &[PathBuf], manifest: Option<&Path>) -> Result<(Vec<Root>,
     Ok((r, None))
 }
 
+/// `path` with the links resolved in as much of it as exists: a file about to be written has no canonical path.
+pub(crate) fn resolved(path: &Path) -> Option<PathBuf> {
+    let path = std::path::absolute(path).ok()?;
+    path.ancestors().find_map(|dir| {
+        let under = path.strip_prefix(dir).ok()?;
+        Some(dir.canonicalize().ok()?.join(under))
+    })
+}
+
 /// Whether `path` is in the `work/` folder beside a `repos.toml`: a workspace's employer folder, which is never read,
 /// however it was named.
 pub(crate) fn in_employer_folder(path: &Path) -> bool {
     // As it was written and where it leads: the folder may be a link, and so may the way into it.
-    [std::path::absolute(path).ok(), path.canonicalize().ok()]
+    [std::path::absolute(path).ok(), resolved(path)]
         .into_iter()
         .flatten()
         .any(|p| {

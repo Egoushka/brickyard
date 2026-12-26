@@ -2,6 +2,7 @@
 //! printed facts, and waivers are recorded with a reason. No model runs here.
 
 use crate::graph::{self, Edge};
+use crate::near;
 use crate::parse;
 use crate::query;
 use crate::store::{Store, one_checkout};
@@ -1349,6 +1350,8 @@ pub enum FindingsFrom {
     Matched,
     /// No matched file has any, so the top open ones of the store.
     Top,
+    /// A task in plain words: the findings of the store are not gathered for it.
+    Skipped,
 }
 
 /// Small task/path pack: matching parts, relevant or top open findings.
@@ -1362,6 +1365,8 @@ pub struct ContextPack {
     pub open_total: usize,
     /// First open finding of the store, relevant or not.
     top: Option<Finding>,
+    /// The parts of a task in plain words, with their callers.
+    near: Vec<near::Near>,
 }
 
 impl ContextPack {
@@ -1377,7 +1382,7 @@ impl ContextPack {
             "parts": query::ranked(&self.parts),
             "findings_from": self.findings_from,
             "findings": self.findings,
-            "open_total": self.open_total,
+            "open_total": (self.findings_from != FindingsFrom::Skipped).then_some(self.open_total),
         })
     }
 }
@@ -1387,13 +1392,33 @@ pub fn context_pack(store: &Store, target: &str) -> Result<ContextPack> {
     if target.is_empty() {
         bail!("context needs a task or path");
     }
-    let is_path = target.contains('/')
-        || target.contains(':')
+    // Words with spaces are a path only when the index has that path: a task may quote a slash or a colon.
+    let is_path = (!target.contains(char::is_whitespace) && target.contains(['/', ':']))
         || store
             .roots
             .iter()
             .any(|r| !r.name.is_empty() && r.name == target)
         || is_known_path(store, target);
+    // Neither a path nor the name of a part: words about something to be written.
+    if !is_path && query::parts_at(store, target)?.is_empty() {
+        let near = near::near(
+            store,
+            &near::Ask {
+                task: Some(target.to_string()),
+                ..Default::default()
+            },
+        )?;
+        return Ok(ContextPack {
+            target: target.to_string(),
+            is_path,
+            parts: near.iter().map(|n| n.hit.clone()).collect(),
+            findings: Vec::new(),
+            findings_from: FindingsFrom::Skipped,
+            open_total: 0,
+            top: None,
+            near,
+        });
+    }
     let mut open = audit(store, None, None)?;
     open.retain(|f| f.waived.is_none());
     let open_total = open.len();
@@ -1421,12 +1446,16 @@ pub fn context_pack(store: &Store, target: &str) -> Result<ContextPack> {
         findings_from,
         open_total,
         top,
+        near: Vec::new(),
     })
 }
 
 /// The pack as text, ending in one next step.
 pub fn context(store: &Store, target: &str) -> Result<String> {
     let pack = context_pack(store, target)?;
+    if pack.findings_from == FindingsFrom::Skipped {
+        return Ok(near::lines(&pack.target, &pack.near));
+    }
     let (target, shown, open) = (&pack.target, &pack.findings, pack.open_total);
     let mut out = String::new();
     let rules = RULES

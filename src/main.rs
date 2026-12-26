@@ -167,12 +167,31 @@ enum Cmd {
         #[arg(long, conflicts_with = "page")]
         json: bool,
     },
-    /// Compact task or path context: rules, matching parts and relevant open findings.
+    /// A path or part name: rules, matching parts and open findings. A task in plain words: the closest existing
+    /// parts. With `--task` or `--name` it only reads the index, fast enough to ask before a write.
     Context {
         target: Vec<String>,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
+        /// What is about to be written, in plain words.
+        #[arg(long, conflicts_with = "target")]
+        task: Option<String>,
+        /// The name of a function about to be written; repeatable.
+        #[arg(long, conflicts_with = "target")]
+        name: Vec<String>,
+        /// The repo you work in: its parts rank higher.
+        #[arg(long, conflicts_with = "target")]
+        repo: Option<String>,
+        /// The file being written, absolute or relative to `--repo`.
+        #[arg(long, conflicts_with = "target")]
+        path: Option<PathBuf>,
+        /// Only parts of this language; taken from `--path` when not given.
+        #[arg(long, conflicts_with = "target")]
+        lang: Option<String>,
+        /// The new text is on stdin, for the practices that look at it.
+        #[arg(long, conflicts_with = "target")]
+        code_stdin: bool,
     },
     /// Add, list, show or close a bug record linked to paths, findings and proofs.
     Bug {
@@ -974,6 +993,33 @@ fn check(cli: &Cli, request: &brickyard::check::Request, json: bool) -> Result<(
     Ok(())
 }
 
+/// `context` asked about something not yet written; the exit code says whether the index was looked at.
+fn ahead(cli: &Cli, request: &brickyard::near::Request, json: bool) -> Result<()> {
+    let manifest = cli
+        .manifest
+        .clone()
+        .or_else(|| std::env::var_os("BRICKYARD_MANIFEST").map(PathBuf::from));
+    let report = match brickyard::store::resolve_roots(&cli.root, manifest.as_deref()) {
+        Ok(roots) => {
+            let db = cli
+                .db
+                .clone()
+                .unwrap_or_else(|| brickyard::store::default_db_roots(&roots));
+            brickyard::near::run(brickyard::near::Places { roots, db }, request)
+        }
+        Err(e) => brickyard::near::Report::failed(format!("{e:#}")),
+    };
+    if json {
+        println!("{}", serde_json::to_string(&report)?);
+    } else {
+        print!("{}", brickyard::near::report_lines(&report));
+    }
+    if report.not_checked.is_some() {
+        std::process::exit(3);
+    }
+    Ok(())
+}
+
 fn twins(
     cli: &Cli,
     file: &std::path::Path,
@@ -1029,6 +1075,46 @@ fn main() -> Result<()> {
         let (report, ok) = brickyard::doctor::report(&root, cli.db.as_deref(), facts.as_deref());
         print!("{report}");
         std::process::exit(if ok { 0 } else { 1 });
+    }
+    if let Cmd::Context {
+        target,
+        json,
+        task,
+        name,
+        repo,
+        path,
+        lang,
+        code_stdin,
+    } = &cli.cmd
+    {
+        let flags = task.is_some() || !name.is_empty();
+        if !flags
+            && (target.is_empty()
+                || repo.is_some()
+                || path.is_some()
+                || lang.is_some()
+                || *code_stdin)
+        {
+            eprintln!("error: give a target, or --task or --name for what is about to be written");
+            std::process::exit(2);
+        }
+        if flags {
+            if *code_stdin {
+                // Read so that the writer of the pipe is not cut off; no practice looks at it yet.
+                std::io::copy(&mut std::io::stdin(), &mut std::io::sink())?;
+            }
+            let request = brickyard::near::Request {
+                ask: brickyard::near::Ask {
+                    task: task.clone(),
+                    names: name.clone(),
+                    repo: repo.clone(),
+                    file: None,
+                    lang: lang.clone(),
+                },
+                path: path.clone(),
+            };
+            return ahead(&cli, &request, *json);
+        }
     }
     // Before the store is opened: `check` reads the index as it is and writes only facts.
     if let Cmd::Check {
@@ -1332,9 +1418,9 @@ fn main() -> Result<()> {
         }
         Cmd::Map { target, .. } => brickyard::brief::map(&store, target.as_deref())?,
         Cmd::Rules => brickyard::codex::rules_text(&store),
-        Cmd::Context { target, json: true } => {
-            pretty(&brickyard::codex::context_pack(&store, &target.join(" "))?.json())?
-        }
+        Cmd::Context {
+            target, json: true, ..
+        } => pretty(&brickyard::codex::context_pack(&store, &target.join(" "))?.json())?,
         Cmd::Context { target, .. } => brickyard::codex::context(&store, &target.join(" "))?,
         Cmd::Bug { cmd } => match cmd {
             BugCmd::Add {

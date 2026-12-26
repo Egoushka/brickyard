@@ -16,6 +16,7 @@ pub mod graph;
 pub mod languages;
 pub mod lookup;
 pub mod mcp;
+pub mod near;
 pub mod parse;
 pub mod proof;
 pub mod query;
