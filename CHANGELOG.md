@@ -19,6 +19,7 @@
 - **version and docs:** `--version` adds the commit it was built from; the guide says that releases exist and for which platforms
 - **README commands are checked:** every command in the README runs against the build (`cargo test`) and against the latest release (`readme-release` workflow)
 - **accented style names:** `.créer` or `--côté` in a style sheet is one name to the `design` commands, also in a UTF-8 file
+- **a release waits for CI:** the release workflow first checks that the commit is on `main` and that `ci` and both Debian jobs succeeded on it, and stops otherwise; if it was tagged while they ran, run the release again after
 - **no default board command:** `notify` runs only the command in `BRICKYARD_BOARD_CMD`, and says so when it is unset; before, it ran `wh board add`
 - **help text:** every command and argument has a description; server instructions no longer assume one setup
 - **what is indexed:** `index`, `doctor` and the first answer say when a `repos.toml` above the current repo replaces it, and `index`, `find` and `dups` say "nothing indexed" on an index with no code
