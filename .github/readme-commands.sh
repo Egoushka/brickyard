@@ -157,6 +157,8 @@ done <"$work/commands"
 git init -q
 git add -A
 git -c user.name=readme -c user.email=readme@example.com commit -qm fixture
+# `check --base origin/main` asks for a commit to compare with.
+git update-ref refs/remotes/origin/main HEAD
 
 awk '/^Not in the latest release yet:/{f = 1} f && /^$/{exit} f' "$readme" | tr '\n' ' ' |
   awk -F '`' '{ for (i = 2; i <= NF; i += 2) print $i }' >"$work/ahead"
@@ -228,6 +230,11 @@ while IFS=$tab read -r how line; do
       case ${1:-} in references | languages) set -- "$@" --help ;; esac
     fi
     "$BIN" "$@" </dev/null >"$work/out" 2>&1 || ok=no
+    # Inline code may end in a flag to name it, without its value: the command then has to know the flag.
+    if [ $ok = no ] && [ "$how" = span ]; then
+      eval "last=\${$#}"
+      case $last in --*) ! grep -q "a value is required for '$last " "$work/out" || ok=yes ;; esac
+    fi
   fi
   if [ "$released" = yes ] && listed_ahead "$words"; then
     if [ $ok = yes ]; then

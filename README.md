@@ -30,6 +30,8 @@ curl -fsSL https://github.com/Egoushka/brickyard/releases/latest/download/instal
 
 The script picks the build for your OS and CPU, checks its sha256 and puts `brickyard` in `~/.local/bin` (`INSTALL_DIR` changes it). First run, in any repository: `brickyard index` then `brickyard find "parse config file"`.
 
+Not in the latest release yet: `text`, `callers`, `show NAME NAME` (several targets at once), `twins`, `check`, `references`, `languages`, `bug add`, `correlate`, `group`, `taste find`, `taste show` and `taste render`. A build from source, as in the Quickstart, has them.
+
 Something wrong? `brickyard doctor` prints a redacted report to paste into an issue. It sends nothing anywhere.
 
 ## Quickstart
@@ -104,7 +106,7 @@ one repo and `brickyard show repo:path:line` takes the same prefix.
   built-in languages: a file of another, or one named as secret, is answered `not checked`, and so are candidates it
   could not compare, with their count and the reason, and a file in no repo of the store. A candidate that was
   deleted, moved or renamed since the index was written is left out, because the function is no longer there.
-- **Checks a change before it lands.** `brickyard check --dir . --base origin/main` reads the diff (commits, the
+- **Checks a change before it lands.** `brickyard check --dir . --base origin/main --at ship` reads the diff (commits, the
   worktree and untracked files; `--head REV` for a commit) and names, for the added lines only, functions that copy an
   existing one, same-shape copies the change left untouched, and weak tests (from `agent-checks`, when it is
   installed; it is killed after 10 s, `BRICKYARD_AGENT_CHECKS_SECONDS`). It warns and never fails a build: exit 0
