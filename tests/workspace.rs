@@ -598,3 +598,63 @@ fn show_of_a_file_that_cannot_be_read_says_so() {
         "{said}"
     );
 }
+
+#[test]
+fn a_manifest_named_by_a_relative_path_still_leaves_the_employer_folder_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let base = dir.path().join("c");
+    workspace(&base);
+    let m = base.join("repos.toml");
+    let rows = std::fs::read_to_string(&m).unwrap();
+    write(
+        &m,
+        &format!("[workspace]\nremote = \"https://example.test/me/base.git\"\n\n{rows}"),
+    );
+    for manifest in ["c/repos.toml", "c/personal/../repos.toml"] {
+        let found = run(
+            dir.path(),
+            state.path(),
+            &["--manifest", manifest, "find", "employer secret helper"],
+        );
+        assert!(!found.contains("employer_secret_helper"), "{found}");
+    }
+    // One store, however the manifest is named: what was indexed by one name is found by the other.
+    let found = run(
+        dir.path(),
+        state.path(),
+        &[
+            "--manifest",
+            m.to_str().unwrap(),
+            "--no-refresh",
+            "find",
+            "send password reset",
+        ],
+    );
+    assert!(found.contains("send_password_reset"), "{found}");
+}
+
+#[test]
+fn a_row_that_holds_the_employer_folder_is_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let base = dir.path().join("c");
+    workspace(&base);
+    let m = base.join("repos.toml");
+    let rows = std::fs::read_to_string(&m).unwrap();
+    let holding: String = [("itself", "."), ("empty", ""), ("above", "..")]
+        .iter()
+        .map(|(name, path)| {
+            format!("[[repo]]\nname = \"{name}\"\npath = \"{path}\"\nkind = \"personal\"\nstatus = \"active\"\n")
+        })
+        .collect();
+    write(&m, &format!("{rows}{holding}"));
+
+    let found = run(&base, state.path(), &["find", "employer secret helper"]);
+    assert!(!found.contains("employer_secret_helper"), "{found}");
+    let map = run(&base, state.path(), &["map"]);
+    for name in ["itself", "empty", "above"] {
+        assert!(!map.contains(&format!("repo {name} ")), "{map}");
+    }
+    assert!(map.contains("repo alpha files 1 "), "{map}");
+}
