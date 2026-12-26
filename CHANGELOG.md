@@ -4,7 +4,8 @@
 ## Unreleased (2026-12-20)
 
 ### Changed
-- **files that are not UTF-8:** a Latin-1 name is read whole (`café`, not `caf`) by `find`, `show`, `callers` and `text`, with its signature
+- **files that are not UTF-8:** a Latin-1 name is read whole (`café`, not `caf`) by `find`, `show`, `callers`, `text` and `design`, with its signature; the constants in a file outline read the same way
+- **indexes from an earlier build:** the next refresh reads every file again, once, when what is read out of a file has changed; no file needs touching, no database needs deleting, and bugs, waivers, claims, groups and the ledger stay
 - **Linux builds on older systems:** release builds are made on Ubuntu 22.04, so Debian 12 no longer prints a `GLIBC_2.39` warning on every command
 - **map on a large repo:** an answer longer than one page shows folders with their file and part counts and the command for the rest; `--all` and `--json` keep everything, and MCP `page` returns one page of it
 - **a very large map asks first:** `map --all` or `--json` that would pass 50 MB prints nothing, names the expected size and asks for `--large`; on a repo of 21,800 files it is 7.8 GB
@@ -17,6 +18,7 @@
 - **third-party notices:** `THIRD-PARTY-NOTICES.md` holds the licence texts of everything linked into a release build
 - **version and docs:** `--version` adds the commit it was built from; the guide says that releases exist and for which platforms
 - **README commands are checked:** every command in the README runs against the build (`cargo test`) and against the latest release (`readme-release` workflow)
+- **accented style names:** `.créer` or `--côté` in a style sheet is one name to the `design` commands, also in a UTF-8 file
 - **a release waits for CI:** the release workflow first checks that the commit is on `main` and that `ci` and both Debian jobs succeeded on it, and stops otherwise; if it was tagged while they ran, run the release again after
 - **no default board command:** `notify` runs only the command in `BRICKYARD_BOARD_CMD`, and says so when it is unset; before, it ran `wh board add`
 - **help text:** every command and argument has a description; server instructions no longer assume one setup
