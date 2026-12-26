@@ -28,3 +28,30 @@ jobs:
         run: cargo run --release --example reindex_bench
       - name: A2 find recall ratchet
         run: cargo run --release -- --root . eval eval/labels.toml --baseline eval/baseline.json
+
+  # The release is built on these runners (release.yml). A newer C library here would show up on an older system.
+  debian:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - run: cargo build --release --locked
+      - name: The program starts on Debian 12 and prints nothing but its version
+        run: |
+          # Pulled first: the pull's progress lines must not count as output of the program.
+          docker pull --quiet debian:12
+          status=0
+          out=$(docker run --rm -v "$PWD/target/release:/app:ro" debian:12 /app/brickyard --version 2>&1) || status=$?
+          printf '%s\n' "$out"
+          [ "$status" = 0 ]
+          [ "$(printf '%s\n' "$out" | wc -l)" = 1 ]
+          case "$out" in "brickyard "*) ;; *) exit 1 ;; esac
