@@ -395,8 +395,10 @@ pub fn plan(
                     if !scope_matches(store, target, repo, path) {
                         continue;
                     }
-                    let edges = crate::graph::edges(store, repo)?;
                     let anchor = format!("{path}::{qname}");
+                    let edges = crate::graph::edges_where(store, repo, |kind, _, to| {
+                        kind != "imports" && to == anchor
+                    })?;
                     let callers: i64 = edges
                         .iter()
                         .filter(|e| {

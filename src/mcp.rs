@@ -142,8 +142,8 @@ pub struct ShowArgs {
 pub struct MapArgs {
     /// A repo name, `repo:path/prefix` or a path prefix; omit to list the repos.
     target: Option<String>,
-    /// Every module, unit and edge, however long; without it a long map shows folders and counts.
-    all: Option<bool>,
+    /// Which page of the whole listing (from 1); without it a long map shows folders and counts.
+    page: Option<usize>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1554,7 +1554,10 @@ impl Server {
         let worktree = self.worktree(&mut named, &mut None, true);
         self.read(worktree, &[target.as_deref().unwrap_or("")], |s| {
             s.refresh()?;
-            crate::brief::map(s, target.as_deref(), a.all.unwrap_or(false))
+            match a.page {
+                Some(page) => crate::brief::map_page(s, target.as_deref(), page),
+                None => crate::brief::map(s, target.as_deref()),
+            }
         })
     }
 

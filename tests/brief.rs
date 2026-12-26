@@ -43,7 +43,7 @@ fn a_long_map_shows_folders_and_how_to_go_deeper() {
     let d = tempfile::tempdir().unwrap();
     repo(d.path());
     let first = run(d.path(), &["map"]);
-    assert!(first.len() <= 10_000, "{}", first.len());
+    assert!(first.len() <= 8_000, "{}", first.len());
     assert!(
         first.starts_with("files 300, parts 300, modules "),
         "{first}"
@@ -54,7 +54,46 @@ fn a_long_map_shows_folders_and_how_to_go_deeper() {
     let folder = run(d.path(), &["map", "a"]);
     assert!(folder.contains("  unit a/f149.py  parts 1"), "{folder}");
     let all = run(d.path(), &["map", "--all"]);
-    assert!(all.len() > 10_000);
+    assert!(all.len() > 8_000);
     assert!(all.contains("  unit b/f149.py  parts 1"));
     assert_eq!(json(d.path(), &["map", "--json"])[0]["files"], 300);
+    // Pages of the whole listing, each within one page, together the listing itself.
+    let store = brickyard::store::Store::open(d.path(), Some(&d.path().join(".by.db"))).unwrap();
+    let mut listed = String::new();
+    for page in 1.. {
+        let text = brickyard::brief::map_page(&store, None, page).unwrap();
+        assert!(text.len() <= 8_000, "page {page}: {}", text.len());
+        let (body, last) = text.trim_end().rsplit_once('\n').unwrap();
+        listed.push_str(body);
+        listed.push('\n');
+        if !last.contains("more follows") {
+            assert!(last.ends_with(", the last"), "{last}");
+            break;
+        }
+    }
+    assert_eq!(listed, all);
+    assert!(
+        brickyard::brief::map_page(&store, None, 10_000)
+            .unwrap()
+            .contains("there is no such page")
+    );
+}
+
+#[test]
+fn a_reader_that_stops_early_ends_the_listing_quietly() {
+    let d = tempfile::tempdir().unwrap();
+    repo(d.path());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_brickyard"))
+        .args(["--root", d.path().to_str().unwrap(), "--db"])
+        .arg(d.path().join(".by.db"))
+        .args(["map", "--all"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(!said.contains("panicked"), "{said}");
 }

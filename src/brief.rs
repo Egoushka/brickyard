@@ -1,24 +1,50 @@
-//! The first answer of `map`: folders with their file and part counts, and the command for the rest. A map that
-//! fits is printed whole; `--all` (MCP `all`) and `--json` keep everything.
+//! The first answer of `map`: the whole map while it fits one page, else folders with their file and part counts
+//! and the command for the rest. `map --all` and `--json` write everything as it is made; MCP `page` returns one
+//! page of it. None of them holds the whole listing: on 2,000 files it was 140 MB.
 
+use crate::budget::PAGE;
 use crate::store::Store;
 use anyhow::Result;
 use std::collections::BTreeMap;
 use std::fmt::Write;
-
-/// Characters a first answer holds. On two public repos of 82 and 254 files `map` printed 344,569 and 1,335,712
-/// characters. 10,000 is the target for a first answer: what a person or an agent reads before choosing where to
-/// look.
-pub const FIRST: usize = 10_000;
+use std::io;
 
 /// Room left for the closing lines that say what was not printed.
 const TAIL: usize = 300;
 
+/// Takes what fits and then fails, which stops whatever is writing.
+struct Capped {
+    kept: Vec<u8>,
+    full: bool,
+}
+
+impl io::Write for Capped {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let room = PAGE - self.kept.len();
+        if buf.len() > room {
+            self.full = true;
+            self.kept.extend_from_slice(&buf[..room]);
+            return Err(io::Error::other("one page is full"));
+        }
+        self.kept.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// `map`: the whole map while it fits, else folders with their file and part counts, one level below the target.
-pub fn map(store: &Store, target: Option<&str>, all: bool) -> Result<String> {
-    let full = crate::graph::map(store, target)?;
-    if all || full.len() <= FIRST {
-        return Ok(full);
+pub fn map(store: &Store, target: Option<&str>) -> Result<String> {
+    let mut first = Capped {
+        kept: Vec::new(),
+        full: false,
+    };
+    let written = crate::graph::map_to(store, target, &mut first);
+    if !first.full {
+        written?;
+        return Ok(String::from_utf8(first.kept)?);
     }
     let one_file = match target {
         Some(t) => crate::lookup::files_named(store, t)?.len() == 1,
@@ -26,30 +52,105 @@ pub fn map(store: &Store, target: Option<&str>, all: bool) -> Result<String> {
     };
     match crate::graph::map_scope(store, target) {
         Some((repos, prefix)) if !one_file => folders(store, &repos, &prefix),
-        _ => Ok(clipped(&full, target)),
+        _ => Ok(clipped(&first.kept, target)),
     }
 }
 
 /// The lines that fit, for a map that has no folders to summarise (one file, or a long list of repos).
-fn clipped(full: &str, target: Option<&str>) -> String {
-    let mut out = String::new();
-    let mut lines = full.split_inclusive('\n');
-    let mut left = 0;
-    for line in lines.by_ref() {
-        if out.len() + line.len() > FIRST - TAIL {
-            left = 1;
-            break;
-        }
-        out.push_str(line);
-    }
-    left += lines.count();
+fn clipped(start: &[u8], target: Option<&str>) -> String {
+    let fits = &start[..start.len().min(PAGE - TAIL)];
+    let end = fits.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    let mut out = String::from_utf8_lossy(&fits[..end]).into_owned();
     let at = target.map(|t| format!(" {}", crate::budget::quoted(t)));
     let _ = writeln!(
         out,
-        "not printed: {left} lines. `brickyard map{} --all` (MCP `all`) prints everything",
+        "cut here: `brickyard map{} --all` (MCP `page`) has the rest",
         at.unwrap_or_default()
     );
     out
+}
+
+/// Page `page` (from 1) of the whole listing, cut between lines. Work stops when the next page begins.
+pub fn map_page(store: &Store, target: Option<&str>, page: usize) -> Result<String> {
+    let mut pager = Pager {
+        wanted: page.max(1),
+        at: 1,
+        used: 0,
+        line: Vec::new(),
+        kept: Vec::new(),
+        more: false,
+    };
+    let written = crate::graph::map_to(store, target, &mut pager);
+    if !pager.more {
+        written?;
+        pager.place();
+    }
+    let Pager {
+        wanted,
+        at,
+        kept,
+        more,
+        ..
+    } = pager;
+    let mut out = String::from_utf8_lossy(&kept).into_owned();
+    if more {
+        let _ = writeln!(out, "page {wanted}; more follows: page {}", wanted + 1);
+    } else if wanted > at {
+        let _ = writeln!(
+            out,
+            "page {wanted}: there is no such page, the last is {at}"
+        );
+    } else if wanted > 1 {
+        let _ = writeln!(out, "page {wanted}, the last");
+    }
+    Ok(out)
+}
+
+struct Pager {
+    wanted: usize,
+    at: usize,
+    used: usize,
+    line: Vec<u8>,
+    kept: Vec<u8>,
+    more: bool,
+}
+
+impl Pager {
+    /// Puts the finished line on its page.
+    fn place(&mut self) {
+        if self.line.is_empty() {
+            return;
+        }
+        if self.used > 0 && self.used + self.line.len() > PAGE - TAIL {
+            self.at += 1;
+            self.used = 0;
+        }
+        self.used += self.line.len();
+        if self.at == self.wanted {
+            self.kept.extend_from_slice(&self.line);
+        }
+        self.line.clear();
+    }
+}
+
+impl io::Write for Pager {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        for part in buf.split_inclusive(|&b| b == b'\n') {
+            self.line.extend_from_slice(part);
+            if part.ends_with(b"\n") {
+                self.place();
+                if self.at > self.wanted {
+                    self.more = true;
+                    return Err(io::Error::other("the page is complete"));
+                }
+            }
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -80,7 +181,7 @@ fn folders(store: &Store, repos: &[String], prefix: &str) -> Result<String> {
         if files.is_empty() {
             continue;
         }
-        if out.len() >= FIRST - TAIL * 2 {
+        if out.len() >= PAGE - TAIL * 2 {
             skipped += 1;
             continue;
         }
@@ -112,7 +213,7 @@ fn folders(store: &Store, repos: &[String], prefix: &str) -> Result<String> {
     };
     let _ = writeln!(
         out,
-        "deeper: `brickyard map {at}` opens a folder or file listed here; `brickyard map --all` (MCP `all`) prints every module, unit and edge"
+        "deeper: `brickyard map {at}` opens a folder or file listed here; `brickyard map --all` (MCP `page`) prints every module, unit and edge"
     );
     Ok(out)
 }
@@ -160,7 +261,7 @@ fn level(files: &[(String, usize)], prefix: &str, out: &mut String) {
     let total = dirs.len() + here.len();
     let mut shown = 0;
     for row in rows {
-        if out.len() + row.len() > FIRST - TAIL {
+        if out.len() + row.len() > PAGE - TAIL {
             break;
         }
         out.push_str(&row);

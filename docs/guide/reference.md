@@ -114,7 +114,7 @@ brickyard show AT... [--ref REF] [--findings] [--json]
 brickyard map [TARGET] [--all]
 ```
 
-`map` shows the modules, files and classes of a repo and the imports, calls and tests edges between them. It prints the whole answer while it fits in 10,000 characters. A longer one shows the folders and files one level below the target with their counts (`brickyard map PATH` opens one). `--all` prints everything, and so does `--json`. The MCP tool does the same, with `all: true`.
+`map` shows the modules, files and classes of a repo and the imports, calls and tests edges between them. It prints the whole answer while it fits one page of 8,000 characters. A longer one shows the folders and files one level below the target with their counts (`brickyard map PATH` opens one). `--all` prints everything, and so does `--json`; both write as they go and can be very large (140 MB on 2,000 files), since a call matched by name alone links to every part of that name. The MCP tool returns the same first answer, and with `page: N` page N of the whole listing.
 
 ### text
 

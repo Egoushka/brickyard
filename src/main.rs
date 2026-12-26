@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail};
 use brickyard::fresh::{self, Answer, Background};
 use brickyard::{query, references::References, store::Store};
 use clap::{Parser, Subcommand};
+use std::io::Write;
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -755,6 +756,23 @@ fn read_input(file: &std::path::Path, what: &str) -> Result<String> {
     }
 }
 
+/// Writes an answer to standard output as it is made. A reader that stops early (`| head`) ends it quietly.
+fn stream(write: impl FnOnce(&mut dyn Write) -> Result<()>) -> Result<()> {
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    match write(&mut out).and_then(|()| Ok(out.flush()?)) {
+        Err(e) if reader_left(&e) => Ok(()),
+        written => written,
+    }
+}
+
+fn reader_left(e: &anyhow::Error) -> bool {
+    let kind = match e.downcast_ref::<serde_json::Error>() {
+        Some(json) => json.io_error_kind(),
+        None => e.downcast_ref::<std::io::Error>().map(|io| io.kind()),
+    };
+    kind == Some(std::io::ErrorKind::BrokenPipe)
+}
+
 fn pretty(v: &impl serde::Serialize) -> Result<String> {
     Ok(serde_json::to_string_pretty(v)? + "\n")
 }
@@ -1286,17 +1304,32 @@ fn main() -> Result<()> {
             }
             let out = brickyard::change::run(&mut store, &req)?;
             print!("{}", out.text);
-            use std::io::Write;
             std::io::stdout().flush()?;
             if !out.ok {
                 std::process::exit(1);
             }
             return Ok(());
         }
-        Cmd::Map { target, json: true } => {
-            pretty(&brickyard::graph::map_json(&store, target.as_deref())?)?
+        Cmd::Map {
+            target, json: true, ..
+        } => {
+            let map = brickyard::graph::MapData {
+                store: &store,
+                target: target.as_deref(),
+            };
+            stream(|out| {
+                serde_json::to_writer_pretty(&mut *out, &map)?;
+                Ok(out.write_all(b"\n")?)
+            })?;
+            String::new()
         }
-        Cmd::Map { target, all, .. } => brickyard::brief::map(&store, target.as_deref(), all)?,
+        Cmd::Map {
+            target, all: true, ..
+        } => {
+            stream(|out| brickyard::graph::map_to(&store, target.as_deref(), out))?;
+            String::new()
+        }
+        Cmd::Map { target, .. } => brickyard::brief::map(&store, target.as_deref())?,
         Cmd::Rules => brickyard::codex::rules_text(&store),
         Cmd::Context { target, json: true } => {
             pretty(&brickyard::codex::context_pack(&store, &target.join(" "))?.json())?

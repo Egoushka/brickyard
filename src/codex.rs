@@ -327,7 +327,7 @@ pub fn audit(
             {
                 continue;
             }
-            edges_by_repo.insert(root.name.clone(), graph::edges(store, &root.name)?);
+            edges_by_repo.insert(root.name.clone(), graph::imports(store, &root.name)?);
         }
     }
     let mut findings = Vec::new();
@@ -548,7 +548,7 @@ fn check_untested(
     edges_by_repo: &BTreeMap<String, Vec<Edge>>,
 ) -> Result<Vec<Finding>> {
     let mut out = Vec::new();
-    for (repo, edges) in edges_by_repo {
+    for repo in edges_by_repo.keys() {
         let mut meta: HashMap<String, PartMeta> = HashMap::new();
         let mut st = store.conn.prepare(
             "SELECT f.path, p.name, p.qname, p.kind, p.start_line, p.end_line
@@ -574,29 +574,31 @@ fn check_untested(
             let (id, m) = row?;
             meta.entry(id).or_insert(m);
         }
-        let mut tested: HashSet<&str> = HashSet::new();
-        let mut callers: HashMap<&str, (usize, usize)> = HashMap::new();
-        for e in edges {
-            match e.kind {
-                "tests" => {
-                    tested.insert(e.to.as_str());
+        let mut tested: HashSet<String> = HashSet::new();
+        let mut callers: HashMap<String, (usize, usize)> = HashMap::new();
+        graph::each_call(store, repo, |kind, _, to, how| {
+            if kind == "tests" {
+                if !tested.contains(to) {
+                    tested.insert(to.to_string());
                 }
-                "calls" => {
-                    let entry = callers.entry(e.to.as_str()).or_default();
-                    if e.how == "exact" {
-                        entry.0 += 1;
-                    } else {
-                        entry.1 += 1;
-                    }
-                }
-                _ => {}
+                return;
             }
-        }
+            if !callers.contains_key(to) {
+                callers.insert(to.to_string(), (0, 0));
+            }
+            if let Some(count) = callers.get_mut(to) {
+                if how == "exact" {
+                    count.0 += 1;
+                } else {
+                    count.1 += 1;
+                }
+            }
+        })?;
         for (id, (exact, by_name)) in callers {
-            if tested.contains(id) {
+            if tested.contains(&id) {
                 continue;
             }
-            let Some(m) = meta.get(id) else { continue };
+            let Some(m) = meta.get(&id) else { continue };
             if graph::is_test(&m.path, &m.name, &m.qname) || !scope.matches(repo, &m.path) {
                 continue;
             }
