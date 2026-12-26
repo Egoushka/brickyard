@@ -96,6 +96,27 @@ brickyard dups
 
 If a command prints an error instead, see [Troubleshooting](troubleshooting.md).
 
+## What it writes, and what leaves your machine
+
+brickyard keeps everything it builds outside your repositories:
+
+- `$XDG_STATE_HOME/brickyard/` (default `~/.local/state/brickyard/`): the indexes, fetched grammars and the `references` store with its clones.
+- `$XDG_CONFIG_HOME/brickyard/` (default `~/.config/brickyard/`): only a `languages.toml` you write yourself.
+- With a `repos.toml`, one folder beside it, `.brickyard/`, for claims, waivers, bugs and other records that outlive an index.
+
+The commands that change code (`brickyard mcp` offers them to an agent) write to the files you name.
+
+Your code is not sent anywhere. The network is used only when you ask for something that is elsewhere: `references add` and `references update` download other people's repositories, and `languages fetch` downloads a grammar. `notify`, `proof` and campaigns run commands that you or your repository define, and those can do anything a command can.
+
+## Remove it
+
+```bash
+rm ~/.local/bin/brickyard                      # or the folder you gave INSTALL_DIR
+rm -r ~/.local/state/brickyard ~/.config/brickyard
+```
+
+Then delete `.brickyard/` beside your `repos.toml`, if you have one, and the `brickyard` entry in your MCP client.
+
 ## Next steps
 
 - Use brickyard from an agent: [MCP server](mcp.md).
