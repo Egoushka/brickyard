@@ -7,6 +7,7 @@
 - **files that are not UTF-8:** a Latin-1 name is read whole (`café`, not `caf`) by `find`, `show`, `callers`, `text` and `design`, with its signature; the constants in a file outline read the same way
 - **indexes from an earlier build:** the next refresh reads every file again, once, when what is read out of a file has changed; no file needs touching, no database needs deleting, and bugs, waivers, claims, groups and the ledger stay
 - **Linux builds on older systems:** release builds are made on Ubuntu 22.04, so Debian 12 no longer prints a `GLIBC_2.39` warning on every command
+- **find says when nothing matches:** when no part has more than a third of what was asked, rare words counting more, the answer starts with a line that says so; the closest parts still follow
 - **map on a large repo:** an answer longer than one page shows folders with their file and part counts and the command for the rest; `--all` and `--json` keep everything, and MCP `page` returns one page of it
 - **a very large map asks first:** `map --all` or `--json` that would pass 50 MB prints nothing, names the expected size and asks for `--large`; on a repo of 21,800 files it is 7.8 GB
 - **memory on a large repo:** `map`, `audit`, `campaign`, `triage` and the change tools no longer hold every edge between parts at once; on a repo of 22,000 files `map` took more than 26 GB and did not finish

@@ -4,9 +4,9 @@ use crate::budget;
 use crate::parse::split_words;
 use crate::store::Store;
 use anyhow::{Context, Result, bail};
-use rusqlite::params_from_iter;
+use rusqlite::{params, params_from_iter};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
 /// One code part. Serialized as is by every `--json` read command.
@@ -384,6 +384,53 @@ pub fn find(store: &Store, query: &str, opts: &FindOpts) -> Result<Vec<Hit>> {
     Ok(hits)
 }
 
+/// A part answers a query when it has more than this share of the query's weight, a rare word weighing more than a
+/// common one. Measured on 83 past queries (decisions.md, 2026-12-26).
+const FITS: f64 = 1.0 / 3.0;
+
+/// Whether every one of `hits` shares only a little of `query`: they are then the closest parts, not an answer.
+pub fn none_fits(store: &Store, query: &str, hits: &[Hit]) -> Result<bool> {
+    if hits.is_empty() {
+        return Ok(false);
+    }
+    let mut by_place = store.conn.prepare(
+        "SELECT p.id FROM parts p JOIN files f ON f.id = p.file_id
+         WHERE f.repo = ?1 AND f.path = ?2 AND p.start_line = ?3 AND p.name = ?4",
+    )?;
+    let mut ids = Vec::with_capacity(hits.len());
+    for h in hits {
+        let rows = by_place.query_map(params![h.repo, h.path, h.start_line, h.name], |r| {
+            r.get::<_, i64>(0)
+        })?;
+        for id in rows {
+            ids.push(id?.to_string());
+        }
+    }
+    let (table, _) = word_index(store)?;
+    let mut everywhere = store.conn.prepare(&format!(
+        "SELECT count(*) FROM {table} WHERE {table} MATCH ?1"
+    ))?;
+    let mut among = store.conn.prepare(&format!(
+        "SELECT rowid FROM {table} WHERE {table} MATCH ?1 AND rowid IN ({})",
+        ids.join(",")
+    ))?;
+    let parts = part_count(store)? as f64;
+    let words: BTreeSet<String> = searchable(query)?.into_iter().collect();
+    let mut asked = 0.0;
+    let mut shared: HashMap<i64, f64> = HashMap::new();
+    for word in words {
+        let forms = fts(&[word]);
+        let with = everywhere.query_row([&forms], |r| r.get::<_, i64>(0))? as f64;
+        // The weight BM25 gives a word, kept above zero for one that most parts have.
+        let weight = (1.0 + (parts - with + 0.5) / (with + 0.5)).ln();
+        asked += weight;
+        for id in among.query_map([&forms], |r| r.get::<_, i64>(0))? {
+            *shared.entry(id?).or_default() += weight;
+        }
+    }
+    Ok(shared.values().all(|s| *s <= FITS * asked))
+}
+
 /// The files a list of hits names.
 pub fn files_of(hits: &[Hit]) -> Vec<(String, String)> {
     hits.iter()
@@ -398,18 +445,21 @@ pub fn lines(hits: &[Hit]) -> String {
     hits.iter().map(|h| h.line() + "\n").collect()
 }
 
-/// What `find` prints: `lines`, one page of them at most unless a number was asked for.
-pub fn found(store: &Store, hits: &[Hit], opts: &FindOpts) -> Result<String> {
+const NOTHING_FITS: &str =
+    "nothing matches this well: each part below shares only a little of what was asked\n";
+
+/// What `find` prints: `lines`, one page of them at most unless a number was asked for. `weak` is `none_fits`.
+pub fn found(store: &Store, hits: &[Hit], opts: &FindOpts, weak: bool) -> Result<String> {
     if hits.is_empty()
         && let Some(why) = never_matches(store, opts)?
     {
         return Ok(why);
     }
+    let mut out = String::from(if weak { NOTHING_FITS } else { "" });
     let all = lines(hits);
-    if opts.limit.is_some() || all.len() <= budget::PAGE {
-        return Ok(all);
+    if opts.limit.is_some() || out.len() + all.len() <= budget::PAGE {
+        return Ok(out + &all);
     }
-    let mut out = String::new();
     let mut kept = 0;
     for line in all.lines() {
         if out.len() + line.len() >= budget::PAGE {
