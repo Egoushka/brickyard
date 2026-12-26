@@ -153,10 +153,13 @@ fn an_index_with_no_code_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("notes.txt"), "no code here\n").unwrap();
-    for args in [&["index"][..], &["dups"], &["find", "anything"]] {
+    for args in [&["index"][..], &["find", "anything"]] {
         let (out, err) = here(dir.path(), state.path(), args);
         assert!(out.contains("nothing indexed: "), "{args:?}: {out}{err}");
     }
+    // Nothing to compare is not a clean result: `dups` refuses.
+    let (out, err) = here(dir.path(), state.path(), &["dups"]);
+    assert!(err.contains("nothing is indexed in"), "{out}{err}");
     fs::write(dir.path().join("a.py"), "def one():\n    return 1\n").unwrap();
     let (out, _) = here(dir.path(), state.path(), &["find", "zzqqxx"]);
     assert!(out.starts_with("no match"), "{out}");

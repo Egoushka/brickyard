@@ -8,7 +8,9 @@ use std::process::Command;
 fn fixtures(dir: &Path) {
     for f in std::fs::read_dir("tests/fixtures").unwrap() {
         let f = f.unwrap();
-        std::fs::copy(f.path(), dir.join(f.file_name())).unwrap();
+        if f.file_type().unwrap().is_file() {
+            std::fs::copy(f.path(), dir.join(f.file_name())).unwrap();
+        }
     }
 }
 
