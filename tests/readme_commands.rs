@@ -45,7 +45,10 @@ fn a_readme_with_other_names_files_and_headings_is_checked() {
         "dups",
         "mcp",
     ] {
-        assert!(said.contains(&format!("ok: brickyard {command}\n")), "{said}");
+        assert!(
+            said.contains(&format!("ok: brickyard {command}\n")),
+            "{said}"
+        );
     }
 }
 
