@@ -1111,7 +1111,13 @@ fn ahead(cli: &Cli, request: &brickyard::near::Request, json: bool) -> Result<()
         .manifest
         .clone()
         .or_else(|| std::env::var_os("BRICKYARD_MANIFEST").map(PathBuf::from));
-    let report = match brickyard::store::resolve_roots(&cli.root, manifest.as_deref()) {
+    let roots = brickyard::store::resolve_roots(&cli.root, manifest.as_deref()).and_then(|roots| {
+        if cli.db.is_none() {
+            brickyard::store::require_state_home()?;
+        }
+        Ok(roots)
+    });
+    let report = match roots {
         Ok(roots) => {
             let db = cli
                 .db
@@ -1198,6 +1204,10 @@ fn main() -> Result<()> {
             std::env::var_os("BRICKYARD_REFERENCES").is_none_or(|d| d.is_empty())
         }
         Cmd::Taste { .. } | Cmd::Check { .. } => false,
+        // Asks inside `ahead`, so that no place for the index is "not checked" like any other reason.
+        Cmd::Context {
+            ref task, ref name, ..
+        } if task.is_some() || !name.is_empty() => false,
         _ => cli.db.is_none(),
     };
     if needs_state_home {

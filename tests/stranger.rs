@@ -94,6 +94,21 @@ fn with_no_home_doctor_says_so_and_makes_no_folder() {
     holds_only_the_app(dir.path());
 }
 
+/// A hook asks `context` before a write and reads 3 as "not checked".
+#[test]
+fn with_no_home_context_for_a_task_is_not_checked() {
+    let dir = one_function();
+    let mut c = brickyard(
+        dir.path(),
+        Path::new(""),
+        &["context", "--task", "parse a date"],
+    );
+    let o = c.env_remove("HOME").output().unwrap();
+    assert_eq!(o.status.code(), Some(3), "{}", said(&o));
+    assert!(said(&o).contains("HOME and XDG_STATE_HOME"), "{}", said(&o));
+    holds_only_the_app(dir.path());
+}
+
 #[test]
 fn index_names_a_folder_it_may_not_read() {
     let dir = repo(&[
