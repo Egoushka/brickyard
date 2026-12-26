@@ -999,7 +999,7 @@ pub fn answer(store: &Store, targets: &[String], options: &Options) -> Result<An
     }
     let mut out = answers.join("\n");
     if run.sourced && !options.findings && options.rev.is_none() {
-        out.push_str("codex findings not run: --findings (MCP findings) lists them\n");
+        out.push_str("code checks not run: --findings (MCP findings) runs them\n");
     }
     Ok(Answer {
         text: out,

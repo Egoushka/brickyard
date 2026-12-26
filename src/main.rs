@@ -23,7 +23,7 @@ struct Cli {
     #[arg(long, global = true)]
     db: Option<PathBuf>,
     /// Taste ledger file (default: workspace/taste/taste.toml in the current directory or above, or $BRICKYARD_TASTE_LEDGER).
-    #[arg(long, global = true)]
+    #[arg(long, global = true, hide = true)]
     ledger: Option<PathBuf>,
     /// Skip the refresh before answering.
     #[arg(long, global = true)]
@@ -126,6 +126,7 @@ enum Cmd {
     },
     /// Same-shape parts, most duplicated lines first.
     Dups {
+        /// Print every group, not one page of them.
         #[arg(long)]
         all: bool,
         /// Which page of a long answer to print.
@@ -1011,6 +1012,7 @@ fn languages(cmd: &LanguagesCmd) -> Result<()> {
     let (source, problems) = added::source();
     let mut failed = false;
     if let LanguagesCmd::Fetch { names } = cmd {
+        brickyard::store::require_state_home()?;
         for (name, got) in added::fetch(names)? {
             match got {
                 Ok(true) => println!("{name}: fetched, sample parses"),
@@ -1056,6 +1058,10 @@ fn check_places(cli: &Cli) -> Result<brickyard::check::Places> {
         .clone()
         .or_else(|| std::env::var_os("BRICKYARD_MANIFEST").map(PathBuf::from));
     let (roots, used) = brickyard::store::resolve(&cli.root, manifest.as_deref())?;
+    // Inside `check`, so that it answers "not checked" like any other reason it cannot look.
+    if cli.db.is_none() {
+        brickyard::store::require_state_home()?;
+    }
     let db = cli
         .db
         .clone()
@@ -1180,6 +1186,9 @@ fn main() -> Result<()> {
         );
         print!("{report}");
         std::process::exit(if ok { 0 } else { 1 });
+    }
+    if cli.db.is_none() && !matches!(cli.cmd, Cmd::Taste { .. } | Cmd::Check { .. }) {
+        brickyard::store::require_state_home()?;
     }
     if let Cmd::Context {
         target,
@@ -1341,6 +1350,7 @@ fn main() -> Result<()> {
             brickyard::fresh::background(&mut store)?;
         } else {
             println!("{}", store.refresh()?);
+            print!("{}", store.unread());
             if let Some(none) = brickyard::indexed::nothing(&store)? {
                 print!("{none}");
             }
@@ -1417,7 +1427,7 @@ fn main() -> Result<()> {
                     } else {
                         match brickyard::indexed::nothing(store)? {
                             Some(none) if hits.is_empty() => none,
-                            _ => query::lines(&hits),
+                            _ => query::found(store, &hits, &opts)?,
                         }
                     },
                     used: query::files_of(&hits),
@@ -1858,7 +1868,9 @@ fn main() -> Result<()> {
             baseline,
             write_baseline,
         } => {
-            let labels: query::Labels = toml::from_str(&std::fs::read_to_string(&labels)?)?;
+            let text = std::fs::read_to_string(&labels)
+                .with_context(|| format!("read {}", labels.display()))?;
+            let labels: query::Labels = toml::from_str(&text)?;
             let r = query::eval(&store, &labels)?;
             let line = serde_json::to_string(&r)?;
             println!("{line}");

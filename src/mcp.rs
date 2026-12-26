@@ -831,7 +831,7 @@ impl Server {
                 Ok(Answer {
                     text: match crate::indexed::nothing(s)? {
                         Some(none) if hits.is_empty() => none,
-                        _ => query::lines(&hits),
+                        _ => query::found(s, &hits, &opts)?,
                     },
                     used: query::files_of(&hits),
                     missed: hits.is_empty(),
@@ -1616,7 +1616,10 @@ impl Server {
         description = "Re-index changed files now and report counts. Other tools already refresh first.",
         input_schema = strict_empty_schema(), annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false))]
     async fn refresh(&self) -> String {
-        self.with(|s| Ok(format!("{}\n{}", s.refresh()?, query::stats(s)?)))
+        self.with(|s| {
+            let counts = s.refresh()?;
+            Ok(format!("{counts}\n{}{}", s.unread(), query::stats(s)?))
+        })
     }
 
     #[tool(
@@ -1764,6 +1767,10 @@ impl Server {
 impl ServerHandler for Server {
     fn get_info(&self) -> InitializeResult {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(rmcp::model::Implementation::new(
+                "brickyard",
+                env!("BRICKYARD_BUILD_VERSION"),
+            ))
             .with_instructions(crate::toolset::instructions(|t| {
                 self.tool_router.has_route(t)
             }))

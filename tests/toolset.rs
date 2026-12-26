@@ -6,6 +6,8 @@ use std::process::{Command, Stdio};
 
 struct Answers {
     instructions: String,
+    /// What the server calls itself.
+    server: Value,
     tools: Vec<String>,
     /// The reply to a call of `map`.
     map: Value,
@@ -58,6 +60,7 @@ fn ask(args: &[&str]) -> Answers {
         .collect();
     tools.sort();
     Answers {
+        server: init["result"]["serverInfo"].clone(),
         instructions: init["result"]["instructions"].as_str().unwrap().into(),
         tools,
         map,
@@ -107,5 +110,23 @@ fn an_unknown_group_lists_the_valid_ones() {
     assert!(
         err.contains("nope") && err.contains("core, read, write"),
         "{err}"
+    );
+}
+
+#[test]
+fn the_server_names_itself_and_speaks_of_your_code() {
+    let answers = ask(&[]);
+    assert_eq!(answers.server["name"], "brickyard");
+    let version = answers.server["version"].as_str().unwrap();
+    assert!(version.starts_with(env!("CARGO_PKG_VERSION")), "{version}");
+    assert!(
+        answers.instructions.contains("in your repositories"),
+        "{}",
+        answers.instructions
+    );
+    assert!(
+        !answers.instructions.contains("codex"),
+        "{}",
+        answers.instructions
     );
 }

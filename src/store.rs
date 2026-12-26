@@ -221,12 +221,27 @@ fn add_missing(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// `$XDG_STATE_HOME`, else `$HOME/.local/state`. An empty variable counts as unset.
+fn state_home() -> Option<PathBuf> {
+    let set = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+    set("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| set("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+}
+
+/// Refuses to run with no place for the index: it would land in the current folder, often the repo itself.
+pub fn require_state_home() -> Result<()> {
+    if state_home().is_none() {
+        anyhow::bail!(
+            "nowhere to keep the index: HOME and XDG_STATE_HOME are both unset. Set one of them, or pass --db FILE"
+        );
+    }
+    Ok(())
+}
+
 /// Default store location: `$XDG_STATE_HOME/brickyard/<hash of root>.db`.
 pub fn default_db(root: &Path) -> PathBuf {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
-        .unwrap_or_else(|| PathBuf::from("."));
+    let base = state_home().unwrap_or_else(|| PathBuf::from("."));
     let key = blake3::hash(root.to_string_lossy().as_bytes()).to_hex();
     base.join("brickyard").join(format!("{}.db", &key[..16]))
 }
@@ -893,6 +908,7 @@ pub(crate) fn refusal(e: &ignore::Error, root: &Path) -> Option<String> {
 pub(crate) fn could_not_read<'a>(paths: impl Iterator<Item = (&'a str, &'a str)>) -> String {
     let named: std::collections::BTreeSet<String> = paths
         .map(|(repo, rel)| match (repo, rel) {
+            ("", "") => "the repo folder".to_string(),
             (repo, "") => repo.to_string(),
             (repo, rel) => crate::lookup::place(repo, rel),
         })
@@ -1012,7 +1028,8 @@ impl Store {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| default_db_roots(&roots));
         if let Some(dir) = db.parent() {
-            std::fs::create_dir_all(dir)?;
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("create the index folder {}", dir.display()))?;
         }
         let facts_path = facts.unwrap_or_else(|| crate::facts::beside_index(&db));
         let conn = Connection::open(&db).with_context(|| format!("open {}", db.display()))?;
@@ -1548,6 +1565,11 @@ impl Store {
             return Err(e);
         }
         Ok(roots)
+    }
+
+    /// The line naming what the last refresh was not allowed to read, or nothing.
+    pub fn unread(&self) -> String {
+        could_not_read(self.refused.iter().map(|(r, p)| (r.as_str(), p.as_str())))
     }
 
     /// Bring the store in line with the files on disk; only changed files are reparsed.

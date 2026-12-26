@@ -1,5 +1,6 @@
 //! Read side: find, show, dups, stats, eval. Output is one line per part to keep agent context small.
 
+use crate::budget;
 use crate::parse::split_words;
 use crate::store::Store;
 use anyhow::{Context, Result, bail};
@@ -395,6 +396,65 @@ pub fn lines(hits: &[Hit]) -> String {
         return "no match\n".into();
     }
     hits.iter().map(|h| h.line() + "\n").collect()
+}
+
+/// What `find` prints: `lines`, one page of them at most unless a number was asked for.
+pub fn found(store: &Store, hits: &[Hit], opts: &FindOpts) -> Result<String> {
+    if hits.is_empty() {
+        if let Some(why) = never_matches(store, opts)? {
+            return Ok(why);
+        }
+    }
+    let all = lines(hits);
+    if opts.limit.is_some() || all.len() <= budget::PAGE {
+        return Ok(all);
+    }
+    let mut out = String::new();
+    let mut kept = 0;
+    for line in all.lines() {
+        if out.len() + line.len() >= budget::PAGE {
+            break;
+        }
+        out += line;
+        out.push('\n');
+        kept += 1;
+    }
+    let _ = writeln!(
+        out,
+        "{} more: pass --limit (MCP limit) for them",
+        hits.len() - kept
+    );
+    Ok(out)
+}
+
+/// The line for a kind or language filter that no part of the index has.
+fn never_matches(store: &Store, opts: &FindOpts) -> Result<Option<String>> {
+    let filters = [
+        (
+            "kind",
+            "SELECT DISTINCT kind FROM parts ORDER BY 1",
+            &opts.kind,
+        ),
+        (
+            "language",
+            "SELECT DISTINCT lang FROM parts ORDER BY 1",
+            &opts.lang,
+        ),
+    ];
+    for (what, sql, wanted) in filters {
+        let Some(wanted) = wanted else { continue };
+        let mut query = store.conn.prepare(sql)?;
+        let held = query
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if !held.is_empty() && !held.contains(wanted) {
+            return Ok(Some(format!(
+                "no match: no part of {what} {wanted} is indexed; there are: {}\n",
+                held.join(", ")
+            )));
+        }
+    }
+    Ok(None)
 }
 
 /// One part answered by `show`: its source when it is the only match and the file still equals the index.

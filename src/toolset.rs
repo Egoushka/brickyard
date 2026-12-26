@@ -102,7 +102,7 @@ pub fn parse(spec: &str) -> Result<Toolset, String> {
 pub fn instructions(has: impl Fn(&str) -> bool) -> String {
     let all = |names: &[&str]| names.iter().all(|n| has(n));
     let mut out = String::from(
-        "brickyard: a database of the functions, methods and types in the indexed repos.",
+        "brickyard: a database of the functions, methods and types in your repositories.",
     );
     let mut say = |sentence: &str| {
         out.push(' ');
@@ -140,11 +140,9 @@ pub fn instructions(has: impl Fn(&str) -> bool) -> String {
         );
     }
     if all(&["rules", "audit", "context"]) {
-        say(
-            "Before changing code call rules (the built-in code checks, the codex) and audit or context.",
-        );
+        say("Before changing code call rules (the built-in code checks) and audit or context.");
     } else if has("audit") {
-        say("Before changing code call audit (the built-in code checks, the codex).");
+        say("Before changing code call audit (the built-in code checks).");
     }
     let writes: Vec<&str> = ["edit", "add", "replace", "rename", "delete", "move"]
         .into_iter()
@@ -166,7 +164,7 @@ pub fn instructions(has: impl Fn(&str) -> bool) -> String {
             "syntax errors and duplicate-shaped parts"
         };
         say(&format!(
-            "Change code through {names}, not hand edits (in a repo with more than one checkout pass `dir`, the absolute path of yours, or an absolute path): {they} {unsafe_moves}, and {answer} with changed parts, callers, tests, refreshed index and remaining codex findings."
+            "Change code through {names}, not hand edits (in a repo with more than one checkout pass `dir`, the absolute path of yours, or an absolute path): {they} {unsafe_moves}, and {answer} with changed parts, callers, tests, refreshed index and the check findings that remain."
         ));
     }
     if all(&["claim", "claims", "release", "ledger"]) {

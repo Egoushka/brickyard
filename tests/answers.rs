@@ -217,11 +217,11 @@ fn show_runs_the_codex_only_when_asked() {
     let dir = checkout();
     let out = run(dir.path(), &["show", "memStore.Put"]);
     assert!(
-        out.ends_with("codex findings not run: --findings (MCP findings) lists them\n"),
+        out.ends_with("code checks not run: --findings (MCP findings) runs them\n"),
         "{out}"
     );
     let asked = run(dir.path(), &["show", "memStore.Put", "--findings"]);
-    assert!(!asked.contains("codex findings not run"), "{asked}");
+    assert!(!asked.contains("code checks not run"), "{asked}");
 }
 
 #[test]

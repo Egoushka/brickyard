@@ -68,7 +68,7 @@ pub const RULES: &[Rule] = &[
         title: "same-shape parts exist more than once",
         severity: Severity::Preference,
         check: "shape_duplicates",
-        fix: "reuse one copy (brickyard show) or pass a receipt if they genuinely differ",
+        fix: "reuse one copy (brickyard show), or waive the finding with the reason they differ",
     },
     Rule {
         id: "proof.untested-callers",

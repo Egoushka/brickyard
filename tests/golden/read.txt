@@ -14,7 +14,7 @@ def retry_with_backoff(call, attempts):
             time.sleep(delay)
             delay *= 2
     return call()
-codex findings not run: --findings (MCP findings) lists them
+code checks not run: --findings (MCP findings) runs them
 $ show zzqqxx
 no part at zzqqxx
 $ dups --all
@@ -41,7 +41,7 @@ next: show billing.py:4 and reuse or extend it before writing a new one
 $ context billing.py
 codex rules: 7 — validity.syntax [invariant], reuse.duplicate-shape [preference], proof.untested-callers [preference], structure.import-cycle [policy], structure.layer-direction [policy], structure.boundary [policy], structure.entry-point [policy]
 context: path billing.py; 1 open finding(s) in scope, 1 open total
-  134f85414d20 [preference] reuse.duplicate-shape@v1 billing.py:16-18: fn invoice_total has the same shape as 1 other part(s) — 2 parts share shape; e.g. billing.py:21-23; brickyard dups | next: reuse one copy (brickyard show) or pass a receipt if they genuinely differ
+  134f85414d20 [preference] reuse.duplicate-shape@v1 billing.py:16-18: fn invoice_total has the same shape as 1 other part(s) — 2 parts share shape; e.g. billing.py:21-23; brickyard dups | next: reuse one copy (brickyard show), or waive the finding with the reason they differ
 next: fix it or record a waiver: brickyard waive 134f85414d20 --reason "..."
 $ design find button
 DESIGN.md:11 component components.button-primary.backgroundColor  {colors.live}
