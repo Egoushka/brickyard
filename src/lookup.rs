@@ -143,7 +143,7 @@ fn outline_of(at: &str, path: &str, src: &[u8]) -> Result<String> {
             // A function held by a variable has only the name for a signature; its first line has the arguments.
             let sig = match lines.get(p.start_line - 1) {
                 Some(line) if p.sig == p.name => {
-                    Cow::Owned(String::from_utf8_lossy(line).trim().to_string())
+                    Cow::Owned(parse::readable(line).trim().to_string())
                 }
                 _ => Cow::Borrowed(p.sig.as_str()),
             };
@@ -498,7 +498,7 @@ impl<'a> Show<'a> {
         if text::binary(&bytes) {
             return Ok(format!("{head}: binary, {} bytes\n", bytes.len()));
         }
-        let content = String::from_utf8_lossy(&bytes);
+        let content = parse::readable(&bytes);
         if self.withholds(repo, path) {
             return Ok(Self::withheld(&head, &content, want));
         }
@@ -517,7 +517,7 @@ impl<'a> Show<'a> {
                 });
                 match part {
                     Some(p) => {
-                        let body = String::from_utf8_lossy(&bytes[p.start_byte..p.end_byte]);
+                        let body = parse::readable(&bytes[p.start_byte..p.end_byte]);
                         writeln!(out, "{head}:{}-{}\n{body}", p.start_line, p.end_line)?;
                         self.sourced = true;
                         self.findings(&mut out, repo, path)?;
@@ -740,7 +740,7 @@ impl<'a> Show<'a> {
             "{head}:{}-{}\n{}",
             h.start_line,
             h.end_line,
-            String::from_utf8_lossy(body)
+            parse::readable(body)
         )?;
         self.sourced = true;
         self.findings(out, &h.repo, &h.path)
@@ -942,7 +942,7 @@ impl<'a> Show<'a> {
             for p in parse::parse_file(lang, &src).parts {
                 if p.name == name || p.qname == name || p.qname.ends_with(&suffix) {
                     let head = self.headed(repo, path);
-                    let body = String::from_utf8_lossy(&src[p.start_byte..p.end_byte]).into_owned();
+                    let body = parse::readable(&src[p.start_byte..p.end_byte]).into_owned();
                     found.push((
                         repo,
                         path,

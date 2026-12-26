@@ -238,6 +238,8 @@ fn a_latin_1_name_is_read_whole() {
         out.contains("def second(crème):\n    return café()"),
         "{out}"
     );
+    let out = ask(&["show", "old.py:6"]);
+    assert!(out.contains("return café()"), "{out}");
     let out = ask(&["callers", "café"]);
     assert!(out.contains("second"), "{out}");
     let out = ask(&["text", "crème"]);
