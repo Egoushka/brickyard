@@ -356,6 +356,16 @@ fn check_root(root: &Path) -> Check {
 
 fn check_store(root: &Path, db: Option<&Path>) -> Check {
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    // With no place for the index, say so; the default would be a folder made in the current one.
+    if db.is_none()
+        && let Err(e) = store::require_state_home()
+    {
+        return Check {
+            name: "index location",
+            ok: false,
+            detail: e.to_string(),
+        };
+    }
     let db = db
         .map(Path::to_path_buf)
         .unwrap_or_else(|| store::default_db(&root));

@@ -319,8 +319,9 @@ brickyard taste show ID [--json]
 brickyard taste render
 ```
 
-Queries and renders the structured taste ledger v1 (`brickyard.taste.v1`) from the authored seed in
-`workspace/taste/taste.toml`; it does not need the code index or SQLite. The schema and field meanings are in
+Queries and renders a taste ledger (`brickyard.taste.v1`): a file you write yourself, named by `--ledger PATH`,
+else `$BRICKYARD_TASTE_LEDGER`, else `workspace/taste/taste.toml` in the current directory or above. It does not
+need the code index or SQLite. The schema and field meanings are in
 [examples/taste/SCHEMA.md](../../examples/taste/SCHEMA.md).
 
 | Option | Meaning |

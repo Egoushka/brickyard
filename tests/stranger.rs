@@ -52,6 +52,48 @@ fn with_no_home_it_says_so_and_writes_nothing_into_the_repo() {
     assert_eq!(held, ["app.py"]);
 }
 
+fn holds_only_the_app(dir: &Path) {
+    let held: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(held, ["app.py"]);
+}
+
+/// `references` keeps its clones next to the default stores, so --db does not give it a place.
+#[test]
+fn with_no_home_references_refuses_even_with_a_database_file() {
+    let dir = one_function();
+    let other = one_function();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let db = elsewhere.path().join("index.db");
+    let args = [
+        "--db",
+        db.to_str().unwrap(),
+        "references",
+        "add",
+        other.path().to_str().unwrap(),
+    ];
+    let mut c = brickyard(dir.path(), Path::new(""), &args);
+    let o = c
+        .env_remove("HOME")
+        .env_remove("BRICKYARD_REFERENCES")
+        .output()
+        .unwrap();
+    assert!(!o.status.success(), "{}", said(&o));
+    assert!(said(&o).contains("HOME and XDG_STATE_HOME"), "{}", said(&o));
+    holds_only_the_app(dir.path());
+}
+
+#[test]
+fn with_no_home_doctor_says_so_and_makes_no_folder() {
+    let dir = one_function();
+    let mut c = brickyard(dir.path(), Path::new(""), &["doctor"]);
+    let o = c.env_remove("HOME").output().unwrap();
+    assert!(said(&o).contains("HOME and XDG_STATE_HOME"), "{}", said(&o));
+    holds_only_the_app(dir.path());
+}
+
 #[test]
 fn index_names_a_folder_it_may_not_read() {
     let dir = repo(&[

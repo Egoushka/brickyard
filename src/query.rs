@@ -400,10 +400,10 @@ pub fn lines(hits: &[Hit]) -> String {
 
 /// What `find` prints: `lines`, one page of them at most unless a number was asked for.
 pub fn found(store: &Store, hits: &[Hit], opts: &FindOpts) -> Result<String> {
-    if hits.is_empty() {
-        if let Some(why) = never_matches(store, opts)? {
-            return Ok(why);
-        }
+    if hits.is_empty()
+        && let Some(why) = never_matches(store, opts)?
+    {
+        return Ok(why);
     }
     let all = lines(hits);
     if opts.limit.is_some() || all.len() <= budget::PAGE {

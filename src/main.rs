@@ -1191,7 +1191,15 @@ fn main() -> Result<()> {
         print!("{report}");
         std::process::exit(if ok { 0 } else { 1 });
     }
-    if cli.db.is_none() && !matches!(cli.cmd, Cmd::Taste { .. } | Cmd::Check { .. }) {
+    let needs_state_home = match cli.cmd {
+        // `references` keeps its clones and index next to the default stores, whatever --db says.
+        Cmd::References { .. } => {
+            std::env::var_os("BRICKYARD_REFERENCES").is_none_or(|d| d.is_empty())
+        }
+        Cmd::Taste { .. } | Cmd::Check { .. } => false,
+        _ => cli.db.is_none(),
+    };
+    if needs_state_home {
         brickyard::store::require_state_home()?;
     }
     if let Cmd::Context {
