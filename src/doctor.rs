@@ -481,6 +481,8 @@ pub fn report(
     let root = roots.first().map_or(Path::new("."), PathBuf::as_path);
     // The index the other commands would open here, not the one of the current folder alone.
     let store_file = db.map(Path::to_path_buf).or_else(|| {
+        // None with no place for the index, so `check_store` says that.
+        store::require_state_home().ok()?;
         let found = store::resolve_roots(roots, manifest).ok()?;
         Some(store::default_db_roots(&found))
     });
