@@ -112,6 +112,11 @@ const MIGRATIONS: &[&str] = &[
        id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, base TEXT NOT NULL, head TEXT NOT NULL DEFAULT '',
        stage TEXT NOT NULL, branch TEXT NOT NULL DEFAULT '', files INTEGER NOT NULL, findings INTEGER NOT NULL,
        cpu_ms INTEGER NOT NULL, at INTEGER NOT NULL);",
+    // The newest answer per test file, as the repo's runner gave it (`results`).
+    "CREATE TABLE IF NOT EXISTS test_results(
+       repo TEXT NOT NULL, test TEXT NOT NULL, status TEXT NOT NULL, why TEXT NOT NULL DEFAULT '',
+       passed_at INTEGER, tests INTEGER, inputs TEXT NOT NULL DEFAULT '', cpu_s REAL,
+       tree TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL, PRIMARY KEY(repo, test));",
 ];
 
 /// Where the facts of the workspace a manifest describes are kept: beside it, so they are backed up with it and stay

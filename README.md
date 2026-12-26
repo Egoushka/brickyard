@@ -47,9 +47,9 @@ brickyard dups
 
 ### Use it from your coding agent
 
-`brickyard mcp` is an MCP server on stdio with 55 tools: code and design queries, checked change requests (`edit`,
+`brickyard mcp` is an MCP server on stdio with 56 tools: code and design queries, checked change requests (`edit`,
 `add`, `replace`, `rename`, `delete`, `move`), executable codex rules/audit/context/waivers, bug records, root-cause
-groups and deterministic correlation, imported external findings, per-test failures, coverage and git history, shared
+groups and deterministic correlation, imported external findings, per-test failures and results, coverage and git history, shared
 claims and ledger, proof-backed campaigns and board notifications, and read-only search of reference repositories. Every tool has truthful MCP annotations and rejects
 unknown input fields.
 This part needs an MCP client (Claude Code, Cursor and others). Point it at the repository you want answers about:

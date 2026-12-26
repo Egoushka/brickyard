@@ -383,6 +383,18 @@ pub struct TestsImportArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct TestResultArgs {
+    /// Test file, by path or name.
+    test: String,
+    /// Repo name in a workspace store.
+    repo: Option<String>,
+    /// Also list what its last pass read.
+    #[serde(default)]
+    reads: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CoverageImportArgs {
     /// LCOV or JSON line-coverage report.
     json: String,
@@ -1228,7 +1240,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Import per-test failures from JUnit XML or JSON so correlate can link failing tests to parts and bugs.",
+        description = "Import per-test failures from JUnit XML or JSON so correlate can link failing tests to parts and bugs; or a runner's `results` rows, read back with test_result.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1240,6 +1252,19 @@ impl Server {
         self.with_mentions(&[a.repo.as_deref().unwrap_or("")], |s| {
             crate::triage::import_test_failures(s, a.repo.as_deref(), &a.json)
         })
+    }
+
+    #[tool(
+        description = "One answer per test file: did it already pass, what did it read, what did it cost, why would it run again. From the report its runner imported (tests_import, `results` rows).",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn test_result(&self, Parameters(a): Parameters<TestResultArgs>) -> String {
+        self.with(|s| crate::results::answer(s, &a.test, a.repo.as_deref(), a.reads))
     }
 
     #[tool(

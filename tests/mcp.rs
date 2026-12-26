@@ -103,6 +103,7 @@ fn a3_initialize_list_and_call_find() {
             "replace",
             "rules",
             "show",
+            "test_result",
             "tests_import",
             "text",
             "waive"
@@ -137,6 +138,7 @@ fn a3_initialize_list_and_call_find() {
         "references_show",
         "rules",
         "show",
+        "test_result",
         "text",
     ];
     let destructive = [

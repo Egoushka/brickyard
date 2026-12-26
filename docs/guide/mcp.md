@@ -101,7 +101,8 @@ waivers.
 | `group_label` | `id` (required), `status` (required), `proof` | Label a group candidate/confirmed/rejected with an optional proof key; refuses a failed proof. |
 | `group_show` | `id` (required) | Show one group with status, proof and members. |
 | `group_list` | `status` | List root-cause groups by status. |
-| `tests_import` | `json` (required), `repo` | Import JUnit XML or JSON per-test failures. |
+| `tests_import` | `json` (required), `repo` | Import JUnit XML or JSON per-test failures, or a runner's `results` rows. |
+| `test_result` | `test` (required), `repo`, `reads` | Did a test already pass, what did it read and cost, why would it run again. |
 | `coverage_import` | `json` (required), `repo` | Import LCOV or JSON line coverage. |
 | `history_refresh` | `repo`, `limit` | Refresh git churn and co-change facts from local history. |
 | `correlate` | `target`, `repo`, `stack` | Correlate a bug, finding ID/prefix, indexed path/path prefix or raw stack trace text with exact parts, callers, tests, regression gaps, findings, duplicate-shape siblings, failing tests, coverage gaps, churn/co-change, ledger history, failed proofs, groups/suggestions and related bugs across clones. Never reads local files; `stack` is raw text. |
@@ -152,6 +153,6 @@ on the command line. These tools do not refresh, and every answer opens by sayin
 
 ## Check that it works
 
-Ask your client to list the server's tools. You should see 55 tools covering the groups above. A call to `find` returns
+Ask your client to list the server's tools. You should see 56 tools covering the groups above. A call to `find` returns
 lines like `path:start-end kind name  signature`; `rules` lists `validity.syntax [invariant]`. If the server does not
 start, see [Troubleshooting](troubleshooting.md).
