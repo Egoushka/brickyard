@@ -170,7 +170,7 @@ pub(crate) fn functions(lang: Lang, src: &[u8], wanted: impl Fn(&Part) -> bool) 
                 .any(|&(x, y)| x <= a && b <= y && (x, y) != (a, b));
             let mut f = Function {
                 words: BTreeSet::new(),
-                said: whole_words(&String::from_utf8_lossy(&src[a..b]))
+                said: whole_words(&crate::parse::readable(&src[a..b]))
                     .map(str::to_string)
                     .collect(),
                 taken: HashSet::new(),
@@ -492,7 +492,7 @@ fn alone(lang: Lang, part: &Candidate, text: &[u8]) -> Option<Function> {
             calls: Vec::new(),
         },
         words: BTreeSet::new(),
-        said: whole_words(&String::from_utf8_lossy(text))
+        said: whole_words(&crate::parse::readable(text))
             .map(str::to_string)
             .collect(),
         taken: HashSet::new(),
