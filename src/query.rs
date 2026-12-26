@@ -555,7 +555,7 @@ pub fn show_parts(store: &Store, at: &str, findings: bool) -> Result<Vec<Shown>>
             )?;
             match src.get(a as usize..b as usize) {
                 Some(span) if blake3::hash(&src).to_hex()[..32] == indexed => {
-                    let source = String::from_utf8_lossy(span).into_owned();
+                    let source = crate::parse::readable(span).into_owned();
                     if findings {
                         shown.open_findings = Some(match store.code_only {
                             true => Vec::new(),

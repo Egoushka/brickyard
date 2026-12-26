@@ -4,6 +4,7 @@
 ## Unreleased (2026-12-20)
 
 ### Changed
+- **files that are not UTF-8:** a Latin-1 name is read whole (`café`, not `caf`) by `find`, `show`, `callers` and `text`, with its signature
 - **Linux builds on older systems:** release builds are made on Ubuntu 22.04, so Debian 12 no longer prints a `GLIBC_2.39` warning on every command
 - **map on a large repo:** an answer longer than one page shows folders with their file and part counts and the command for the rest; `--all` and `--json` keep everything, and MCP `page` returns one page of it
 - **a very large map asks first:** `map --all` or `--json` that would pass 50 MB prints nothing, names the expected size and asks for `--large`; on a repo of 21,800 files it is 7.8 GB
