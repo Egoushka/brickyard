@@ -932,6 +932,7 @@ impl Store {
             // process's tables between DROP and CREATE.
             conn.execute_batch("BEGIN IMMEDIATE;")
                 .context("begin immediate schema init")?;
+            let mut moved = None;
             let init = (|| -> Result<()> {
                 let have: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
                 if have == SCHEMA_VERSION {
@@ -939,7 +940,9 @@ impl Store {
                 }
                 // An index from before the facts database may hold the only copy of its facts.
                 if crate::facts::held(&conn)? {
-                    crate::facts::take(&conn, &crate::facts::open(&facts_path)?, &db)?;
+                    let facts = crate::facts::open(&facts_path)?;
+                    crate::facts::take(&conn, &facts, &db)?;
+                    moved = Some(facts);
                 }
                 conn.execute_batch(
                     "DROP TABLE IF EXISTS parts_fts; DROP TABLE IF EXISTS parts; DROP TABLE IF EXISTS files;
@@ -968,6 +971,9 @@ impl Store {
             }
             conn.execute_batch("COMMIT;")
                 .context("commit schema init")?;
+            if let Some(facts) = moved {
+                crate::facts::forget(&facts, &db)?;
+            }
         }
         add_missing(&conn).context("add proof tables")?;
         let store = Store {
@@ -1007,7 +1013,19 @@ impl Store {
         )?;
         crate::facts::take(&tx, facts, db)?;
         tx.commit()?;
-        Ok(())
+        crate::facts::forget(facts, db)
+    }
+
+    /// Run `write` as one commit of the facts: a report of thousands of rows costs one sync, and one that fails or
+    /// is killed part way leaves none of them.
+    pub(crate) fn in_one_commit<T>(&self, write: impl FnOnce() -> Result<T>) -> Result<T> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            self.facts()?,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let out = write()?;
+        tx.commit()?;
+        Ok(out)
     }
 
     /// The facts database: test results, coverage, waivers, bugs, the ledger (see `facts`).

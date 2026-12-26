@@ -242,22 +242,25 @@ pub fn import_findings(
     let mut allowed = 0usize;
     let mut skipped = 0usize;
     let mut ordinals: HashMap<String, usize> = HashMap::new();
-    for (level, item) in items {
-        match import_value(store, source, &repo, level, item, &mut ordinals)? {
-            Some(f) => match f.level.as_str() {
-                "error" => errors += 1,
-                "warn" => warnings += 1,
-                _ => allowed += 1,
-            },
-            None => skipped += 1,
+    let total = store.in_one_commit(|| {
+        for (level, item) in items {
+            match import_value(store, source, &repo, level, item, &mut ordinals)? {
+                Some(f) => match f.level.as_str() {
+                    "error" => errors += 1,
+                    "warn" => warnings += 1,
+                    _ => allowed += 1,
+                },
+                None => skipped += 1,
+            }
         }
-    }
-    let total = errors + warnings + allowed;
-    let detail = format!(
-        "source={source} repo={} imported={total} error={errors} warn={warnings} allowed={allowed}",
-        if repo.is_empty() { "(root)" } else { &repo }
-    );
-    coord::record(store, "findings-import", &repo, "", "", "", &detail)?;
+        let total = errors + warnings + allowed;
+        let detail = format!(
+            "source={source} repo={} imported={total} error={errors} warn={warnings} allowed={allowed}",
+            if repo.is_empty() { "(root)" } else { &repo }
+        );
+        coord::record(store, "findings-import", &repo, "", "", "", &detail)?;
+        Ok(total)
+    })?;
     let mut out = format!(
         "imported {total} finding(s) from {source} into {}\n",
         if repo.is_empty() { "(root)" } else { &repo }
@@ -1702,29 +1705,32 @@ pub fn import_test_failures(store: &Store, repo: Option<&str>, input: &str) -> R
     let repo = resolve_repo(store, repo)?;
     let failures = parse_test_failures(input)?;
     let at = now_millis();
-    for f in &failures {
-        let id = format!(
-            "tf-{}",
-            &blake3::hash(format!("{repo}\n{}\n{}", f.name, f.path).as_bytes()).to_hex()[..12]
-        );
-        store.facts()?.execute(
-            "INSERT INTO test_failures(id, repo, name, path, line, reason, message, at)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
-             ON CONFLICT(id) DO UPDATE SET repo=excluded.repo, name=excluded.name,
-               path=excluded.path, line=excluded.line, reason=excluded.reason,
-               message=excluded.message, at=excluded.at",
-            params![id, repo, f.name, f.path, f.line, f.reason, f.message, at],
+    store.in_one_commit(|| {
+        for f in &failures {
+            let id = format!(
+                "tf-{}",
+                &blake3::hash(format!("{repo}\n{}\n{}", f.name, f.path).as_bytes()).to_hex()[..12]
+            );
+            store.facts()?.execute(
+                "INSERT INTO test_failures(id, repo, name, path, line, reason, message, at)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+                 ON CONFLICT(id) DO UPDATE SET repo=excluded.repo, name=excluded.name,
+                   path=excluded.path, line=excluded.line, reason=excluded.reason,
+                   message=excluded.message, at=excluded.at",
+                params![id, repo, f.name, f.path, f.line, f.reason, f.message, at],
+            )?;
+        }
+        coord::record(
+            store,
+            "tests-import",
+            &repo,
+            "",
+            "",
+            "",
+            &format!("imported {} test failure(s)", failures.len()),
         )?;
-    }
-    coord::record(
-        store,
-        "tests-import",
-        &repo,
-        "",
-        "",
-        "",
-        &format!("imported {} test failure(s)", failures.len()),
-    )?;
+        Ok(())
+    })?;
     Ok(format!(
         "imported {} test failure(s) into {}\n",
         failures.len(),
@@ -1922,27 +1928,30 @@ pub fn import_coverage(store: &Store, repo: Option<&str>, input: &str) -> Result
     let rows = parse_coverage(input)?;
     let at = now_millis();
     let mut files: BTreeSet<String> = BTreeSet::new();
-    for ((path, line), hits) in &rows {
-        files.insert(path.clone());
-        store.facts()?.execute(
-            "INSERT INTO coverage(repo, path, line, hits, at) VALUES(?1,?2,?3,?4,?5)
-             ON CONFLICT(repo, path, line) DO UPDATE SET hits=excluded.hits, at=excluded.at",
-            params![repo, path, line, hits, at],
+    store.in_one_commit(|| {
+        for ((path, line), hits) in &rows {
+            files.insert(path.clone());
+            store.facts()?.execute(
+                "INSERT INTO coverage(repo, path, line, hits, at) VALUES(?1,?2,?3,?4,?5)
+                 ON CONFLICT(repo, path, line) DO UPDATE SET hits=excluded.hits, at=excluded.at",
+                params![repo, path, line, hits, at],
+            )?;
+        }
+        coord::record(
+            store,
+            "coverage-import",
+            &repo,
+            "",
+            "",
+            "",
+            &format!(
+                "imported {} coverage line(s) across {} file(s)",
+                rows.len(),
+                files.len()
+            ),
         )?;
-    }
-    coord::record(
-        store,
-        "coverage-import",
-        &repo,
-        "",
-        "",
-        "",
-        &format!(
-            "imported {} coverage line(s) across {} file(s)",
-            rows.len(),
-            files.len()
-        ),
-    )?;
+        Ok(())
+    })?;
     Ok(format!(
         "imported {} coverage line(s) across {} file(s) into {}\n",
         rows.len(),

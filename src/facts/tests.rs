@@ -119,6 +119,7 @@ fn a_row_read_again_unchanged_does_not_undo_what_happened_to_it_since() {
     assert_eq!(count(&facts, "SELECT count(*) FROM test_failures"), 2);
     // That index opened as the current one again: the move keeps the fix too.
     take(&old, &facts, &old_path).unwrap();
+    forget(&facts, &old_path).unwrap();
     assert_eq!(count(&facts, fixed), 1);
     assert_eq!(count(&old, "SELECT count(*) FROM test_failures"), 0);
     // Written there anew after the move, the same row is news.
@@ -126,6 +127,67 @@ fn a_row_read_again_unchanged_does_not_undo_what_happened_to_it_since() {
         .unwrap();
     take(&old, &facts, &old_path).unwrap();
     assert_eq!(count(&facts, fixed), 0);
+}
+
+/// An index holding one campaign `x` with `items` items.
+fn planned(path: &Path, items: i64) -> Connection {
+    let conn = index(path, "a", "tf-1");
+    conn.execute_batch("INSERT INTO campaigns(id, status, plan_json) VALUES('x', 'planned', '{}')")
+        .unwrap();
+    for idx in 0..items {
+        conn.execute(
+            "INSERT INTO campaign_items(campaign_id, idx, repo, path, at, op, new_name, detail, proof_required, tests, status)
+             VALUES('x', ?1, 'a', 'lib.py', '', 'rename', 'n', '', 0, '', 'pending')",
+            [idx],
+        )
+        .unwrap();
+    }
+    conn
+}
+
+#[test]
+fn a_campaign_planned_again_leaves_no_item_of_the_earlier_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let current = dir.path().join("ws-new.db");
+    drop(index(&current, "a", "tf-current"));
+    drop(planned(&dir.path().join("ws-old.db"), 4));
+    // Modified later, so read later.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    drop(planned(&dir.path().join("ws-later.db"), 2));
+    let facts = open(&dir.path().join("kept/facts.db")).unwrap();
+    let repos = HashSet::from(["a".to_string()]);
+    gather(&facts, &current, &repos).unwrap();
+    let items = "SELECT count(*) FROM campaign_items";
+    assert_eq!(count(&facts, items), 2);
+    // Read again unchanged, neither plan undoes what was applied since.
+    facts
+        .execute_batch("UPDATE campaign_items SET status='done' WHERE idx=0")
+        .unwrap();
+    gather(&facts, &current, &repos).unwrap();
+    assert_eq!(count(&facts, items), 2);
+    let done = "SELECT count(*) FROM campaign_items WHERE status='done'";
+    assert_eq!(count(&facts, done), 1);
+    // An index opened as the current one moves its plan the same way.
+    let other = planned(&dir.path().join("ws-own.db"), 1);
+    take(&other, &facts, &dir.path().join("ws-own.db")).unwrap();
+    assert_eq!(count(&facts, items), 1);
+}
+
+#[test]
+fn a_move_whose_delete_was_not_committed_does_not_undo_what_happened_since() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = index(&dir.path().join("i.db"), "a", "tf-1");
+    let facts = open(&dir.path().join("f.db")).unwrap();
+    let cut = Transaction::new_unchecked(&from, TransactionBehavior::Immediate).unwrap();
+    take(&cut, &facts, Path::new("i.db")).unwrap();
+    cut.rollback().unwrap();
+    assert!(held(&from).unwrap());
+    facts
+        .execute_batch("UPDATE test_failures SET reason='fixed'")
+        .unwrap();
+    take(&from, &facts, Path::new("i.db")).unwrap();
+    let fixed = "SELECT count(*) FROM test_failures WHERE reason='fixed'";
+    assert_eq!(count(&facts, fixed), 1);
 }
 
 #[test]
