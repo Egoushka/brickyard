@@ -1069,7 +1069,7 @@ fn correlate_finding_and_multi_file_path_prefix_seed_parts() {
     let err = triage::correlate(
         &store,
         &CorrelateOpts {
-            target: Some("a".into()),
+            target: Some("l".into()),
             ..Default::default()
         },
     )

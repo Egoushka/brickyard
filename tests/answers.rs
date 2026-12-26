@@ -33,6 +33,8 @@ fn git(dir: &Path, args: &[&str]) {
 fn call(dir: &Path, args: &[&str]) -> (bool, String) {
     let o = Command::new(env!("CARGO_BIN_EXE_brickyard"))
         .current_dir(dir)
+        // Grammars the developer has fetched must not change what these tests read.
+        .env("XDG_STATE_HOME", dir.join(".git/state"))
         .args(["--root", ".", "--db", ".git/by.db"])
         .args(args)
         .output()
