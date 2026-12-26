@@ -5,10 +5,7 @@
 pub const GROUPS: &[(&str, &[&str])] = &[
     ("core", &["find", "show", "callers", "edit", "audit"]),
     ("read", &["text", "map", "dups", "refresh"]),
-    (
-        "write",
-        &["add", "replace", "rename", "delete", "move"],
-    ),
+    ("write", &["add", "replace", "rename", "delete", "move"]),
     ("checks", &["rules", "context", "waive", "notify"]),
     (
         "references",
