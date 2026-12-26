@@ -336,3 +336,1065 @@ need the code index or SQLite. The schema and field meanings are in
 
 `taste render` prints the markdown view with `Likes`, `Dislikes` and `Standing rules derived from the above`
 sections, preserving each verdict exactly.
+
+<!-- commands: written by .github/reference.sh from --help, do not edit -->
+
+## Every command
+
+Each also takes the options of `brickyard` itself:
+
+```text
+Options:
+      --root <ROOT>          Repo to index; repeat it to search several repos in one store. Default: a `repos.toml` in the current directory or above it, else the current directory
+      --manifest <MANIFEST>  Index many repos in one store: a `repos.toml` (or $BRICKYARD_MANIFEST) whose `[[repo]]` entries give `name`, `path`, `status` and `kind = "personal"` or `"infra"`; archived ones are left out
+      --db <DB>              Store file (default: $XDG_STATE_HOME/brickyard/<root hash>.db)
+      --no-refresh           Skip the refresh before answering
+  -h, --help                 Print help
+  -V, --version              Print version
+```
+
+### `brickyard index`
+
+```text
+Re-index changed files and print what changed
+
+Usage: brickyard index [OPTIONS]
+```
+
+### `brickyard find`
+
+```text
+Find parts by what they do
+
+Usage: brickyard find [OPTIONS] [WORDS]...
+
+Arguments:
+  [WORDS]...  What the part should do, then the words its code probably uses (likely parts of its name, synonyms of the main verb and noun): "refresh git remote state when no watcher runs fetch sync poll update remote tracking"
+
+Options:
+      --kind <KIND>          Only parts of this kind: fn, method, class, struct and the like
+      --lang <LANG>          Only this language, as `stats` names it: rust, python, go and so on
+      --repo <REPO>          Only this repo (workspace store)
+      --limit <LIMIT>        Exact result count; default cuts at the largest score drop
+      --json                 Print JSON instead of text
+```
+
+### `brickyard text`
+
+```text
+Lines holding any of the literals, under the part around each: one call for a chain of greps
+
+Usage: brickyard text [OPTIONS] <LITERALS>...
+
+Arguments:
+  <LITERALS>...  Each argument is one literal; give alternatives as separate arguments, and put `--` before ones that start with `-`
+
+Options:
+      --repo <REPO>          Only this repo; without it the current directory's repo answers when it has a match
+      --path <PATH>          Only this file, directory or file name
+  -i, --ignore-case          Match upper and lower case alike
+      --all                  Print every matching line, of every repo
+      --ref <REF>            Search this commit (a branch, `origin/main`, a tag, a hash) without checking it out
+```
+
+### `brickyard callers`
+
+```text
+Parts that call or use a name (exact or by-name, as `map` marks them) and the files that import its module
+
+Usage: brickyard callers [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  A part, `path:line`, or a module (file name, stem or path)
+
+Options:
+      --repo <REPO>          Only this repo; without it the current directory's repo answers when it defines the name
+      --all                  Print every caller
+```
+
+### `brickyard show`
+
+```text
+Print parts, files and line ranges, several in one call: a part's name, `path`, `path:line`, `path:from-to` or `path:name`. A source file shows its outline; a name several parts share shows the likeliest
+
+Usage: brickyard show [OPTIONS] <AT>...
+
+Arguments:
+  <AT>...  What to print: a name, `path`, `path:line`, `path:from-to` or `path:name`, several at once
+
+Options:
+      --findings             Run the codex over a printed part's file and list what it finds; reads the whole repo
+      --ref <REF>            Read this commit (a branch, `origin/main`, a tag, a hash) without checking it out
+      --json                 Print JSON instead of text
+```
+
+### `brickyard dups`
+
+```text
+Same-shape parts, most duplicated lines first
+
+Usage: brickyard dups [OPTIONS]
+
+Options:
+      --all                  Print every group, not one page of them
+      --page <PAGE>          Which page of a long answer to print [default: 1]
+      --json                 Print every group as JSON instead of one page of text
+```
+
+### `brickyard stats`
+
+```text
+Files and parts per language
+
+Usage: brickyard stats [OPTIONS]
+```
+
+### `brickyard map`
+
+```text
+Levels of a repo: modules, units, and the imports, calls and tests edges, each exact or by-name. Target: a repo name, `repo:path/prefix` or a path prefix; none lists the repos of a workspace store
+
+Usage: brickyard map [OPTIONS] [TARGET]
+
+Arguments:
+  [TARGET]  A folder, a file, a repo name or `repo:path`; without it everything indexed
+
+Options:
+      --json                 Print JSON instead of text
+      --all                  Print every module, unit and edge, however long; without it a long map shows folders and counts
+      --large                With --all or --json: print it even when it is larger than 50 MB
+```
+
+### `brickyard eval`
+
+```text
+Recall of find on a labelled set; exits 1 below the baseline
+
+Usage: brickyard eval [OPTIONS] <LABELS>
+
+Arguments:
+  <LABELS>  TOML file of `[[case]]` entries, each with `query` (words to search) and `expect` (the part it should find)
+
+Options:
+      --baseline <BASELINE>  JSON file of an earlier run, written by `--write-baseline`, to compare with
+      --write-baseline       Write this run as the new baseline
+```
+
+### `brickyard change`
+
+```text
+Send a JSON change request (edit, add or replace) and print the immediate result. Reads the request from FILE, or from stdin when omitted or `-`; exit 1 when refused
+
+Usage: brickyard change [OPTIONS] [FILE]
+
+Arguments:
+  [FILE]  File with the JSON request; `-` or nothing reads stdin
+
+Options:
+      --dry-run              Validate and report without writing (overrides the request's dry_run)
+```
+
+### `brickyard audit`
+
+```text
+Run the built-in code checks (the codex, see `rules`). Exits 1 while open findings remain
+
+Usage: brickyard audit [OPTIONS] [TARGET]
+
+Arguments:
+  [TARGET]  A folder, a repo name or `repo:path`; without it everything indexed
+
+Options:
+      --severity <SEVERITY>  Only findings of this severity: invariant, policy, preference or fact
+      --page <PAGE>          Which page of a long answer to print [default: 1]
+      --json                 Print every finding as JSON instead of one page of text
+```
+
+### `brickyard context`
+
+```text
+Compact task or path context: rules, matching parts and relevant open findings
+
+Usage: brickyard context [OPTIONS] [TARGET]...
+
+Arguments:
+  [TARGET]...  A path, or the words of the task
+
+Options:
+      --json                 Print JSON instead of text
+```
+
+### `brickyard bug`
+
+```text
+Add, list, show or close a bug record linked to paths, findings and proofs
+
+Usage: brickyard bug [OPTIONS] <COMMAND>
+
+Commands:
+  add    Record a bug from a symptom, repro or stack trace
+  list   List open bugs by default; `--status closed` or `all` otherwise
+  show   Show one bug and its links
+  close  Close a bug, optionally recording a passing proof key or note
+  help   Print this message or the help of the given subcommand(s)
+```
+
+### `brickyard bug add`
+
+```text
+Record a bug from a symptom, repro or stack trace
+
+Usage: brickyard bug add [OPTIONS] <TITLE>
+
+Arguments:
+  <TITLE>  One line that names the bug
+
+Options:
+      --symptom <SYMPTOM>    What goes wrong
+      --repro <REPRO>        How to make it happen
+      --stack <STACK>        Stack trace file; parsed frames become links and correlation seeds
+      --repo <REPO>          Repo name (workspace store)
+      --path <PATH>          Repo-relative path, or `repo:path`
+      --finding <FINDINGS>   Existing finding ID to link as evidence (repeatable)
+```
+
+### `brickyard bug list`
+
+```text
+List open bugs by default; `--status closed` or `all` otherwise
+
+Usage: brickyard bug list [OPTIONS]
+
+Options:
+      --status <STATUS>      open (default), closed or all
+```
+
+### `brickyard bug show`
+
+```text
+Show one bug and its links
+
+Usage: brickyard bug show [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Bug ID, as `bug add` printed it
+```
+
+### `brickyard bug close`
+
+```text
+Close a bug, optionally recording a passing proof key or note
+
+Usage: brickyard bug close [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Bug ID, as `bug add` printed it
+
+Options:
+      --proof <PROOF>        Key of a passing `proof` run, or a note on how the fix was checked
+      --part <PARTS>         Changed part(s) to link as fix evidence: `path:line` or `repo:path:line` (repeatable)
+```
+
+### `brickyard correlate`
+
+```text
+Correlate a bug, finding, stack trace or path with parts, callers, tests, findings, duplicates, ledger and proofs
+
+Usage: brickyard correlate [OPTIONS] [TARGET]
+
+Arguments:
+  [TARGET]  A bug ID, a finding ID, a path or a piece of a stack trace
+
+Options:
+      --repo <REPO>          Repo name when paths/stack frames need disambiguating in a workspace store
+      --stack <STACK>        Read a stack trace from this file instead of embedding it in target
+```
+
+### `brickyard findings`
+
+```text
+Import findings from another checker (JSON) or list them
+
+Usage: brickyard findings [OPTIONS] <COMMAND>
+
+Commands:
+  import  Import findings (a checker's JSON report or a plain list of findings) from FILE or stdin (`-`)
+  list    List imported external findings
+  help    Print this message or the help of the given subcommand(s)
+```
+
+### `brickyard findings import`
+
+```text
+Import findings (a checker's JSON report or a plain list of findings) from FILE or stdin (`-`)
+
+Usage: brickyard findings import [OPTIONS] <SOURCE> <FILE>
+
+Arguments:
+  <SOURCE>  Name of the checker the findings come from
+  <FILE>    The checker's JSON report, or `-` for stdin
+
+Options:
+      --repo <REPO>          Repo name (workspace store)
+```
+
+### `brickyard findings list`
+
+```text
+List imported external findings
+
+Usage: brickyard findings list [OPTIONS]
+
+Options:
+      --source <SOURCE>      Only findings of this checker
+      --repo <REPO>          Only this repo
+      --path <PATH>          Only this file or folder
+```
+
+### `brickyard group`
+
+```text
+Root-cause groups: create, add members, label candidate/confirmed/rejected, show or list
+
+Usage: brickyard group [OPTIONS] <COMMAND>
+
+Commands:
+  create  Create a root-cause group from bug/finding members
+  add     Add bugs and/or findings to an existing group
+  label   Label a group candidate, confirmed or rejected, optionally with a proof key
+  show    Show one group and its members
+  list    List groups, all statuses by default
+  help    Print this message or the help of the given subcommand(s)
+```
+
+### `brickyard group create`
+
+```text
+Create a root-cause group from bug/finding members
+
+Usage: brickyard group create [OPTIONS] <TITLE>
+
+Arguments:
+  <TITLE>  The shared root cause in one line
+
+Options:
+      --bug <BUGS>           Bug ID to put in the group (repeatable)
+      --finding <FINDINGS>   Finding ID to put in the group (repeatable)
+```
+
+### `brickyard group add`
+
+```text
+Add bugs and/or findings to an existing group
+
+Usage: brickyard group add [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Group ID, as `group create` printed it
+
+Options:
+      --bug <BUGS>           Bug ID to add (repeatable)
+      --finding <FINDINGS>   Finding ID to add (repeatable)
+```
+
+### `brickyard group label`
+
+```text
+Label a group candidate, confirmed or rejected, optionally with a proof key
+
+Usage: brickyard group label [OPTIONS] --status <STATUS> <ID>
+
+Arguments:
+  <ID>  Group ID, as `group create` printed it
+
+Options:
+      --status <STATUS>      candidate, confirmed or rejected
+      --proof <PROOF>        Key of a `proof` run that backs the label
+```
+
+### `brickyard group show`
+
+```text
+Show one group and its members
+
+Usage: brickyard group show [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Group ID, as `group create` printed it
+```
+
+### `brickyard group list`
+
+```text
+List groups, all statuses by default
+
+Usage: brickyard group list [OPTIONS]
+
+Options:
+      --status <STATUS>      Only this status: candidate, confirmed or rejected
+```
+
+### `brickyard tests`
+
+```text
+Import per-test failures (JUnit XML or JSON) as structured facts
+
+Usage: brickyard tests [OPTIONS] <COMMAND>
+
+Commands:
+  import  Import per-test failures from JUnit XML or JSON (FILE or `-` for stdin)
+  help    Print this message or the help of the given subcommand(s)
+```
+
+### `brickyard tests import`
+
+```text
+Import per-test failures from JUnit XML or JSON (FILE or `-` for stdin)
+
+Usage: brickyard tests import [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  Report file, or `-` for stdin
+
+Options:
+      --repo <REPO>          Repo the results belong to, when several are indexed
+```
+
+### `brickyard coverage`
+
+```text
+Import line coverage (LCOV or JSON) as structured facts
+
+Usage: brickyard coverage [OPTIONS] <COMMAND>
+
+Commands:
+  import  Import line coverage from LCOV or JSON (FILE or `-` for stdin)
+  help    Print this message or the help of the given subcommand(s)
+```
+
+### `brickyard coverage import`
+
+```text
+Import line coverage from LCOV or JSON (FILE or `-` for stdin)
+
+Usage: brickyard coverage import [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  Report file, or `-` for stdin
+
+Options:
+      --repo <REPO>          Repo the coverage belongs to, when several are indexed
+```
+
+### `brickyard history`
+
+```text
+Refresh git churn and co-change facts from local history
+
+Usage: brickyard history [OPTIONS] <COMMAND>
+
+Commands:
+  refresh  Refresh git churn and co-change facts from local history
+  help     Print this message or the help of the given subcommand(s)
+```
+
+### `brickyard history refresh`
+
+```text
+Refresh git churn and co-change facts from local history
+
+Usage: brickyard history refresh [OPTIONS]
+
+Options:
+      --repo <REPO>          Only this repo, when several are indexed
+      --limit <LIMIT>        Only inspect the most recent N commits
+```
+
+### `brickyard rules`
+
+```text
+List the built-in code checks (the codex): severity, what each looks for and the next step
+
+Usage: brickyard rules [OPTIONS]
+```
+
+### `brickyard waive`
+
+```text
+Record a waiver for one finding ID with a reason
+
+Usage: brickyard waive [OPTIONS] --reason <REASON> <FINDING>
+
+Arguments:
+  <FINDING>  Finding ID, as `audit` prints it
+
+Options:
+      --reason <REASON>      Why the finding stays
+      --until <UNTIL>        Optional expiry date (YYYY-MM-DD) or epoch seconds/ms
+```
+
+### `brickyard claim`
+
+```text
+Reserve a piece of work so parallel agents do not do it twice; the claim expires
+
+Usage: brickyard claim [OPTIONS] --agent <AGENT> --reason <REASON> <SCOPE>
+
+Arguments:
+  <SCOPE>  What is claimed: a capability in your words, a finding ID or a part
+
+Options:
+      --agent <AGENT>        Name of the agent or person claiming
+      --reason <REASON>      What the claim is for
+      --ttl <TTL>            Lease seconds (default 3600)
+```
+
+### `brickyard release`
+
+```text
+Release one of your claims (see `claim`)
+
+Usage: brickyard release [OPTIONS] --agent <AGENT> <SCOPE>
+
+Arguments:
+  <SCOPE>  The claimed scope, as `claims` lists it
+
+Options:
+      --agent <AGENT>        Name the claim was made under
+```
+
+### `brickyard claims`
+
+```text
+List active claims and their expiry times
+
+Usage: brickyard claims [OPTIONS]
+```
+
+### `brickyard ledger`
+
+```text
+List the shared log of changes, refusals, waivers, claims and campaign steps
+
+Usage: brickyard ledger [OPTIONS]
+
+Options:
+      --limit <LIMIT>        Only the latest N entries
+```
+
+### `brickyard notify`
+
+```text
+File each new invariant or policy finding with your own command ($BRICKYARD_BOARD_CMD), once per finding
+
+Usage: brickyard notify [OPTIONS] [TARGET]
+
+Arguments:
+  [TARGET]  A folder, a repo name or `repo:path`; without it everything indexed
+
+Options:
+      --dry-run              List what would be filed; runs no command
+```
+
+### `brickyard proof`
+
+```text
+Run a repository proof command (tests/checks), cached by content hash + command; exits 1 on failure
+
+Usage: brickyard proof [OPTIONS] --command <COMMAND>
+
+Options:
+      --repo <REPO>          Repo name; omit in a single-root store
+      --command <COMMAND>    Shell command run in the repo root
+      --no-cache             Ignore a cached result and run again
+      --json                 Print JSON instead of text
+```
+
+### `brickyard campaign`
+
+```text
+Rewrite campaigns: one rename or clean-up across many repos, rolled back per repo when its test command fails
+
+Usage: brickyard campaign [OPTIONS] <COMMAND>
+
+Commands:
+  plan    Plan a mechanical campaign: --rename OLD=NEW or --rule reuse.duplicate-shape, optional scope target and proof command
+  apply   Apply a campaign tree by tree; refusals roll back that tree only
+  status  Show one campaign in full, or list all campaigns
+  pause   Pause a campaign so apply refuses until resumed
+  resume  Resume a paused campaign
+  help    Print this message or the help of the given subcommand(s)
+```
+
+### `brickyard campaign plan`
+
+```text
+Plan a mechanical campaign: --rename OLD=NEW or --rule reuse.duplicate-shape, optional scope target and proof command
+
+Usage: brickyard campaign plan [OPTIONS] <NAME> [TARGET]
+
+Arguments:
+  <NAME>    A name for the campaign, used by `apply` and `status`
+  [TARGET]  Repo name or path prefix; omit for all trees
+
+Options:
+      --rename <RENAME>      OLD=NEW: rename a part everywhere it is used
+      --rule <RULE>          Plan from a codex rule instead; `reuse.duplicate-shape` is supported
+      --proof <PROOF>        Shell command that must pass after each repo is changed
+```
+
+### `brickyard campaign apply`
+
+```text
+Apply a campaign tree by tree; refusals roll back that tree only
+
+Usage: brickyard campaign apply [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Campaign name, as given to `plan`
+
+Options:
+      --allow-unproven       Apply behavior-changing items without tests/proof, labelled unproven
+      --dry-run              Report planned outcomes without writing or changing status
+```
+
+### `brickyard campaign status`
+
+```text
+Show one campaign in full, or list all campaigns
+
+Usage: brickyard campaign status [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]  Campaign name; without it all campaigns are listed
+```
+
+### `brickyard campaign pause`
+
+```text
+Pause a campaign so apply refuses until resumed
+
+Usage: brickyard campaign pause [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Campaign name, as given to `plan`
+```
+
+### `brickyard campaign resume`
+
+```text
+Resume a paused campaign
+
+Usage: brickyard campaign resume [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Campaign name, as given to `plan`
+```
+
+### `brickyard design`
+
+```text
+Design domain: tokens, components, patterns and rules from DESIGN.md, CSS and code
+
+Usage: brickyard design [OPTIONS] <COMMAND>
+
+Commands:
+  stats      Design parts, files and notes in the store
+  find       Find design parts by name, value or text
+  show       Print one design part by name
+  map        Design parts by level: tokens, components, patterns and rules
+  dups       Same-shape design parts (same token name or component shape); CSS classes only with --kind class
+  same       Same-shape design parts matching a query
+  guard      Refuse a new design part whose shape copies an existing one; a miss receipt lets it pass
+  take       Take a design part into a product: places code/tokens with closure, or prints a porting brief
+  rationale  Explicit values, decision rationale and external verification from DESIGN.md
+  verdict    Show UI review records (verdicts and screenshots) of design parts, and whether each screenshot is out of date
+  help       Print this message or the help of the given subcommand(s)
+```
+
+### `brickyard design stats`
+
+```text
+Design parts, files and notes in the store
+
+Usage: brickyard design stats [OPTIONS]
+
+Options:
+      --json                 Print JSON instead of text
+```
+
+### `brickyard design find`
+
+```text
+Find design parts by name, value or text
+
+Usage: brickyard design find [OPTIONS] [WORDS]...
+
+Arguments:
+  [WORDS]...  Design words or identifiers
+
+Options:
+      --kind <KIND>          Only this kind: token, component, class, pattern or rule
+      --repo <REPO>          Only this repo
+      --limit <LIMIT>        Exact result count
+      --json                 Print JSON instead of text
+```
+
+### `brickyard design show`
+
+```text
+Print one design part by name
+
+Usage: brickyard design show [OPTIONS] <AT>
+
+Arguments:
+  <AT>  Design part name
+
+Options:
+      --json                 Print JSON instead of text
+```
+
+### `brickyard design map`
+
+```text
+Design parts by level: tokens, components, patterns and rules
+
+Usage: brickyard design map [OPTIONS] [TARGET]
+
+Arguments:
+  [TARGET]  A repo name or path; without it everything indexed
+
+Options:
+      --json                 Print JSON instead of text
+```
+
+### `brickyard design dups`
+
+```text
+Same-shape design parts (same token name or component shape); CSS classes only with --kind class
+
+Usage: brickyard design dups [OPTIONS]
+
+Options:
+      --kind <KIND>          Only this kind: token, component, class, pattern or rule
+      --json                 Print JSON instead of text
+```
+
+### `brickyard design same`
+
+```text
+Same-shape design parts matching a query
+
+Usage: brickyard design same [OPTIONS] [WORDS]...
+
+Arguments:
+  [WORDS]...  Words naming the part, for example `button`
+
+Options:
+      --kind <KIND>          Only this kind: token, component, class, pattern or rule
+```
+
+### `brickyard design guard`
+
+```text
+Refuse a new design part whose shape copies an existing one; a miss receipt lets it pass
+
+Usage: brickyard design guard [OPTIONS]
+
+Options:
+      --file <FILES>         Files to check (repeatable). Without this, checks staged files from git
+      --staged               Check staged files (default when no --file is given)
+      --receipt <RECEIPT>    Record a miss receipt for these candidates: why they are different, not copies
+```
+
+### `brickyard design take`
+
+```text
+Take a design part into a product: places code/tokens with closure, or prints a porting brief
+
+Usage: brickyard design take [OPTIONS] --into <INTO> <PART>
+
+Arguments:
+  <PART>  Part name (token, component, pattern) or pattern to port
+
+Options:
+      --into <INTO>          Target product root name or directory
+      --brief                Print a porting brief instead of writing files
+```
+
+### `brickyard design rationale`
+
+```text
+Explicit values, decision rationale and external verification from DESIGN.md
+
+Usage: brickyard design rationale [OPTIONS] [WORDS]...
+
+Arguments:
+  [WORDS]...  Words to search for; none lists everything
+
+Options:
+      --kind <KIND>          Filter by kind: value, decision or evidence
+```
+
+### `brickyard design verdict`
+
+```text
+Show UI review records (verdicts and screenshots) of design parts, and whether each screenshot is out of date
+
+Usage: brickyard design verdict [OPTIONS] [TARGET]
+
+Arguments:
+  [TARGET]  Product/repo to inspect; omit for all
+
+Options:
+      --all                  List every evidence line, not just the latest few
+      --json                 Print JSON instead of text
+```
+
+### `brickyard references`
+
+```text
+Public repos you did not write, to read how others solved a problem; kept apart ($BRICKYARD_REFERENCES)
+
+Usage: brickyard references [OPTIONS] <COMMAND>
+
+Commands:
+  add     Add https git URLs (cloned shallow) or local folders (indexed where they are, never changed)
+  list    Name, source, commit, licence, parts, source bytes, topics and origin of each repo
+  remove  Drop a repo's parts, and its clone when `add` made one
+  update  Fetch the clones and reindex changed files; all repos without a name
+  find    Find parts by what they do, in reference repos only
+  show    Show a hit with its commit and licence, by repo:path:line or name
+  help    Print this message or the help of the given subcommand(s)
+```
+
+### `brickyard references add`
+
+```text
+Add https git URLs (cloned shallow) or local folders (indexed where they are, never changed)
+
+Usage: brickyard references add [OPTIONS] <SOURCES>...
+
+Arguments:
+  <SOURCES>...  https git URLs or local folders
+
+Options:
+      --topic <TOPICS>       What the repo is for; repeat for several. Adding a repo again merges them
+      --from <FROM>          Where you learned about the repo: free text or a URL
+```
+
+### `brickyard references list`
+
+```text
+Name, source, commit, licence, parts, source bytes, topics and origin of each repo
+
+Usage: brickyard references list [OPTIONS]
+
+Options:
+      --topic <TOPICS>       Only repos with this topic; repeat for several
+```
+
+### `brickyard references remove`
+
+```text
+Drop a repo's parts, and its clone when `add` made one
+
+Usage: brickyard references remove [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Repo name, as `references list` prints it
+```
+
+### `brickyard references update`
+
+```text
+Fetch the clones and reindex changed files; all repos without a name
+
+Usage: brickyard references update [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]  Only this repo
+```
+
+### `brickyard references find`
+
+```text
+Find parts by what they do, in reference repos only
+
+Usage: brickyard references find [OPTIONS] [WORDS]...
+
+Arguments:
+  [WORDS]...  What the code does, in words
+
+Options:
+      --kind <KIND>          Only parts of this kind: fn, method, class, struct and the like
+      --lang <LANG>          Only this language: rust, python, go and so on
+      --repo <REPO>          Only this repo
+      --topic <TOPICS>       Only repos with this topic; repeat for several
+      --limit <LIMIT>        Exact result count; default cuts at the largest score drop
+      --json                 Print JSON instead of text
+```
+
+### `brickyard references show`
+
+```text
+Show a hit with its commit and licence, by repo:path:line or name
+
+Usage: brickyard references show [OPTIONS] <AT>
+
+Arguments:
+  <AT>  A `repo:path:line` or name from `references find`
+
+Options:
+      --json                 Print JSON instead of text
+```
+
+### `brickyard check`
+
+```text
+What a diff brought in, on its changed lines: a copy of an existing function, a copy left behind, a weak test. Warns only. Reads the index as it is and keeps one row per finding. Exit 0: checked. 3: not checked
+
+Usage: brickyard check [OPTIONS] --base <BASE> --at <AT>
+
+Options:
+      --dir <DIR>            The repo's main checkout, a linked worktree of it, or a folder inside one [default: .]
+      --base <BASE>          The commit the change is compared with, from where the two part
+      --head <HEAD>          The commit to read. Without it: the files as they are, uncommitted and new ones included
+      --at <AT>              `ship` before the change is sent, `merge` after it landed: a finding still there then counts as ignored [possible values: ship, merge]
+      --branch <BRANCH>      The change's branch, whose findings this run may close. At ship: the one checked out
+      --no-record            Keep no row
+      --json                 Print the findings as JSON
+```
+
+### `brickyard twins`
+
+```text
+For each function a change added to one file, the existing one that seems to do the same job. Reads the store as it is: no refresh, no write
+
+Usage: brickyard twins [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  The changed file, as it is now
+
+Options:
+      --old <OLD>            Its text before the change (`-` reads stdin); left out, every function of the file is new
+      --all                  Every candidate with its score, not only the best one above the line
+      --json                 Print JSON instead of text
+```
+
+### `brickyard mcp`
+
+```text
+MCP server on stdio
+
+Usage: brickyard mcp [OPTIONS]
+
+Options:
+      --tools <TOOLS>        Which tools to offer: all, or groups joined by commas: core, read, write, checks, references, coordination, campaigns, triage, design [default: all]
+```
+
+### `brickyard doctor`
+
+```text
+Print a redacted, paste-able report for bug reports; exits 1 when a check fails. Sends nothing anywhere
+
+Usage: brickyard doctor [OPTIONS]
+```
+
+### `brickyard languages`
+
+```text
+Languages added by configuration: what each covers, whether it works, and getting its grammar
+
+Usage: brickyard languages [OPTIONS] <COMMAND>
+
+Commands:
+  list   Each added language, the files it covers and whether its grammar is here
+  check  Try every fetched grammar on its entry's sample; exits 1 when one fails
+  fetch  Download the pinned grammars that are not here yet: the named languages, or all of them
+  help   Print this message or the help of the given subcommand(s)
+```
+
+### `brickyard languages list`
+
+```text
+Each added language, the files it covers and whether its grammar is here
+
+Usage: brickyard languages list [OPTIONS]
+```
+
+### `brickyard languages check`
+
+```text
+Try every fetched grammar on its entry's sample; exits 1 when one fails
+
+Usage: brickyard languages check [OPTIONS]
+```
+
+### `brickyard languages fetch`
+
+```text
+Download the pinned grammars that are not here yet: the named languages, or all of them
+
+Usage: brickyard languages fetch [OPTIONS] [NAMES]...
+
+Arguments:
+  [NAMES]...  Language names, as `languages list` prints them
+```
+
+### `brickyard taste`
+
+```text
+Search a taste ledger: written likes, dislikes and rules for UI work (`--ledger` or $BRICKYARD_TASTE_LEDGER)
+
+Usage: brickyard taste [OPTIONS] <COMMAND>
+
+Commands:
+  find    Search taste verdicts and rules by words; omit words to list entries
+  show    Print one entry by id
+  render  Render the structured ledger as markdown for humans
+  help    Print this message or the help of the given subcommand(s)
+```
+
+### `brickyard taste find`
+
+```text
+Search taste verdicts and rules by words; omit words to list entries
+
+Usage: brickyard taste find [OPTIONS] [WORDS]...
+
+Arguments:
+  [WORDS]...  Words to search for; none lists every entry
+
+Options:
+      --kind <KIND>              Only this kind: like, dislike or rule [possible values: like, dislike, rule]
+      --precedence <PRECEDENCE>  Only this precedence: owner-verdict or standing-rule [possible values: owner-verdict, standing-rule]
+      --scope <SCOPE>            Only this scope: global or project [possible values: global, project]
+      --project <PROJECT>        Only this project
+      --limit <LIMIT>            Exact result count; default keeps all matches
+      --json                     Print JSON instead of one line per entry
+```
+
+### `brickyard taste show`
+
+```text
+Print one entry by id
+
+Usage: brickyard taste show [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Entry ID, as `taste find` prints it
+
+Options:
+      --json                 Print JSON instead of the field view
+```
+
+### `brickyard taste render`
+
+```text
+Render the structured ledger as markdown for humans
+
+Usage: brickyard taste render [OPTIONS]
+```
+
+<!-- /commands -->
