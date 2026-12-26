@@ -47,7 +47,9 @@ jobs:
       - run: cargo build --release --locked
       - name: The program starts on Debian 12 and prints nothing but its version
         run: |
-          out=$(docker run --rm -v "$PWD/target/release:/app:ro" debian:12 /app/brickyard --version 2>&1)
+          status=0
+          out=$(docker run --rm -v "$PWD/target/release:/app:ro" debian:12 /app/brickyard --version 2>&1) || status=$?
           printf '%s\n' "$out"
+          [ "$status" = 0 ]
           [ "$(printf '%s\n' "$out" | wc -l)" = 1 ]
           case "$out" in "brickyard "*) ;; *) exit 1 ;; esac
