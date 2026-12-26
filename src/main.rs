@@ -1455,17 +1455,18 @@ fn main() -> Result<()> {
             let words = words.join(" ");
             let (out, said) = fresh::answer(&mut store, check, |store| {
                 let hits = query::find(store, &words, &opts)?;
+                let weak = query::none_fits(store, &words, &hits)?;
                 Ok(Answer {
                     text: if json {
                         pretty(&query::ranked(&hits))?
                     } else {
                         match brickyard::indexed::nothing(store)? {
                             Some(none) if hits.is_empty() => none,
-                            _ => query::found(store, &hits, &opts)?,
+                            _ => query::found(store, &hits, &opts, weak)?,
                         }
                     },
                     used: query::files_of(&hits),
-                    missed: hits.is_empty(),
+                    missed: hits.is_empty() || weak,
                 })
             })?;
             behind = said;

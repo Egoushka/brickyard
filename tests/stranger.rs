@@ -214,3 +214,27 @@ fn a_reader_that_stops_early_ends_the_answer_quietly() {
     assert!(o.status.success(), "{}", said(&o));
     assert!(!said(&o).contains("panicked"), "{}", said(&o));
 }
+
+#[test]
+fn find_says_when_nothing_matches_well() {
+    let dir = repo(&[
+        (
+            "dates.py",
+            "def parse_date(text):\n    return text\n".into(),
+        ),
+        ("names.py", "def slugify(title):\n    return title\n".into()),
+    ]);
+    let state = tempfile::tempdir().unwrap();
+    let ask = |words: &str| {
+        let out = brickyard(dir.path(), state.path(), &["find", words])
+            .output()
+            .unwrap();
+        said(&out)
+    };
+    let fits = ask("parse date");
+    assert!(fits.contains("parse_date"), "{fits}");
+    assert!(!fits.contains("nothing matches this well"), "{fits}");
+    let weak = ask("parse the kubernetes ingress manifest");
+    assert!(weak.starts_with("nothing matches this well"), "{weak}");
+    assert!(weak.contains("parse_date"), "{weak}");
+}
