@@ -215,7 +215,8 @@ pub fn default_db_roots(roots: &[Root]) -> PathBuf {
     base.with_file_name(format!("ws-{}.db", &key[..16]))
 }
 
-/// Repos a manifest (`repos.toml`) lists as active and ours: kind personal or infra, never work or oss.
+/// Repos a manifest (`repos.toml`) lists as ours and not archived: kind personal or infra, never work or oss. No root
+/// is inside or around the `work/` folder beside the manifest, whatever a row says: that folder is the employer's.
 pub fn manifest_roots(manifest: &Path) -> Result<Vec<Root>> {
     #[derive(serde::Deserialize)]
     struct Row {
@@ -241,7 +242,16 @@ pub fn manifest_roots(manifest: &Path) -> Result<Vec<Root>> {
         .with_context(|| format!("manifest {}", manifest.display()))?;
     let doc: Doc =
         toml::from_str(&text).with_context(|| format!("parse {}", manifest.display()))?;
-    let base = manifest.parent().unwrap_or(Path::new("."));
+    // In full, however the manifest was named: a folder left out is compared with a root's own path.
+    let base = manifest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let base =
+        std::path::absolute(base).with_context(|| format!("manifest {}", manifest.display()))?;
+    let base = base.as_path();
+    let employer = base.join("work");
+    let kept_out = employer.canonicalize().ok();
     // The repo that holds the manifest (`[workspace]` with a remote) is ours too: its tools were in no index.
     // It is named after its remote and walked without any tree a row names.
     let own = doc
@@ -253,13 +263,18 @@ pub fn manifest_roots(manifest: &Path) -> Result<Vec<Root>> {
         .map(|name| Root {
             name,
             path: base.to_path_buf(),
-            skip: doc.repo.iter().map(|r| base.join(&r.path)).collect(),
+            skip: doc
+                .repo
+                .iter()
+                .map(|r| base.join(&r.path))
+                .chain([employer])
+                .collect(),
             lazy: false,
         });
     let mut roots: Vec<Root> = doc
         .repo
         .into_iter()
-        .filter(|r| r.status == "active" && (r.kind == "personal" || r.kind == "infra"))
+        .filter(|r| r.status != "archived" && (r.kind == "personal" || r.kind == "infra"))
         .map(|r| Root {
             path: base.join(&r.path),
             name: r.name,
@@ -267,9 +282,24 @@ pub fn manifest_roots(manifest: &Path) -> Result<Vec<Root>> {
             lazy: false,
         })
         .filter(|r| r.path.is_dir())
+        // A path or a link that leads into the employer folder, or to a folder that holds it.
+        .filter(|r| {
+            let at = r.path.canonicalize();
+            !kept_out
+                .as_ref()
+                .is_some_and(|out| at.is_ok_and(|p| p.starts_with(out) || out.starts_with(p)))
+        })
         .collect();
     roots.extend(own);
-    Ok(with_worktrees(roots))
+    let mut roots = with_worktrees(roots);
+    // Nor a worktree that was put there.
+    roots.retain(|r| {
+        let at = r.path.canonicalize();
+        !kept_out
+            .as_ref()
+            .is_some_and(|out| at.is_ok_and(|p| p.starts_with(out)))
+    });
+    Ok(roots)
 }
 
 /// Pick what to index: explicit `--root`s win, then `--manifest`, then a `repos.toml` in the current

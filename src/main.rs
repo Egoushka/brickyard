@@ -11,7 +11,7 @@ struct Cli {
     /// current directory or above it, else the current directory.
     #[arg(long, global = true)]
     root: Vec<PathBuf>,
-    /// A manifest (`repos.toml`, or $BRICKYARD_MANIFEST): index every active personal or infra repo it lists, one store for all.
+    /// A manifest (`repos.toml`, or $BRICKYARD_MANIFEST): index every personal or infra repo it lists that is not archived, one store for all.
     #[arg(long, global = true)]
     manifest: Option<PathBuf>,
     /// Store file (default: $XDG_STATE_HOME/brickyard/<root hash>.db).
@@ -116,8 +116,11 @@ enum Cmd {
     Dups {
         #[arg(long)]
         all: bool,
-        /// Print JSON instead of text.
-        #[arg(long)]
+        /// Which page of a long answer to print.
+        #[arg(long, default_value_t = 1)]
+        page: usize,
+        /// Print every group as JSON instead of one page of text.
+        #[arg(long, conflicts_with = "page")]
         json: bool,
     },
     /// Files and parts per language.
@@ -153,7 +156,11 @@ enum Cmd {
         /// Only findings of this severity: invariant, policy, preference or fact.
         #[arg(long)]
         severity: Option<String>,
-        #[arg(long)]
+        /// Which page of a long answer to print.
+        #[arg(long, default_value_t = 1)]
+        page: usize,
+        /// Print every finding as JSON instead of one page of text.
+        #[arg(long, conflicts_with = "page")]
         json: bool,
     },
     /// Compact task or path context: rules, matching parts and relevant open findings.
@@ -1150,8 +1157,10 @@ fn main() -> Result<()> {
             behind = said;
             out
         }
-        Cmd::Dups { all, json: true } => pretty(&query::dups(&store, all)?)?,
-        Cmd::Dups { all, .. } => query::dup_lines(&query::dups(&store, all)?),
+        Cmd::Dups {
+            all, json: true, ..
+        } => pretty(&query::dups(&store, all)?)?,
+        Cmd::Dups { all, page, .. } => query::dup_lines(&query::dups(&store, all)?, all, page),
         Cmd::Stats => query::stats(&store)?,
         Cmd::Change { file, dry_run } => {
             use std::io::Read;
@@ -1390,6 +1399,7 @@ fn main() -> Result<()> {
         Cmd::Audit {
             target,
             severity,
+            page,
             json,
         } => {
             let sev = match severity.as_deref() {
@@ -1405,7 +1415,7 @@ fn main() -> Result<()> {
             if json {
                 println!("{}", serde_json::to_string_pretty(&findings)?);
             } else {
-                print!("{}", brickyard::codex::render_audit(&findings));
+                print!("{}", brickyard::codex::render_audit(&findings, page));
             }
             if open > 0 {
                 std::process::exit(1);

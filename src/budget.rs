@@ -1,4 +1,5 @@
-//! What `text` and `callers` print of a long answer: every total, the nearest lines, and how to get the rest.
+//! What a long answer prints. `text` and `callers`: every total, the nearest lines, and how to get the rest. `dups` and
+//! `audit`: every total and one page of the listing.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -7,6 +8,80 @@ use std::fmt::Write;
 /// replace, by the characters each had read: three in four read no more than this (the 18th of 24 in rising order;
 /// the median was 7,295). `--all` prints everything.
 pub(crate) const ANSWER: usize = 14_851;
+
+/// Characters one page of a listing holds. An agent's shell keeps a short preview of a longer output and drops the rest
+/// from what the agent reads (seen on an 8.8 KB output, 2026-12-25), so a longer answer is mostly not read.
+pub(crate) const PAGE: usize = 8_000;
+
+/// Room kept on a page for the line that names it.
+const NAV: usize = 80;
+
+/// Lines under one heading. A heading is printed again at the top of a page its lines run on to.
+pub(crate) struct Block {
+    pub head: String,
+    pub lines: Vec<String>,
+}
+
+/// `line` in pieces of at most `max` bytes, cut between characters.
+fn pieces(mut line: &str, max: usize) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if line.is_empty() {
+            return None;
+        }
+        let mut at = line.len().min(max);
+        while !line.is_char_boundary(at) {
+            at -= 1;
+        }
+        let (piece, rest) = line.split_at(at);
+        line = rest;
+        Some(piece)
+    })
+}
+
+/// `summary` and page `page` (from 1) of the listing, at most `PAGE` characters. A listing that fits is printed whole,
+/// with no word about pages.
+pub(crate) fn paged(summary: &str, blocks: &[Block], page: usize) -> String {
+    let room = PAGE.saturating_sub(summary.len() + NAV).max(PAGE / 2);
+    let mut pages = vec![String::new()];
+    for block in blocks {
+        let (mut headed, mut begun) = (false, false);
+        for line in block.lines.iter().flat_map(|l| pieces(l, PAGE / 4)) {
+            let head = if headed || block.head.is_empty() {
+                0
+            } else {
+                block.head.len() + " (continued)\n".len()
+            };
+            let used = pages.last().map_or(0, String::len);
+            if used > 0 && used + head + line.len() + 1 > room {
+                pages.push(String::new());
+                headed = false;
+            }
+            if let Some(last) = pages.last_mut() {
+                if !headed && !block.head.is_empty() {
+                    last.push_str(&block.head);
+                    if begun {
+                        last.push_str(" (continued)");
+                    }
+                    last.push('\n');
+                }
+                last.push_str(line);
+                last.push('\n');
+            }
+            (headed, begun) = (true, true);
+        }
+    }
+    let n = pages.len();
+    let page = page.max(1);
+    match pages.get(page - 1) {
+        Some(body) if n == 1 => format!("{summary}{body}"),
+        Some(body) if page < n => {
+            let next = page + 1;
+            format!("{summary}page {page} of {n}; next: --page {next} (MCP page: {next})\n{body}")
+        }
+        Some(body) => format!("{summary}page {page} of {n}, the last\n{body}"),
+        None => format!("{summary}page {page} of {n}: there is no such page\n"),
+    }
+}
 
 /// repo -> path -> how many.
 pub(crate) type Counts = BTreeMap<String, BTreeMap<String, usize>>;
@@ -100,5 +175,82 @@ pub(crate) fn quoted(arg: &str) -> String {
         arg.to_string()
     } else {
         format!("'{}'", arg.replace('\'', "'\\''"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(head: &str, lines: usize) -> Block {
+        Block {
+            head: head.to_string(),
+            lines: (0..lines)
+                .map(|i| format!("  {head} line {i:05} {}", "x".repeat(60)))
+                .collect(),
+        }
+    }
+
+    /// Every page from the first until one names no next page.
+    fn all_pages(summary: &str, blocks: &[Block]) -> Vec<String> {
+        let mut pages = vec![paged(summary, blocks, 1)];
+        while pages[pages.len() - 1].contains("; next: --page ") {
+            pages.push(paged(summary, blocks, pages.len() + 1));
+        }
+        pages
+    }
+
+    #[test]
+    fn an_answer_that_fits_is_printed_as_before() {
+        let said = paged("audit: 2 finding(s)\n", &[block("", 2)], 1);
+        assert!(!said.contains("page "), "{said}");
+        assert_eq!(said.lines().count(), 3, "{said}");
+    }
+
+    #[test]
+    fn a_long_answer_is_cut_into_pages_that_hold_every_line_once() {
+        let blocks = [block("first", 100), block("second", 300)];
+        let pages = all_pages("summary\n", &blocks);
+        assert!(pages.len() > 1);
+        for (i, page) in pages.iter().enumerate() {
+            assert!(page.len() <= PAGE, "page {} is {}", i + 1, page.len());
+            assert!(page.starts_with("summary\n"), "{page}");
+            assert!(page.contains(&format!("page {} of {}", i + 1, pages.len())));
+        }
+        let printed: Vec<&str> = pages
+            .iter()
+            .flat_map(|p| p.lines())
+            .filter(|l| l.starts_with("  "))
+            .collect();
+        let held: Vec<&str> = blocks
+            .iter()
+            .flat_map(|b| b.lines.iter().map(String::as_str))
+            .collect();
+        assert_eq!(printed, held);
+    }
+
+    #[test]
+    fn a_heading_is_said_again_on_the_page_its_lines_run_on_to() {
+        let pages = all_pages("summary\n", &[block("group", 300)]);
+        assert!(pages[0].contains("\ngroup\n"), "{}", pages[0]);
+        assert!(pages[1].contains("\ngroup (continued)\n"), "{}", pages[1]);
+    }
+
+    #[test]
+    fn a_line_longer_than_a_page_is_split_and_none_of_it_is_lost() {
+        let long = Block {
+            head: String::new(),
+            lines: vec!["é".repeat(PAGE)],
+        };
+        let pages = all_pages("s\n", &[long]);
+        assert!(pages.iter().all(|p| p.len() <= PAGE));
+        let kept: usize = pages.iter().map(|p| p.matches('é').count()).sum();
+        assert_eq!(kept, PAGE);
+    }
+
+    #[test]
+    fn a_page_past_the_end_says_so() {
+        let said = paged("summary\n", &[block("", 3)], 4);
+        assert_eq!(said, "summary\npage 4 of 1: there is no such page\n");
     }
 }

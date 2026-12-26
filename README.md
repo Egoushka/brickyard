@@ -95,7 +95,7 @@ one repo and `brickyard show repo:path:line` takes the same prefix.
   SHA-256, a tree-sitter query and a sample that proves they fit. `brickyard languages fetch kotlin` turns on one of the
   14 entries that ship with it. See [docs/guide/languages.md](docs/guide/languages.md).
 - **Finds renamed-variable clones.** `brickyard dups` groups parts with the same shape hash, most duplicated lines
-  first.
+  first. A long answer is one page of at most 8,000 characters with the totals; `--page 2` prints the next.
 - **Says what was just written twice.** `brickyard twins src/a.rs --old before.rs` takes one changed file and, for
   each function the change added, names the existing one: `is a copy of` (the same tokens) and `is a renamed copy of`
   (the same code with its own names changed) are facts; `may do the job of` is a suggestion with the share of body

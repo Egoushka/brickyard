@@ -5,6 +5,8 @@
 
 ### Added
 - **facts store:** test results, coverage, waivers, bugs, campaigns and the ledger live in a database of their own with its own forward-only schema, so a new index format or repo list keeps them; `doctor` prints its path, version and row counts
+- **every repo of ours:** a `repos.toml` store indexes every personal or infra repo that is not archived, not only the active ones, and never anything under `work/`
+- **paged answers:** `dups` and `audit` print totals and one page of at most 8,000 characters; `--page N` (MCP `page`) prints the next; `--json` holds everything
 - **languages by configuration:** `brickyard languages list|check|fetch`; an entry (extensions, pinned WebAssembly grammar, query, sample) adds a language without a new release; 14 entries ship; building now needs Rust 1.95
 - **twins:** `brickyard twins FILE [--old BEFORE]` names the existing function a newly added one copies or seems to repeat; read-only, `--json` for hooks
 - **references reads:** `references find`, `show` and `list` only read the store; after a schema change or on an empty index they name `brickyard references update`, which refills it, in place of refilling it themselves
