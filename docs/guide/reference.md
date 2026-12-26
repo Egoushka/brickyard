@@ -513,7 +513,7 @@ Options:
 ### `brickyard context`
 
 ```text
-Compact task or path context: rules, matching parts and relevant open findings
+A path or part name: rules, matching parts and open findings. A task in plain words: the closest existing parts. With `--task` or `--name` it only reads the index, fast enough to ask before a write
 
 Usage: brickyard context [OPTIONS] [TARGET]...
 
@@ -522,6 +522,12 @@ Arguments:
 
 Options:
       --json                 Print JSON instead of text
+      --task <TASK>          What is about to be written, in plain words
+      --name <NAME>          The name of a function about to be written; repeatable
+      --repo <REPO>          The repo you work in: its parts rank higher
+      --path <PATH>          The file being written, absolute or relative to `--repo`
+      --lang <LANG>          Only parts of this language; taken from `--path` when not given
+      --code-stdin           The new text is on stdin, for the practices that look at it
 ```
 
 ### `brickyard bug`
