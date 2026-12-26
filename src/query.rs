@@ -455,6 +455,16 @@ pub(crate) fn parts_at(store: &Store, at: &str) -> Result<Vec<(Hit, i64, i64)>> 
     Ok(rows)
 }
 
+/// Takes the lines of source out of a part whose path opens a secret: the index may hold it from before the path
+/// became a link to one. True when it did.
+pub(crate) fn withhold(store: &Store, part: &mut Hit) -> bool {
+    let secret = crate::text::secret_at(&store.abs(&part.repo, &part.path), &part.path);
+    if secret {
+        part.sig = crate::text::WITHHELD.to_string();
+    }
+    secret
+}
+
 /// The parts `at` names; source, and findings when asked for, only when exactly one matches.
 pub fn show_parts(store: &Store, at: &str, findings: bool) -> Result<Vec<Shown>> {
     let rows = parts_at(store, at)?;
@@ -467,7 +477,12 @@ pub fn show_parts(store: &Store, at: &str, findings: bool) -> Result<Vec<Shown>>
                 source: None,
                 open_findings: None,
             };
+            let secret = withhold(store, &mut shown.part);
             if !only {
+                return Ok(shown);
+            }
+            if secret {
+                shown.source = Some(crate::text::WITHHELD.to_string());
                 return Ok(shown);
             }
             let h = &shown.part;

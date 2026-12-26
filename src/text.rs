@@ -129,39 +129,94 @@ pub(crate) const WITHHELD: &str = "[withheld: the file's name marks it as secret
 
 /// Whether a file's name says it holds secrets. Its path and line numbers may be named, its content never printed.
 pub(crate) fn secret(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
-    // A copy is as secret as the file it was made from.
-    let mut left = Some(name.as_str());
-    while let Some(name) = left {
-        if names_a_secret(name) {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    // A copy is as secret as the file it was made from, wherever its mark sits.
+    let mut left = vec![name.to_ascii_lowercase()];
+    let mut seen = HashSet::new();
+    while let Some(name) = left.pop() {
+        if names_a_secret(&name) {
             return true;
         }
-        left = without_copy_mark(name);
+        for less in without_one_mark(&name) {
+            if seen.insert(less.clone()) {
+                left.push(less);
+            }
+        }
     }
     false
 }
 
-/// `secret` of what is read when the path is opened: a link shows its target's content.
+/// `secret` of what is read when the path is opened: a link shows its target's content, and any name on the way there
+/// says what that content is.
 pub(crate) fn secret_at(full: &Path, path: &str) -> bool {
-    secret(path)
-        || std::fs::symlink_metadata(full).is_ok_and(|m| m.is_symlink())
-            && std::fs::canonicalize(full).is_ok_and(|to| secret(&to.to_string_lossy()))
+    if secret(path) {
+        return true;
+    }
+    let mut at = full.to_path_buf();
+    // As many steps as the system itself follows; a loop opens nothing.
+    for _ in 0..40 {
+        let Ok(to) = std::fs::read_link(&at) else {
+            break;
+        };
+        at = at.parent().map_or_else(|| to.clone(), |dir| dir.join(&to));
+        if secret(&at.to_string_lossy()) {
+            return true;
+        }
+    }
+    std::fs::symlink_metadata(full).is_ok_and(|m| m.is_symlink())
+        && std::fs::canonicalize(full).is_ok_and(|to| secret(&to.to_string_lossy()))
 }
 
-/// The name less one mark that editors, backup tools and people put on a copy; None when it has none.
+/// The names a copy could have been made from: this one less one mark that editors, backup tools, desktops and people
+/// add, at its end or before its extension.
+fn without_one_mark(name: &str) -> Vec<String> {
+    let mut less: Vec<String> = without_copy_mark(name)
+        .map(str::to_string)
+        .into_iter()
+        .collect();
+    if let Some((base, extension)) = name.rsplit_once('.')
+        && let Some(base) = without_copy_mark(base)
+    {
+        less.push(format!("{base}.{extension}"));
+    }
+    // Swap and lock files put a dot in front of the name.
+    let swap = [".swp", ".swo", ".swn"]
+        .iter()
+        .find_map(|s| name.strip_suffix(s));
+    let hidden = swap
+        .and_then(|n| n.strip_prefix('.'))
+        .or_else(|| name.strip_prefix(".#"));
+    less.extend(hidden.map(str::to_string));
+    less
+}
+
+fn is_copy_word(mark: &str) -> bool {
+    [
+        "bak", "backup", "old", "orig", "save", "copy", "tmp", "swp", "swo",
+    ]
+    .iter()
+    .any(|m| mark.starts_with(m))
+        || !mark.is_empty() && mark.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The name less one mark at its end; None when it has none.
 fn without_copy_mark(name: &str) -> Option<&str> {
     let bare = name.trim_matches('#').trim_end_matches(['.', ' ', '~']);
     if bare.len() < name.len() {
         return Some(bare);
     }
-    let (rest, mark) = name.rsplit_once(['.', '-', '_', ' '])?;
-    let copy = [
-        "bak", "backup", "old", "orig", "save", "copy", "tmp", "swp", "swo",
-    ]
-    .iter()
-    .any(|m| mark.starts_with(m))
-        || !mark.is_empty() && mark.bytes().all(|b| b.is_ascii_digit());
-    (copy && !rest.is_empty()).then_some(rest)
+    // `name (1)`, `name (copy)`, `name (another copy)`; other words in parentheses are no mark of their own.
+    let bracketed = name
+        .strip_suffix(')')
+        .and_then(|n| n.rsplit_once('('))
+        .and_then(|(rest, inside)| Some((rest, inside.split(' ').find(|w| is_copy_word(w))?)));
+    let (rest, mark) = match bracketed {
+        Some(found) => found,
+        None => name.rsplit_once(['.', '-', '_', ' '])?,
+    };
+    // `name - Copy` leaves `name - ` behind.
+    let rest = rest.trim_end_matches([' ', '-', '_']);
+    (is_copy_word(mark) && !rest.is_empty()).then_some(rest)
 }
 
 fn names_a_secret(name: &str) -> bool {
@@ -921,6 +976,27 @@ mod tests {
             "kubeconfig.2026-12-25",
             ".netrc.save",
             "secrets-old",
+            "id_rsa.bak(server)",
+            "server.pem.old(prod)",
+            "secrets.bak(x)",
+            // The mark before the extension.
+            "secrets copy.yaml",
+            "credentials_old.json",
+            "secrets-2026-12-25.yaml",
+            "conf/secrets (1).toml",
+            "secrets - Copy.yaml",
+            // The marks desktops put after a name.
+            "id_rsa - Copy",
+            "id_rsa (copy)",
+            "id_rsa (1)",
+            "id_rsa (another copy)",
+            "id_rsa - Copy (2)",
+            // A swap file hides the name behind a dot.
+            ".id_rsa.swp",
+            ".kubeconfig.swp",
+            ".#kubeconfig",
+            // Either separator.
+            r"conf\.env",
         ] {
             assert!(secret(name), "{name} would be shown");
         }
@@ -935,6 +1011,13 @@ mod tests {
             "copy",
             "1",
             "",
+            "notes (1).txt",
+            "report - Copy.yaml",
+            "secrets (copy).md",
+            "secrets copy.py",
+            "id_rsa (1).pub",
+            ".notes.swp",
+            "secrets-manager.yaml",
         ] {
             assert!(!secret(name), "{name:?} would be withheld");
         }
@@ -952,5 +1035,22 @@ mod tests {
         assert!(secret_at(&at("notes.txt"), "notes.txt"));
         assert!(!secret_at(&at("other.txt"), "other.txt"));
         assert!(!secret_at(&at("open.txt"), "open.txt"));
+    }
+
+    /// The secret name may be any step of the way: `memo.txt -> .env -> shared/values`.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_through_a_secret_name_is_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::create_dir(at("shared")).unwrap();
+        std::fs::write(at("shared/values"), "A=1").unwrap();
+        std::os::unix::fs::symlink("shared/values", at(".env")).unwrap();
+        std::os::unix::fs::symlink(".env", at("memo.txt")).unwrap();
+        std::os::unix::fs::symlink("shared/values", at("plain.txt")).unwrap();
+        std::os::unix::fs::symlink("loop.txt", at("loop.txt")).unwrap();
+        assert!(secret_at(&at("memo.txt"), "memo.txt"));
+        assert!(!secret_at(&at("plain.txt"), "plain.txt"));
+        assert!(!secret_at(&at("loop.txt"), "loop.txt"));
     }
 }
