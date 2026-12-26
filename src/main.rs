@@ -1905,11 +1905,13 @@ fn main() -> Result<()> {
             unreachable!("handled above")
         }
     };
-    print!("{out}");
-    if let Some(line) = behind {
-        println!("{line}");
-    }
-    Ok(())
+    stream(|to| {
+        to.write_all(out.as_bytes())?;
+        if let Some(line) = behind {
+            writeln!(to, "{line}")?;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

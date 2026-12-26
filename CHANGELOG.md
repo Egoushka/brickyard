@@ -12,8 +12,8 @@
 - **MCP server name and words:** the server calls itself `brickyard` with its version; "codex" reads "code checks"
 - **taste ledger:** the repo no longer carries a ledger of its own; `examples/taste/` has a neutral one and its format
 - **third-party notices:** `THIRD-PARTY-NOTICES.md` holds the licence texts of everything linked into a release build
-- **version and docs:** `--version` adds the commit it was built from; the guide says that releases exist and for which platforms; the README install line fails when `curl` is missing instead of exiting 0\n- **tool groups:** `brickyard mcp --tools core|all|<groups>` offers only those tools, and the server instructions name only them; the default stays `all`
-- **README commands are checked:** every command in the README runs against the build (`cargo test`) and against the latest release (`readme-release` workflow); what the release lacks is listed in the README\n- **version and docs:** `--version` adds the commit it was built from; the guide says that releases exist and for which platforms; the README install line fails when `curl` is missing instead of exiting 0\n- **tool groups:** `brickyard mcp --tools core|all|<groups>` offers only those tools, and the server instructions name only them; the default stays `all`
+- **version and docs:** `--version` adds the commit it was built from; the guide says that releases exist and for which platforms
+- **README commands are checked:** every command in the README runs against the build (`cargo test`) and against the latest release (`readme-release` workflow)
 - **no default board command:** `notify` runs only the command in `BRICKYARD_BOARD_CMD`, and says so when it is unset; before, it ran `wh board add`
 - **help text:** every command and argument has a description; server instructions no longer assume one setup
 - **what is indexed:** `index`, `doctor` and the first answer say when a `repos.toml` above the current repo replaces it, and `index`, `find` and `dups` say "nothing indexed" on an index with no code

@@ -143,3 +143,17 @@ fn help_leaves_out_the_setting_only_one_command_family_reads() {
     assert!(!help(&["find", "--help"]).contains("--ledger"));
     assert!(help(&["dups", "--help"]).contains("Print every group"));
 }
+
+#[test]
+fn a_reader_that_stops_early_ends_the_answer_quietly() {
+    let dir = one_function();
+    let state = tempfile::tempdir().unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let o = brickyard(dir.path(), state.path(), &["find", "parse date"])
+        .stdout(writer)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", said(&o));
+    assert!(!said(&o).contains("panicked"), "{}", said(&o));
+}
