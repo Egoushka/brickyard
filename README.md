@@ -102,6 +102,7 @@ Install. The script checks the sha256 of the build and puts `brickyard` in `~/.l
 
 ```sh
 curl -fsSL https://github.com/Egoushka/brickyard/releases/latest/download/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"   # this shell only; add it to your profile to keep it
 ```
 
 Then ask the question from the picture, in the repository it comes from:
@@ -141,7 +142,7 @@ cargo install --locked --path .
 
 ## Use it from your coding agent
 
-`brickyard mcp` is an MCP server on stdio with 35 tools in release 1.0.0 (56 in a build from source). Add it to your MCP client (Claude Code, Cursor and others) and name the repository it should answer about:
+`brickyard mcp` is an MCP server on stdio with 56 tools in a build from source (35 in release 1.0.0). Add it to your MCP client (Claude Code, Cursor and others) and name the repository it should answer about:
 
 ```text
 {"command": "brickyard", "args": ["mcp", "--root", "/path/to/repo"]}
