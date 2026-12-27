@@ -400,3 +400,27 @@ fn an_older_builds_index_is_read_again_once_and_keeps_its_records() {
     let waived = waived.iter().find(|f| f["id"] == finding.as_str()).unwrap();
     assert_eq!(waived["waived"], "kept apart on purpose", "{waived}");
 }
+
+#[test]
+fn find_says_when_nothing_matches_well() {
+    let dir = repo(&[
+        (
+            "dates.py",
+            "def parse_date(text):\n    return text\n".into(),
+        ),
+        ("names.py", "def slugify(title):\n    return title\n".into()),
+    ]);
+    let state = tempfile::tempdir().unwrap();
+    let ask = |words: &str| {
+        let out = brickyard(dir.path(), state.path(), &["find", words])
+            .output()
+            .unwrap();
+        said(&out)
+    };
+    let fits = ask("parse date");
+    assert!(fits.contains("parse_date"), "{fits}");
+    assert!(!fits.contains("nothing matches this well"), "{fits}");
+    let weak = ask("parse the kubernetes ingress manifest");
+    assert!(weak.starts_with("nothing matches this well"), "{weak}");
+    assert!(weak.contains("parse_date"), "{weak}");
+}

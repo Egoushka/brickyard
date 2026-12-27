@@ -840,13 +840,14 @@ impl Server {
             };
             answered(s, true, |s| {
                 let hits = query::find(s, &a.query, &opts)?;
+                let weak = query::none_fits(s, &a.query, &hits)?;
                 Ok(Answer {
                     text: match crate::indexed::nothing(s)? {
                         Some(none) if hits.is_empty() => none,
-                        _ => query::found(s, &hits, &opts)?,
+                        _ => query::found(s, &hits, &opts, weak)?,
                     },
                     used: query::files_of(&hits),
-                    missed: hits.is_empty(),
+                    missed: hits.is_empty() || weak,
                 })
             })
         })
