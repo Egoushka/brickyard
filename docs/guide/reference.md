@@ -50,6 +50,10 @@ Re-indexes files that changed and prints one line, for example `walked 14 repars
 
 Which folders are read: `--root` if given, else the `--manifest` or `BRICKYARD_MANIFEST` file, else the first `repos.toml` in the current folder or above it, else the current folder. When a `repos.toml` above your repo replaces it, `index`, `doctor` and the first answer say so and whether your repo is among those listed; `brickyard --root PATH` reads only that folder. An index with no code answers `nothing indexed` to `index`, `find` and `dups`.
 
+Test results, coverage, waivers, bugs and the ledger sit in a second database that
+no index rebuild touches: `.brickyard/facts.db` beside your `repos.toml` (ignored by git), else beside the index.
+Back up that folder; `facts.db.copy` is the whole copy a file backup can read while brickyard runs.
+
 ### languages
 
 ```bash
@@ -148,6 +152,28 @@ brickyard dups [--all]
 ```
 
 Groups parts that have the same shape, most duplicated lines first. It prints `N duplicated lines, M parts` for each group, then one line per member. Without `--all` it cuts at the largest drop; `--all` lists every group. If there are none, it prints `no same-shape parts`.
+
+### twins
+
+`brickyard twins src/a.rs --old before.rs` takes one changed file and, for
+each function the change added, names the existing one: `is a copy of` (the same tokens) and `is a renamed copy of`
+(the same code with its own names changed) are facts; `may do the job of` is a suggestion with the share of body
+words the two have in common. It reads the index and never writes it, so it can run after every edit; a function
+added since the index was last checked is not seen, and the answer says how old that check is. It compares the
+built-in languages: a file of another, or one named as secret, is answered `not checked`, and so are candidates it
+could not compare, with their count and the reason, and a file in no repo of the store. A candidate that was
+deleted, moved or renamed since the index was written is left out, because the function is no longer there.
+
+### check
+
+`brickyard check --dir . --base origin/main --at ship` reads the diff (commits, the
+worktree and untracked files; `--head REV` for a commit) and names, for the added lines only, functions that copy an
+existing one, same-shape copies the change left untouched, and weak tests (from `agent-checks`, when it is
+installed; it is killed after 10 s, `BRICKYARD_AGENT_CHECKS_SECONDS`). It warns and never fails a build: exit 0
+checked, 3 not checked with the reason, also when the check itself goes wrong. What could not be compared is listed
+under `unchecked`, never counted as clean. Each finding is a row in the facts store that ends as fixed, waived
+(`brickyard waive ID --reason`) or ignored at `--at merge`. It does not refresh the index, so run it before the
+refresh that follows a merge. A folder under a workspace's `work/` is refused, also when `--root` names it.
 
 ### stats
 
