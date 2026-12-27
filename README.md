@@ -126,7 +126,8 @@ If a command fails, `brickyard doctor` prints a report without secrets to paste 
 <details>
 <summary>Build from source</summary>
 
-You need Rust 1.95 or newer, a C compiler and git. The first build takes a few minutes.
+You need Rust 1.95 or newer, a C compiler and git. The first build is long: `cargo` reported 4 min 22 s for it on four
+CPUs of a busy shared machine.
 
 ```sh
 git clone https://github.com/Egoushka/brickyard && cd brickyard
@@ -202,7 +203,7 @@ are read again. More in [how it works](docs/guide/how-it-works.md).
 - The copy check is not proof against renaming. In C#, renaming a lambda parameter (`d =>` to `v =>`) was enough to
   get the example above accepted.
 - `rename` changes only the callers it can resolve exactly. Renaming `CheckLuhnDigit` in `attest` left its
-  `[by-name]` callers on the old name, so build after a rename.
+  `[by-name]` callers on the old name ([#54](https://github.com/Egoushka/brickyard/issues/54)), so build after a rename.
 - It has no server process, web page or UI: the command line and the MCP server are the whole interface.
 - It splits only the languages above into parts. Any other text file is searched as text.
 
