@@ -1,8 +1,8 @@
 //! Lookups asked from inside a linked git worktree are answered from its files: the workspace store holds the main
 //! checkout, so it would answer with code the caller is not working on.
 
-use crate::change::Request;
 use crate::fresh::Background;
+use crate::request::Request;
 use crate::store::{Store, base_repo, resolve_roots};
 use anyhow::{Context as _, Result};
 use std::path::{Path, PathBuf};

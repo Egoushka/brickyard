@@ -516,6 +516,22 @@ pub fn resolved_import_specs(
         .collect())
 }
 
+/// Run `f` with a lookup from (importing file, TypeScript specifier) to the file of the tree it means.
+pub(crate) fn with_ts_resolver<T>(
+    store: &Store,
+    repo: &str,
+    f: impl FnOnce(&dyn Fn(&str, &str) -> Option<String>) -> T,
+) -> Result<T> {
+    let r = Repo::load(store, repo, None)?;
+    let cx = Ctx::new(&r);
+    Ok(f(&|from, spec| {
+        resolve_import(&cx, from, &format!("ts:{spec}"))
+            .into_iter()
+            .next()
+            .map(|(path, _)| path)
+    }))
+}
+
 /// Calls do not cross languages: a Rust `run()` never reaches a Python `run`.
 pub(crate) fn family(path: &str) -> &'static str {
     match Lang::from_path(path) {

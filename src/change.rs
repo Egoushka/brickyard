@@ -2,48 +2,14 @@
 //! which callers and tests reach the changed parts, and a refreshed store. A refused request writes nothing.
 
 use crate::parse::{self, Lang};
+pub use crate::request::Request;
 use crate::store::{Root, Store, one_checkout};
 use crate::worktree::{self, Caller};
 use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{OptionalExtension, params};
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-
-/// One change request: `edit` (exact text swap), `add` (new file or insert source after a part),
-/// `replace` (one whole part by address), `rename` (exact callers/imports), `delete` (no callers
-/// unless receipt) or `move` (same tree). Optional `receipt` passes duplicate-shape/caller guards and
-/// is recorded as a miss; `dry_run` validates and reports without writing.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-pub struct Request {
-    pub op: String,
-    #[serde(default)]
-    pub repo: Option<String>,
-    #[serde(default)]
-    pub path: Option<String>,
-    #[serde(default)]
-    pub at: Option<String>,
-    #[serde(default)]
-    pub old: Option<String>,
-    #[serde(default)]
-    pub new: Option<String>,
-    #[serde(default)]
-    pub replace_all: bool,
-    #[serde(default)]
-    pub source: Option<String>,
-    #[serde(default)]
-    pub after: Option<String>,
-    #[serde(default)]
-    pub receipt: Option<String>,
-    #[serde(default)]
-    pub agent: Option<String>,
-    #[serde(default)]
-    pub dry_run: bool,
-    /// The absolute path of the checkout the caller works in; needed when the repo has linked worktrees.
-    #[serde(default)]
-    pub dir: Option<String>,
-}
 
 #[derive(Debug, Clone)]
 pub struct Outcome {
@@ -480,7 +446,7 @@ fn one_part(store: &Store, at: &str, op: &str) -> Result<RowPart> {
             op,
             at,
             "no part at this address",
-            &["address as [repo:]path:line or a (qualified) name".to_string()],
+            &["address as [repo:]path:line, [repo:]path:name or a (qualified) name".to_string()],
         ));
     }
     if cands.len() > 1 {
@@ -508,6 +474,47 @@ fn one_part(store: &Store, at: &str, op: &str) -> Result<RowPart> {
         ));
     }
     Ok(cands.into_iter().next().unwrap())
+}
+
+/// `path:name` of a top-level constant in TypeScript or JavaScript: the store keeps functions and types only.
+fn top_level_value(store: &Store, at: &str) -> Result<Option<RowPart>> {
+    let (repo, rest) = crate::query::split_repo(store, at);
+    let Some((path, name)) = rest.rsplit_once(':') else {
+        return Ok(None);
+    };
+    if crate::graph::family(path) != "js" {
+        return Ok(None);
+    }
+    // A method of the same name is another part; the constant is meant.
+    if lookup_parts(store, at)?.iter().any(|p| p.qname == name) {
+        return Ok(None);
+    }
+    let mut st = store
+        .conn
+        .prepare("SELECT repo FROM files WHERE path=?1 AND (?2 IS NULL OR repo=?2)")?;
+    let repos = st
+        .query_map(params![path, repo], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let [repo] = repos.as_slice() else {
+        return Ok(None);
+    };
+    let text =
+        std::fs::read_to_string(store.abs(repo, path)).with_context(|| format!("read {path}"))?;
+    let Some(span) = crate::rewire::declaration(path, &text, name) else {
+        return Ok(None);
+    };
+    let line = |at: usize| text[..at].matches('\n').count() as i64 + 1;
+    Ok(Some(RowPart {
+        repo: repo.clone(),
+        path: path.to_string(),
+        start_line: line(span.start),
+        end_line: line(span.end),
+        start_byte: span.start as i64,
+        end_byte: span.end as i64,
+        kind: "value".into(),
+        qname: name.to_string(),
+        name: name.to_string(),
+    }))
 }
 
 fn part_abs(store: &Store, p: &RowPart, op: &str) -> Result<PathBuf> {
@@ -944,6 +951,110 @@ fn delete_op(store: &mut Store, req: &Request, caller: &Caller) -> Result<Outcom
     })
 }
 
+/// Every text, or none: a failed write may leave half a file, so that one is put back too.
+fn write_all(writes: &[(&Path, Option<&str>, &str)]) -> Result<()> {
+    for (n, (abs, _, new)) in writes.iter().enumerate() {
+        let Err(err) = std::fs::write(abs, new.as_bytes()) else {
+            continue;
+        };
+        let mut left = Vec::new();
+        for (abs, old, _) in &writes[..=n] {
+            let back = match old {
+                Some(old) => std::fs::write(abs, old.as_bytes()),
+                None if abs.exists() => std::fs::remove_file(abs),
+                None => Ok(()),
+            };
+            // A file that could not be written at all still holds its old text.
+            let same = old.is_some_and(|o| std::fs::read(abs).is_ok_and(|now| now == o.as_bytes()));
+            if back.is_err() && !same {
+                left.push(abs.display().to_string());
+            }
+        }
+        if left.is_empty() {
+            bail!("write {}: {err}; nothing was changed", abs.display());
+        }
+        bail!(
+            "write {}: {err}; could not put back {}",
+            abs.display(),
+            left.join(", ")
+        );
+    }
+    Ok(())
+}
+
+fn reaches(edges: &BTreeMap<&str, BTreeSet<String>>, from: &str, to: &str) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![from];
+    while let Some(f) = todo.pop() {
+        if f == to {
+            return true;
+        }
+        if seen.insert(f)
+            && let Some(next) = edges.get(f)
+        {
+            todo.extend(next.iter().map(String::as_str));
+        }
+    }
+    false
+}
+
+/// The nearest package.json makes `.js` files ES modules, which need the extension in an import.
+fn es_package(root: &Path, path: &str) -> bool {
+    root.join(path)
+        .ancestors()
+        .skip(1)
+        .take_while(|d| d.starts_with(root))
+        .find_map(|d| std::fs::read_to_string(d.join("package.json")).ok())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .is_some_and(|v| v["type"] == "module")
+}
+
+/// Modules of Node that are also imported without `node:`.
+const NODE: &str = "assert async_hooks buffer child_process cluster crypto dgram dns events fs http http2 https module net os path perf_hooks process querystring readline stream string_decoder timers tls tty url util v8 vm worker_threads zlib";
+
+/// What the index does not hold: a file with imports that are not read (Vue, Svelte, Astro, MDX, HTML) that names both
+/// the source and the part, and the packages the tree asks for.
+fn outside_the_index(root: &Path, stem: &str, name: &str) -> (Option<String>, BTreeSet<String>) {
+    let mut importer = None;
+    let mut packages: BTreeSet<String> = NODE.split(' ').map(str::to_string).collect();
+    for e in ignore::WalkBuilder::new(root).build().flatten() {
+        let path = e.path();
+        if e.file_name() == "package.json" {
+            let v = std::fs::read_to_string(path)
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .unwrap_or_default();
+            for part in [
+                "dependencies",
+                "devDependencies",
+                "peerDependencies",
+                "optionalDependencies",
+            ] {
+                if let Some(deps) = v[part].as_object() {
+                    packages.extend(deps.keys().cloned());
+                }
+            }
+        } else if importer.is_none()
+            && path.extension().is_some_and(|x| {
+                ["vue", "svelte", "astro", "mdx", "html"]
+                    .iter()
+                    .any(|k| x == *k)
+            })
+            && std::fs::read_to_string(path).is_ok_and(|t| {
+                // A module name ends in the file's name: `"./a"`, `'@/a.ts'`.
+                let named = ["\"", "'", ".ts", ".js", ".mjs"]
+                    .iter()
+                    .any(|end| t.contains(&format!("/{stem}{end}")));
+                named && t.contains("import") && crate::rewire::names_word(&t, name)
+            })
+        {
+            let path = path.strip_prefix(root).unwrap_or(path);
+            importer = Some(path.display().to_string());
+        }
+    }
+    (importer, packages)
+}
+
 fn move_op(store: &mut Store, req: &Request, caller: &Caller) -> Result<Outcome> {
     let op = "move";
     let at = req
@@ -955,7 +1066,10 @@ fn move_op(store: &mut Store, req: &Request, caller: &Caller) -> Result<Outcome>
         .as_deref()
         .ok_or_else(|| refuse(op, at, "move needs `path` (destination file)", &[]))?;
     let dest_rel = normalize_rel(dest_raw).map_err(|e| refuse(op, at, &e.to_string(), &[]))?;
-    let p = one_part(store, at, op)?;
+    let p = match top_level_value(store, at)? {
+        Some(value) => value,
+        None => one_part(store, at, op)?,
+    };
     if let Some(repo) = req.repo.as_deref().filter(|r| !r.is_empty())
         && repo != p.repo
     {
@@ -999,14 +1113,6 @@ fn move_op(store: &mut Store, req: &Request, caller: &Caller) -> Result<Outcome>
         params![p.repo, p.path, p.start_byte, p.end_byte],
         |r| r.get(0),
     )?;
-    if nested > 0 {
-        return Err(refuse(
-            op,
-            at,
-            &format!("part overlaps {nested} other part(s); move the whole container or a leaf"),
-            &[],
-        ));
-    }
     let dup_q: i64 = store.conn.query_row(
         "SELECT count(*) FROM parts p JOIN files f ON f.id=p.file_id
          WHERE f.repo=?1 AND f.path=?2 AND p.qname=?3",
@@ -1030,13 +1136,142 @@ fn move_op(store: &mut Store, req: &Request, caller: &Caller) -> Result<Outcome>
         Err(e) => return Err(anyhow!("read {}: {e}", dest_abs.display())),
     };
     let source_part = &text[start..end];
-    let new_source = format!("{}{}", &text[..start], &text[end..]);
-    let new_dest = match &dest_old {
-        None => source_part.to_string(),
-        Some(existing) if existing.is_empty() => source_part.to_string(),
-        Some(existing) if existing.ends_with('\n') => format!("{existing}\n{source_part}"),
-        Some(existing) => format!("{existing}\n\n{source_part}"),
-    };
+    let mut notes = Vec::new();
+    let mut others: BTreeMap<String, (PathBuf, String, String)> = BTreeMap::new();
+    let mut rewired = None;
+    if crate::graph::family(&p.path) == "js" && crate::graph::family(&dest_rel) == "js" {
+        let mut files = BTreeMap::from([(p.path.clone(), text.clone())]);
+        if let Some(d) = &dest_old {
+            files.insert(dest_rel.clone(), d.clone());
+        }
+        let edges = crate::graph::imports(store, &p.repo)?;
+        for e in &edges {
+            if e.to == p.path && !files.contains_key(&e.from) {
+                let abs = root.path.join(&e.from);
+                let t = std::fs::read_to_string(&abs)
+                    .with_context(|| format!("read {}", abs.display()))?;
+                files.insert(e.from.clone(), t);
+            }
+        }
+        // The import map holds no `import("./x")` and no mock, so files that only name the source that way are read too.
+        let stem = p.path.rsplit('/').next().unwrap_or(&p.path);
+        let stem = stem.split_once('.').map_or(stem, |(s, _)| s);
+        let stem = match stem {
+            "index" => p.path.rsplit('/').nth(1).unwrap_or(stem),
+            _ => stem,
+        };
+        let mut st = store
+            .conn
+            .prepare("SELECT path FROM files WHERE repo=?1 ORDER BY path")?;
+        let paths = st
+            .query_map(params![p.repo], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut like = None;
+        for path in &paths {
+            if crate::graph::family(path) != "js" || files.contains_key(path) {
+                continue;
+            }
+            // A file gone since the index was read imports nothing.
+            if let Ok(t) = std::fs::read_to_string(root.path.join(path)) {
+                like = like.or_else(|| crate::rewire::style_of(&t));
+                if t.contains(stem)
+                    || t.contains("import(`")
+                    || crate::rewire::names_word(&t, &p.qname)
+                {
+                    files.insert(path.clone(), t);
+                }
+            }
+        }
+        drop(st);
+        if like.is_none() && crate::graph::family(&p.path) == "js" && !p.path.ends_with("ts") {
+            like = es_package(&root.path, &p.path).then(|| "./x.js".to_string());
+        }
+        // Single-file components import too, and their imports are not read here.
+        let (mixed, packages) = outside_the_index(&root.path, stem, &p.qname);
+        let mv = crate::rewire::Move {
+            name: &p.qname,
+            at: start,
+            from: &p.path,
+            to: &dest_rel,
+            like,
+            paths: &paths,
+            packages: &packages,
+        };
+        let planned = crate::graph::with_ts_resolver(store, &p.repo, |resolve| {
+            if let Some(path) = mixed {
+                return Err(format!(
+                    "{path} may import it, and imports in such a file are not rewritten"
+                ));
+            }
+            let (texts, said) = crate::rewire::plan(&mv, &files, resolve)?;
+            let mut now: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+            for e in &edges {
+                now.entry(&e.from).or_default().insert(e.to.clone());
+            }
+            let mut then = now.clone();
+            for (path, t) in &texts {
+                then.insert(path, crate::rewire::loads(path, t, &dest_rel, resolve));
+            }
+            // A new file stands where the source stood.
+            let was = |f: &str| match &dest_old {
+                None if f == dest_rel => p.path.clone(),
+                _ => f.to_string(),
+            };
+            for from in texts.keys() {
+                for to in &then[from.as_str()] {
+                    let (a, b) = (was(from), was(to));
+                    let old = a == b || (reaches(&now, &a, &b) && reaches(&now, &b, &a));
+                    if from != to && !old && reaches(&then, to, from) {
+                        return Err(format!("{from} and {to} would import each other"));
+                    }
+                }
+            }
+            Ok((texts, said))
+        })?;
+        match planned {
+            Ok((mut texts, said)) => {
+                notes.extend(said);
+                let (Some(s), Some(d)) = (texts.remove(&p.path), texts.remove(&dest_rel)) else {
+                    bail!("a move that leaves its own files as they were");
+                };
+                rewired = Some((s, d));
+                for (path, new) in texts {
+                    let abs = root.path.join(&path);
+                    writable(caller, &abs, op, &path)?;
+                    let old = files.remove(&path).unwrap_or_default();
+                    others.insert(path, (abs, old, new));
+                }
+            }
+            Err(why) if req.receipt.as_deref().is_none_or(|r| r.trim().is_empty()) => {
+                return Err(refuse(
+                    op,
+                    &display,
+                    &why,
+                    &["pass a receipt to move the text alone and fix the imports by hand".into()],
+                ));
+            }
+            Err(why) => notes.push(format!("imports left as they were: {why}")),
+        }
+    }
+    let imports_done = rewired.is_some();
+    if nested > 0 && !imports_done {
+        return Err(refuse(
+            op,
+            at,
+            &format!("part overlaps {nested} other part(s); move the whole container or a leaf"),
+            &[],
+        ));
+    }
+    let (new_source, new_dest) = rewired.unwrap_or_else(|| {
+        let new_source = format!("{}{}", &text[..start], &text[end..]);
+        let new_dest = match &dest_old {
+            None => source_part.to_string(),
+            Some(existing) if existing.is_empty() => source_part.to_string(),
+            Some(existing) if existing.ends_with('\n') => format!("{existing}\n{source_part}"),
+            Some(existing) => format!("{existing}\n\n{source_part}"),
+        };
+        (new_source, new_dest)
+    });
     let dest_before = dest_old.as_deref().unwrap_or("");
     for (lang, old_text, new_text, display) in [
         (
@@ -1063,6 +1298,13 @@ fn move_op(store: &mut Store, req: &Request, caller: &Caller) -> Result<Outcome>
             }
         }
     }
+    for (path, (_, old, new)) in &others {
+        let bad = Lang::from_path(path)
+            .is_some_and(|l| !parse::new_errors(l, old.as_bytes(), new.as_bytes()).is_empty());
+        if bad {
+            return Err(refuse(op, path, "its new imports have syntax errors", &[]));
+        }
+    }
     let anchor = format!("{}::{}", p.path, p.qname);
     let edges = crate::graph::edges_where(store, &p.repo, |kind, _, to| {
         kind != "imports" && to == anchor
@@ -1077,8 +1319,7 @@ fn move_op(store: &mut Store, req: &Request, caller: &Caller) -> Result<Outcome>
         .filter(|e| e.kind == "tests" && e.to == anchor)
         .map(|e| (e.from.clone(), e.how))
         .collect();
-    let mut notes = Vec::new();
-    if !callers.is_empty() {
+    if !callers.is_empty() && !imports_done {
         let reason = req
             .receipt
             .as_deref()
@@ -1126,6 +1367,15 @@ fn move_op(store: &mut Store, req: &Request, caller: &Caller) -> Result<Outcome>
         "  files ({}): {display}, {dest_display}",
         if dest_old.is_some() { 2 } else { 1 }
     );
+    if imports_done {
+        let paths: Vec<&str> = others.keys().map(String::as_str).collect();
+        let _ = writeln!(
+            out,
+            "  imports rewritten in {} other file(s): {}",
+            paths.len(),
+            paths.join(", ")
+        );
+    }
     for n in &notes {
         let _ = writeln!(out, "  {n}");
     }
@@ -1138,12 +1388,16 @@ fn move_op(store: &mut Store, req: &Request, caller: &Caller) -> Result<Outcome>
         if let Some(parent) = dest_abs.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(&src_abs, new_source.as_bytes())
-            .with_context(|| format!("write {}", src_abs.display()))?;
-        if let Err(err) = std::fs::write(&dest_abs, new_dest.as_bytes()) {
-            let _ = std::fs::write(&src_abs, text.as_bytes());
-            return Err(err.into());
-        }
+        let mut writes: Vec<(&Path, Option<&str>, &str)> = vec![
+            (&src_abs, Some(&text), &new_source),
+            (&dest_abs, dest_old.as_deref(), &new_dest),
+        ];
+        writes.extend(
+            others
+                .values()
+                .map(|(abs, old, new)| (abs.as_path(), Some(old.as_str()), new.as_str())),
+        );
+        write_all(&writes)?;
         let refresh = store.refresh()?;
         let _ = writeln!(out, "  index: {refresh}");
         let mut findings = Vec::new();
@@ -1472,7 +1726,7 @@ fn replace_text(store: &Store, req: &Request) -> Result<(String, String, PathBuf
             op,
             at,
             "no part at this address",
-            &["address as [repo:]path:line or a (qualified) name".to_string()],
+            &["address as [repo:]path:line, [repo:]path:name or a (qualified) name".to_string()],
         ));
     }
     if cands.len() > 1 {
@@ -1596,6 +1850,18 @@ fn lookup_parts(store: &Store, at: &str) -> Result<Vec<RowPart>> {
         let rows = st.query_map(params![path, line, repo.as_deref()], map)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     } else {
+        if let Some((path, name)) = rest.rsplit_once(':') {
+            let mut st = store.conn.prepare(&format!(
+                "{cols} WHERE f.path = ?1 AND (p.qname = ?2 OR p.name = ?2) AND (?3 IS NULL OR f.repo = ?3)
+                 ORDER BY f.repo, p.start_line"
+            ))?;
+            let rows = st
+                .query_map(params![path, name, repo.as_deref()], map)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if !rows.is_empty() {
+                return Ok(rows);
+            }
+        }
         let sql = format!(
             "{cols} WHERE (p.qname = ?1 OR p.name = ?1 OR substr(p.qname, -(length(?1) + 1)) = '.' || ?1)
                AND (?2 IS NULL OR f.repo = ?2)

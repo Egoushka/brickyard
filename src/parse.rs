@@ -187,7 +187,7 @@ pub struct SyntaxError {
 }
 
 /// The tree of a compiled-in language.
-fn tree(lang: Lang, src: &[u8]) -> Option<Tree> {
+pub(crate) fn tree(lang: Lang, src: &[u8]) -> Option<Tree> {
     let mut parser = Parser::new();
     parser.set_language(&lang.grammar()?).ok()?;
     parser.parse(src, None)

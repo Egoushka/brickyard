@@ -566,7 +566,7 @@ pub struct AddArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReplaceArgs {
-    /// Part address: [repo:]path:line or (qualified) name.
+    /// Part address: [repo:]path:line, [repo:]path:name or (qualified) name.
     at: String,
     /// New source of the whole part.
     source: String,
@@ -584,7 +584,7 @@ pub struct ReplaceArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RenameArgs {
-    /// Part address: [repo:]path:line or (qualified) name.
+    /// Part address: [repo:]path:line, [repo:]path:name or (qualified) name.
     at: String,
     /// New identifier name.
     new: String,
@@ -600,7 +600,7 @@ pub struct RenameArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteArgs {
-    /// Part address: [repo:]path:line or (qualified) name.
+    /// Part address: [repo:]path:line, [repo:]path:name or (qualified) name.
     at: String,
     /// Why remaining callers are safe or will be updated; recorded as a receipt.
     receipt: Option<String>,
@@ -616,7 +616,7 @@ pub struct DeleteArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MoveArgs {
-    /// Part address: [repo:]path:line or (qualified) name.
+    /// Part address: [repo:]path:line, [repo:]path:name or (qualified) name.
     at: String,
     /// Destination file path, in the same tree.
     path: String,
@@ -973,7 +973,7 @@ impl Server {
 
     #[tool(
         name = "move",
-        description = "Move one part to another file in the same tree. Callers refuse unless a receipt says why they are safe; validates both files, refreshes the index and reports open findings.",
+        description = "Move one part, or a top-level constant, to another file in the same tree. In TypeScript and JavaScript the imports follow: both files, every importer, re-export and barrel, and private helpers only the part uses go along; when that is not safe it says what to move first and writes nothing. In other languages callers refuse unless a receipt says why they are safe. Importers by package name are not followed: run the type check. Validates the files, refreshes the index and reports open findings.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
