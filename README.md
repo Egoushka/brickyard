@@ -13,7 +13,88 @@ Ask your repository whether a part that does X already exists, and get one line 
 
 It is a command line tool and an MCP server for coding agents. It splits the code into parts (functions, methods, types) with tree-sitter, keeps them in SQLite and answers a question in plain words. It reads Rust, Python, TypeScript, JavaScript, Go and C#; more languages come [by configuration](docs/guide/languages.md).
 
-**Status:** usable. Latest release 1.0.0, for Linux with glibc (x86_64, arm64) and macOS on Apple silicon.
+**Status:** usable. Latest release 1.0.0, for Linux with glibc (x86_64, arm64) and macOS on Apple silicon. With glibc
+older than 2.39 (Debian 12, for one) the 1.0.0 binary prints a `GLIBC_2.39` warning before each answer and still
+answers.
+
+## What a parts index lets an agent do
+
+An agent that reads files learns about the code it happened to open. These answers come from the whole tree, with no
+model call, in release 1.0.0:
+
+- **Refuse the second copy before it exists.** A change sent through `brickyard change` (MCP tools `add`, `edit`,
+  `replace`) that would write a function of an existing shape (its code with names and literals taken out) writes
+  nothing and names the original, even when the function and its variables have new names.
+  [The run below](#a-second-copy-turned-away) shows it.
+- **Know what breaks before deleting.** `delete` refuses while something still calls the part, and lists the callers.
+- **Ask several repositories at once.** Repeat `--root`, or point `--manifest` at a list of repositories, and each
+  line of the answer starts with the repository it comes from.
+- **Keep parallel agents off each other's work.** `claim` takes a piece of work, with a reason, until a lease runs
+  out; a second agent gets an error naming the holder, and `ledger` shows what was changed, refused and claimed.
+- **Run checks that need no reviewer.** `audit` reports duplicate shapes, called functions no test reaches, import
+  cycles and layer rules broken (those you declare in `blueprint.toml`), each with a stable ID. `rules` lists what it
+  checks.
+
+## A second copy, turned away
+
+[attest](https://github.com/Egoushka/attest), the repository in the picture, already checks Luhn digits. An agent wants
+a card number check, has not looked, and writes its own: new class, new function name, new variable names. With
+`brickyard` [installed](#quickstart) and `jq` to wrap the code in a change request:
+
+```bash
+git clone https://github.com/Egoushka/attest && cd attest
+jq -Rs '{op: "add", path: "Attest/CardNumbers.cs", source: .}' <<'EOF' | brickyard change
+namespace Attest
+{
+    public static class CardNumbers
+    {
+        public static bool IsLuhnValid(this string number)
+        {
+            int check = (int)Char.GetNumericValue(number[number.Length - 1]);
+            number = number.Substring(0, number.Length - 1);
+            var values = number.Select(c => (int)Char.GetNumericValue(c)).ToList();
+            int[] doubled = { 0, 2, 4, 6, 8, 1, 3, 5, 7, 9 };
+            var i = 0;
+            var parity = values.Count % 2;
+            return check == (values.Sum(d => i++ % 2 == parity ? d : doubled[d]) * 9) % 10;
+        }
+    }
+}
+EOF
+```
+
+It exits 1 and `Attest/CardNumbers.cs` is not created:
+
+```text
+refused add Attest/CardNumbers.cs: new part copies an existing part — nothing written
+  new method CardNumbers.IsLuhnValid  Attest/CardNumbers.cs:5-14  copies Attest/IdExtensions.cs:176-185 method IdExtensions.CheckLuhnDigit  public static bool CheckLuhnDigit(this string stringDigits)
+  reuse: brickyard show Attest/IdExtensions.cs:176
+  or pass receipt: "why this is different" (recorded as a miss)
+```
+
+If the two really differ, the request carries `"receipt": "why"`; it is then written and the reason is recorded. Asking
+to delete the original is refused too:
+
+```bash
+echo '{"op": "delete", "at": "Attest/IdExtensions.cs:176"}' | brickyard change
+```
+
+```text
+refused delete Attest/IdExtensions.cs: 10 caller(s) still reference the part — nothing written
+  Attest.Tests/IdExtensionsTests.cs IdExtensionsTests.CheckLuhnDigitVerifiesTheTrailingDigit [by-name]
+  Attest/CountriesValidators/DominicanRepublicValidator.cs DominicanRepublicValidator.ValidateIndividualTaxCode [by-name]
+  Attest/CountriesValidators/FranceValidator.cs FranceValidator.ValidateEntity [by-name]
+  Attest/CountriesValidators/GreeceValidator.cs GreeceValidator.ValidateNationalIdentity [by-name]
+  Attest/CountriesValidators/IndonesiaValidator.cs IndonesiaValidator.ValidateNpwp [by-name]
+  Attest/CountriesValidators/IsraelValidator.cs IsraelValidator.ValidateEntity [by-name]
+  Attest/CountriesValidators/SouthAfricaValidator.cs SouthAfricaValidator.ValidateNationalIdentity [by-name]
+  Attest/CountriesValidators/SouthAfricaValidator.cs SouthAfricaValidator.ValidateVAT [by-name]
+  Attest/CountriesValidators/SwedenValidator.cs SwedenValidator.ValidateEntity [by-name]
+  Attest/CountriesValidators/SwedenValidator.cs SwedenValidator.ValidateIndividualTaxCode [by-name]
+  pass a receipt to delete anyway: "why callers are safe"
+```
+
+`[by-name]` marks a caller matched by its name alone, so read it as likely, not proven.
 
 ## Quickstart
 
@@ -60,7 +141,7 @@ cargo install --locked --path .
 
 ## Use it from your coding agent
 
-`brickyard mcp` is an MCP server on stdio with 56 tools. Add it to your MCP client (Claude Code, Cursor and others) and name the repository it should answer about:
+`brickyard mcp` is an MCP server on stdio with 35 tools in release 1.0.0 (56 in a build from source). Add it to your MCP client (Claude Code, Cursor and others) and name the repository it should answer about:
 
 ```text
 {"command": "brickyard", "args": ["mcp", "--root", "/path/to/repo"]}
@@ -76,7 +157,7 @@ Give `--root` more than once, or a manifest with `--manifest repos.toml`, to sea
 | read parts, line ranges or a file outline | `brickyard show parse_config src/main.rs:10-40` |
 | search text, config and docs too | `brickyard text "connection refused" RETRY_LIMIT` |
 | see who uses a name | `brickyard callers parse_config` |
-| see modules and how they depend on each other | `brickyard map REPO` |
+| see modules and how they depend on each other | `brickyard map` |
 | list copies, renamed ones included | `brickyard dups` |
 | check whether a file you changed repeats something | `brickyard twins src/a.rs` |
 | check a whole change before it lands | `brickyard check --dir . --base origin/main --at ship` |
@@ -105,13 +186,34 @@ brickyard references find "find the first occurrence of a byte in a slice"
 
 Every hit ends in `[repo@commit licence]`, with a note when the licence is copyleft or not recognised. Read such code for ideas; do not copy it.
 
+## How it works
+
+tree-sitter splits each file into parts. SQLite keeps them with a full-text index over names, signatures, doc comments
+and paths, so `find` is a word search with ranking, not a model. Each part also gets a shape hash: its code with names
+and literals renamed away. `dups` and the copy refusal compare those. Before each answer only the files that changed
+are read again. More in [how it works](docs/guide/how-it-works.md).
+
 ## What it does not do
 
 - It searches words, not meaning: no embeddings. It reads the words inside a function and matches other forms of them,
   but a question phrased in words the code does not use can still miss.
 - It does not run code, so it cannot tell that two differently shaped functions behave the same.
+- The copy check is not proof against renaming. In C#, renaming a lambda parameter (`d =>` to `v =>`) was enough to
+  get the example above accepted.
+- `rename` changes only the callers it can resolve exactly. Renaming `CheckLuhnDigit` in `attest` left its
+  `[by-name]` callers on the old name, so build after a rename.
 - It has no server process, web page or UI: the command line and the MCP server are the whole interface.
 - It splits only the languages above into parts. Any other text file is searched as text.
+
+## Where it is going
+
+| Direction | State | Source |
+|---|---|---|
+| Find, show, `dups`, checked changes, claims and audit | Works today (release 1.0.0) | [reference](docs/guide/reference.md) |
+| `text`, `callers`, `check` of a whole change before it lands, `twins`, `references`, added languages, bug records | Works today in a build from source, not released | [reference](docs/guide/reference.md) |
+| Better ranking: test names and one-line types can outrank the function that does the job | Planned | [#35](https://github.com/Egoushka/brickyard/issues/35), [#39](https://github.com/Egoushka/brickyard/issues/39) |
+| Run two parts on the same inputs to confirm or reject that they are copies | Planned | [design, phase P3](docs/superpowers/specs/2026-12-08-brickyard-design.md#phases) |
+| Describe a part as a contract, then accept a rewrite only if its examples and the tests pass | Planned | [design, phase P4](docs/superpowers/specs/2026-12-08-brickyard-design.md#phases) |
 
 ## Docs
 
