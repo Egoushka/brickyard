@@ -1,6 +1,7 @@
-# README system (Egoushka/ci readme-kit): the banner, the promise line and the demo are drawn from this file.
+# README system (Egoushka/ci readme-kit): the welcome picture's text, the promise line and the demo come from this file.
 name = "brickyard"
 promise = "Ask your repository whether a part that does X already exists, and get one line per match: file, lines, kind, signature."
+welcome = "A five-panel graphic novel. At night an agent starts to write a check for the last digit. Wait: ask the brickyard first. A torch finds the one brick in the wall that already does it, CheckLuhnDigit, used by 7 country validators. Same function, new name."
 kind = "tool"
 tags = ["Rust", "CLI", "MCP server", "tree-sitter + SQLite"]
 
