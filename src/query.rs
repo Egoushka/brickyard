@@ -1,12 +1,13 @@
 //! Read side: find, show, dups, stats, eval. Output is one line per part to keep agent context small.
 
 use crate::budget;
+use crate::copies;
 use crate::parse::split_words;
 use crate::store::Store;
 use anyhow::{Context, Result, bail};
 use rusqlite::{params, params_from_iter};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
 /// One code part. Serialized as is by every `--json` read command.
@@ -128,6 +129,8 @@ pub struct FindOpts {
 /// Measured on 60 questions written without seeing the code (decisions.md, 2026-12-25).
 const HERE: f64 = 1.3;
 const TEST: f64 = 0.6;
+/// A copy of another project is set back as far as a test is: found, and behind the repo's own code at the same words.
+pub(crate) const COPY: f64 = TEST;
 
 // Words that carry no intent in a natural-language query.
 const STOP: &[&str] = &[
@@ -221,14 +224,56 @@ pub fn candidates(store: &Store, query: &str, opts: &FindOpts, n: usize) -> Resu
     } else {
         n.max(depth(store)?)
     };
-    let mut hits = ordered(store, &words, opts, pool)?.0;
-    hits.truncate(n);
-    Ok(hits)
+    let found = ordered(store, &words, opts, pool)?.0;
+    Ok(found.into_iter().take(n).map(|(_, hit)| hit).collect())
 }
 
+/// A candidate of `counted`, and the searched words it holds nowhere.
+pub(crate) type Partial = (Hit, Vec<String>);
+
 /// Every candidate in order, and how many parts matched under the filters, counted in the same pass.
-pub(crate) fn counted(store: &Store, query: &str, opts: &FindOpts) -> Result<(Vec<Hit>, usize)> {
-    ordered(store, &searchable(query)?, opts, usize::MAX)
+pub(crate) fn counted(
+    store: &Store,
+    query: &str,
+    opts: &FindOpts,
+) -> Result<(Vec<Partial>, usize)> {
+    let mut words = searchable(query)?;
+    let (found, matched) = ordered(store, &words, opts, usize::MAX)?;
+    let mut seen = HashSet::new();
+    words.retain(|word| seen.insert(word.clone()));
+    let ids: Vec<i64> = found.iter().map(|(id, _)| *id).collect();
+    let mut missing = absent(store, &words, &ids)?;
+    let found = found
+        .into_iter()
+        .map(|(id, hit)| (hit, missing.remove(&id).unwrap_or_default()))
+        .collect();
+    Ok((found, matched))
+}
+
+/// For each part, the words that none of its indexed text holds. One pass of the index for each word: asked part by
+/// part, a word costs a pass over every word that starts like it, each time.
+fn absent(store: &Store, words: &[String], ids: &[i64]) -> Result<HashMap<i64, Vec<String>>> {
+    let mut missing: HashMap<i64, Vec<String>> = HashMap::new();
+    // Every part found holds the only word.
+    if words.len() < 2 {
+        return Ok(missing);
+    }
+    let (table, _) = word_index(store)?;
+    let mut st = store
+        .conn
+        .prepare(&format!("SELECT rowid FROM {table} WHERE {table} MATCH ?1"))?;
+    for word in words {
+        let mut lacking: HashSet<i64> = ids.iter().copied().collect();
+        let mut rows = st.query([fts(std::slice::from_ref(word))])?;
+        while !lacking.is_empty() {
+            let Some(row) = rows.next()? else { break };
+            lacking.remove(&row.get(0)?);
+        }
+        for id in lacking {
+            missing.entry(id).or_default().push(word.clone());
+        }
+    }
+    Ok(missing)
 }
 
 fn ordered(
@@ -236,11 +281,11 @@ fn ordered(
     words: &[String],
     opts: &FindOpts,
     pool: usize,
-) -> Result<(Vec<Hit>, usize)> {
+) -> Result<(Vec<(i64, Hit)>, usize)> {
     let (table, rank) = word_index(store)?;
     let (mut hits, matched) = matching(store, table, rank, fts(words), opts, pool)?;
     let wants_tests = words.iter().any(|w| w == "test" || w == "tests");
-    for h in &mut hits {
+    for (_, h) in &mut hits {
         if opts
             .here
             .as_ref()
@@ -252,7 +297,7 @@ fn ordered(
             h.score *= TEST;
         }
     }
-    hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+    hits.sort_by(|(_, a), (_, b)| b.score.total_cmp(&a.score));
     Ok((hits, matched))
 }
 
@@ -319,7 +364,41 @@ fn matching(
     fts: String,
     opts: &FindOpts,
     n: usize,
-) -> Result<(Vec<Hit>, usize)> {
+) -> Result<(Vec<(i64, Hit)>, usize)> {
+    if let Some(k) = opts.per_repo {
+        return shares(store, table, rank, fts, opts, k);
+    }
+    let mut sql = format!(
+        "SELECT {HIT_COLS}, -bm25({rank}) AS s, p.id
+         FROM {table} JOIN parts p ON p.id = {table}.rowid JOIN files f ON f.id = p.file_id WHERE {table} MATCH ?1"
+    );
+    let mut args: Vec<String> = vec![fts];
+    filters(opts, &mut sql, &mut args)?;
+    write!(sql, " ORDER BY s DESC LIMIT {}", n.min(i64::MAX as usize))?;
+    let mut st = store.conn.prepare(&sql)?;
+    let rows = st.query_map(params_from_iter(args.iter()), |r| {
+        let hit = Hit {
+            score: r.get(HIT_COLS_LEN)?,
+            ..hit_row(r)?
+        };
+        Ok((r.get(HIT_COLS_LEN + 1)?, hit))
+    })?;
+    let hits = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    let matched = hits.len();
+    Ok((hits, matched))
+}
+
+/// The best `k` matches of each repo, and how many parts matched under the filters. A repo's own parts and its
+/// copies of others' are kept apart, or the copies could fill its whole share. The rows are sifted as they come: a
+/// window function has every match sorted to keep these few.
+fn shares(
+    store: &Store,
+    table: &str,
+    rank: &str,
+    fts: String,
+    opts: &FindOpts,
+    k: usize,
+) -> Result<(Vec<(i64, Hit)>, usize)> {
     // A reference store has an index of what a match is filtered and grouped by, so that the row of a part that is
     // not shown is never read.
     let by = if store.has("reference_parts_match")? {
@@ -327,48 +406,62 @@ fn matching(
     } else {
         ""
     };
-    let joined = format!(
-        "FROM {table} JOIN parts p ON p.id = {table}.rowid JOIN files f ON f.id = p.file_id"
+    // Materialized, so that the word index leads whatever the filters are.
+    let mut sql = format!(
+        "WITH m AS MATERIALIZED (SELECT rowid AS id, -bm25({rank}) AS s FROM {table} WHERE {table} MATCH ?1)
+         SELECT m.id, m.s, f.repo, f.path
+         FROM m JOIN parts p {by} ON p.id = m.id JOIN files f ON f.id = p.file_id WHERE 1"
     );
-    let mut sql = match opts.per_repo {
-        None => format!("SELECT {HIT_COLS}, -bm25({rank}) AS s {joined} WHERE {table} MATCH ?1"),
-        // `bm25` cannot be read by a window function, so the scores are taken first.
-        Some(_) => format!(
-            "WITH m AS MATERIALIZED (SELECT rowid AS id, -bm25({rank}) AS s FROM {table}
-                                     WHERE {table} MATCH ?1),
-             t AS (SELECT m.id, m.s, count(*) OVER () AS matched,
-                          row_number() OVER (PARTITION BY f.repo ORDER BY m.s DESC, m.id) AS turn
-                   FROM m JOIN parts p {by} ON p.id = m.id JOIN files f ON f.id = p.file_id WHERE 1"
-        ),
-    };
     let mut args: Vec<String> = vec![fts];
     filters(opts, &mut sql, &mut args)?;
-    match opts.per_repo {
-        None => write!(sql, " ORDER BY s DESC LIMIT {}", n.min(i64::MAX as usize))?,
-        Some(k) => write!(
-            sql,
-            ") SELECT {HIT_COLS}, t.s, t.matched FROM t JOIN parts p ON p.id = t.id JOIN files f ON f.id = p.file_id
-             WHERE t.turn <= {} ORDER BY t.s DESC",
-            k.min(i64::MAX as usize)
-        )?,
-    }
     let mut st = store.conn.prepare(&sql)?;
-    let mut matched = 0i64;
-    let rows = st.query_map(params_from_iter(args.iter()), |r| {
-        if opts.per_repo.is_some() {
-            matched = r.get(HIT_COLS_LEN + 1)?;
+    let mut rows = st.query(params_from_iter(args.iter()))?;
+    let mut repos: HashMap<String, [Vec<(f64, i64)>; 2]> = HashMap::new();
+    let mut matched = 0;
+    while let Some(row) = rows.next()? {
+        matched += 1;
+        let repo = row.get_ref(2)?.as_str()?;
+        if !repos.contains_key(repo) {
+            repos.insert(repo.to_string(), Default::default());
         }
-        Ok(Hit {
-            score: r.get(HIT_COLS_LEN)?,
-            ..hit_row(r)?
+        let copy = copies::is(row.get_ref(3)?.as_str()?);
+        if let Some(share) = repos.get_mut(repo).map(|s| &mut s[usize::from(copy)]) {
+            share.push((row.get(1)?, row.get(0)?));
+            if share.len() >= k.saturating_mul(2) {
+                keep_best(share, k);
+            }
+        }
+    }
+    let mut kept: Vec<(f64, i64)> = Vec::new();
+    for mut share in repos.into_values().flatten() {
+        keep_best(&mut share, k);
+        kept.append(&mut share);
+    }
+    kept.sort_by_key(|(_, id)| *id);
+    let mut one = store.conn.prepare(&format!(
+        "SELECT {HIT_COLS} FROM parts p JOIN files f ON f.id = p.file_id WHERE p.id = ?1"
+    ))?;
+    let hits = kept
+        .into_iter()
+        .map(|(score, id)| {
+            let hit = one.query_row([id], |r| {
+                Ok(Hit {
+                    score,
+                    ..hit_row(r)?
+                })
+            })?;
+            Ok((id, hit))
         })
-    })?;
-    let hits = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-    let matched = match opts.per_repo {
-        Some(_) => matched.max(0) as usize,
-        None => hits.len(),
-    };
+        .collect::<rusqlite::Result<_>>()?;
     Ok((hits, matched))
+}
+
+/// Cut `share` to its `k` best scores, the earlier part among equals.
+fn keep_best(share: &mut Vec<(f64, i64)>, k: usize) {
+    if share.len() > k {
+        share.select_nth_unstable_by(k, |a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        share.truncate(k);
+    }
 }
 
 pub fn find(store: &Store, query: &str, opts: &FindOpts) -> Result<Vec<Hit>> {

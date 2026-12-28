@@ -1905,6 +1905,26 @@ fn no_match_with_a_local_folder_says_when_it_was_last_read() {
         "{found}"
     );
 
+    // Asked about clones only, the line says nothing about folders.
+    kit(&f, "two");
+    f.ok(&[
+        "references",
+        "add",
+        "https://fixture.invalid/two",
+        "--topic",
+        "cloned",
+    ]);
+    for args in [
+        &["references", "find", "zebra", "--repo", "two"][..],
+        &["references", "find", "zebra", "--topic", "cloned"],
+        &["references", "show", "two:zebra"],
+    ] {
+        let text = f.ok(args);
+        assert!(!text.contains(SAID), "{args:?}: {text}");
+    }
+    let text = f.ok(&["references", "find", "zebra", "--repo", "one"]);
+    assert!(text.contains(SAID), "{text}");
+
     let clones = Fixture::new();
     kit(&clones, "one");
     clones.ok(&["references", "add", "https://fixture.invalid/one"]);
@@ -2014,9 +2034,14 @@ fn a_writer_that_does_not_know_the_sizes_cannot_leave_them_wrong() {
     let doubled = (ONE.len() * 2).to_string();
     assert_eq!(listed_size(&f, "one"), ("2".to_string(), doubled));
 
-    // Its remove, and the same name added again.
+    // Its remove, of a repo with no source file first.
     f.ok(&["references", "update"]);
+    f.write("empty/LICENSE", MIT);
+    f.ok(&["references", "add", "empty"]);
+    break_store(&f, "DELETE FROM reference_repos WHERE name = 'empty'");
     assert_eq!(recorded_sizes(&f), [("one".to_string(), 1)]);
+
+    // Then of the other, and the same name added again.
     break_store(
         &f,
         "DELETE FROM parts_fts; DELETE FROM parts; DELETE FROM files; DELETE FROM reference_repos;",

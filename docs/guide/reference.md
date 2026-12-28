@@ -296,6 +296,7 @@ brickyard references remove NAME
 brickyard references update [NAME]
 brickyard references find WORDS... [--kind K] [--lang L] [--repo NAME] [--topic T]... [--limit N] [--json]
 brickyard references show repo:path:line|NAME [--json]
+brickyard references eval FILE
 ```
 
 Code you did not write, in its own database and clone folder (`BRICKYARD_REFERENCES`). `find` never sees it; agents read it
@@ -309,10 +310,15 @@ The global options (`--root`, `--manifest`, `--db`) do not apply.
 | `remove` | Drops the parts, and the clone if `add` made it. A checkout added in place is left as it is. |
 | `update` | Brings downloaded and cloned repos to their default branch's head and reindexes changed files. It writes rows of a repo only when that repo changed, so with nothing new it writes none. An archive is downloaded only as far as its commit id when that has not changed. For a checkout added in place it only reindexes. |
 | `find`, `show` | As `find` and `show` above, over references only. They do not refresh: run `update` after a checkout changes. With `list` they only read the store: they create, rebuild and repair nothing and wait for no writer. An index with nothing in it, or one another brickyard wrote with a different schema, is answered with a line saying to run `update`. A folder added in place is read as of its last `update`, and a `find` or `show` with no match says so. |
+| `eval` | Counts, per half of a labelled question set such as `eval/references.toml`, the questions with a listed answer in the first five. It only reads the store. |
 
 `find` lists the best part of each repository before any repository's second one, so five lines show five approaches.
 `--topic` (repeatable, any of them) and `--repo` narrow it. Without `--limit` the list is cut where the repositories'
-best scores fall off, and a last line says how many matching parts that left out. Under each hit stand its signature, behind `outside signature|`, then its topics and a link: github.com's page of the file at that commit, else
+best scores fall off, though never below the square root (rounded up) of the number of scores compared, and a last line
+says how many matching parts that left out. A part under `vendor/`, `third_party/` or `node_modules/` is a copy of
+another project: it ranks behind a like part of the repo's own, takes none of that part's turns and says `copy of NAME`.
+A part that lacks some of the words asked for names them after `missing:`.
+Under each hit stand its signature, behind `outside signature|`, then its topics and a link: github.com's page of the file at that commit, else
 the file in the folder it was indexed from. `show` of a name that several repositories have lists the first of each.
 
 Each hit ends in `[repo@commit licence]`. The commit is the checkout's `HEAD`, `unknown` for a folder without git; uncommitted edits in an in-place
@@ -1211,6 +1217,7 @@ Commands:
   list    Name, source, commit, licence, parts, source bytes, topics and origin of each repo
   remove  Drop a repo's parts, and its clone when `add` made one
   update  Fetch the clones and reindex changed files; all repos without a name
+  eval    Count the first-five hits of a labelled question set (eval/references.toml) against the store
   find    Find parts by what they do, in reference repos only
   show    Show a hit with its commit and licence, by repo:path:line or name
   help    Print this message or the help of the given subcommand(s)
@@ -1262,6 +1269,17 @@ Usage: brickyard references update [OPTIONS] [NAME]
 
 Arguments:
   [NAME]  Only this repo
+```
+
+### `brickyard references eval`
+
+```text
+Count the first-five hits of a labelled question set (eval/references.toml) against the store
+
+Usage: brickyard references eval [OPTIONS] <LABELS>
+
+Arguments:
+  <LABELS>  The question set, a TOML file
 ```
 
 ### `brickyard references find`

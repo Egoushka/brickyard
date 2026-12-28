@@ -4,6 +4,8 @@
 ## Unreleased (2026-12-20)
 
 ### Changed
+- **references find:** a repo's own code ranks above vendored copies, which are named as copies; a part names the words it lacks, and the answer is no longer cut to one hit
+- **references eval:** `brickyard references eval <labels.toml>` counts the first five hits of a labelled question set against the store
 - **files that are not UTF-8:** a Latin-1 name is read whole (`café`, not `caf`) by `find`, `show`, `callers`, `text` and `design`, with its signature; the constants in a file outline read the same way
 - **indexes from an earlier build:** the next refresh reads every file again, once, when what is read out of a file has changed; no file needs touching, no database needs deleting, and bugs, waivers, claims, groups and the ledger stay
 - **Linux builds on older systems:** release builds are made on Ubuntu 22.04, so Debian 12 no longer prints a `GLIBC_2.39` warning on every command

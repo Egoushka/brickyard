@@ -428,6 +428,11 @@ enum ReferencesCmd {
         /// Only this repo.
         name: Option<String>,
     },
+    /// Count the first-five hits of a labelled question set (eval/references.toml) against the store.
+    Eval {
+        /// The question set, a TOML file.
+        labels: PathBuf,
+    },
     /// Find parts by what they do, in reference repos only.
     Find {
         /// What the code does, in words.
@@ -466,7 +471,10 @@ fn references(cmd: &ReferencesCmd) -> Result<()> {
     // The commands that only read never write or wait; the others open the store to change it.
     if matches!(
         cmd,
-        ReferencesCmd::List { .. } | ReferencesCmd::Find { .. } | ReferencesCmd::Show { .. }
+        ReferencesCmd::List { .. }
+            | ReferencesCmd::Eval { .. }
+            | ReferencesCmd::Find { .. }
+            | ReferencesCmd::Show { .. }
     ) {
         return match References::read(&dir)? {
             Some(refs) => read_references(&refs, cmd),
@@ -491,7 +499,10 @@ fn references(cmd: &ReferencesCmd) -> Result<()> {
         } => report(refs.add(sources, topics, from.as_deref())?),
         ReferencesCmd::Remove { name } => report(refs.remove(name)?),
         ReferencesCmd::Update { name } => report(refs.update(name.as_deref())?),
-        ReferencesCmd::List { .. } | ReferencesCmd::Find { .. } | ReferencesCmd::Show { .. } => {}
+        ReferencesCmd::List { .. }
+        | ReferencesCmd::Eval { .. }
+        | ReferencesCmd::Find { .. }
+        | ReferencesCmd::Show { .. } => {}
     }
     Ok(())
 }
@@ -501,6 +512,10 @@ fn read_references(refs: &References, cmd: &ReferencesCmd) -> Result<()> {
         ReferencesCmd::Add { .. } | ReferencesCmd::Remove { .. } | ReferencesCmd::Update { .. } => {
         }
         ReferencesCmd::List { topics } => print!("{}", refs.list(topics)?),
+        ReferencesCmd::Eval { labels } => {
+            let text = std::fs::read_to_string(labels)?;
+            print!("{}", refs.eval(&toml::from_str(&text)?)?);
+        }
         ReferencesCmd::Find {
             words,
             kind,

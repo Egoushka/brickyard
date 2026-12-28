@@ -4,13 +4,14 @@
 //! `reference_repos` and `reference_licences` sit next to the usual tables, without a `SCHEMA_VERSION` bump.
 
 use crate::archive::{self, Fetch, Limit};
+use crate::copies;
 use crate::parse::Lang;
 use crate::query::{self, FindOpts, Hit, Ranked, Shown};
 use crate::store::{Refresh, Root, Store};
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, ErrorCode, params};
 use rustix::process::{Pid, Signal, kill_process};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 use std::fs::File;
@@ -45,6 +46,10 @@ END;
 CREATE TRIGGER IF NOT EXISTS reference_sizes_file_changed AFTER UPDATE OF repo, size, hash ON files
   WHEN old.repo IS NOT new.repo OR old.size IS NOT new.size OR old.hash IS NOT new.hash BEGIN
   DELETE FROM reference_sizes WHERE name IN (old.repo, new.repo);
+END;
+-- A repo with no source file has no file row to hear of.
+CREATE TRIGGER IF NOT EXISTS reference_sizes_repo_gone AFTER DELETE ON reference_repos BEGIN
+  DELETE FROM reference_sizes WHERE name = old.name;
 END;
 -- What a match is filtered and grouped by: a search then reads a part's row only for the parts it shows.
 CREATE INDEX IF NOT EXISTS reference_parts_match ON parts(id, file_id, kind, lang);
@@ -491,9 +496,13 @@ impl References {
         Ok(())
     }
 
-    /// Whether any listed repo is a folder indexed where it is.
-    fn any_local(&self) -> Result<bool> {
-        Ok(self.repos()?.iter().any(|r| !r.cloned))
+    /// Whether any repo asked about is a folder indexed where it is: `repo`, else `among`, else any listed.
+    fn any_local(&self, repo: Option<&str>, among: &[String]) -> Result<bool> {
+        let asked = |name: &str| match repo {
+            Some(repo) => repo == name,
+            None => among.is_empty() || among.iter().any(|n| n == name),
+        };
+        Ok(self.repos()?.iter().any(|r| !r.cloned && asked(&r.name)))
     }
 
     /// The licences indexed files declare in their own headers.
@@ -974,9 +983,40 @@ impl References {
         })
     }
 
+    /// First-five hits over a labelled set, per half. Only the half to tune on names its misses: the other is for
+    /// counting, and reading what it missed would turn it into a second one to tune on.
+    pub fn eval(&self, labels: &Labels) -> Result<String> {
+        if self.unindexed()? {
+            bail!("{UNINDEXED}");
+        }
+        let opts = FindOpts {
+            limit: Some(5),
+            ..Default::default()
+        };
+        let mut halves: BTreeMap<&str, (usize, usize, Vec<&str>)> = BTreeMap::new();
+        for case in &labels.case {
+            let (found, _) = self.best(&case.query, &opts)?;
+            let hit = found.iter().any(|(h, _)| case.accepts(h));
+            let half = halves.entry(&case.half).or_default();
+            half.0 += 1;
+            half.1 += usize::from(hit);
+            if !hit && case.half == "tune" {
+                half.2.push(&case.query);
+            }
+        }
+        let mut out = String::new();
+        for (half, (cases, hits, misses)) in halves {
+            let _ = writeln!(out, "{half}: {hits} of {cases} in the first five");
+            for query in misses {
+                let _ = writeln!(out, "  missed: {query}");
+            }
+        }
+        Ok(out)
+    }
+
     /// The hits for `words`, the best of each repo before any second one, so that a short list shows as many
     /// approaches as it has lines. Without a limit the list is cut where the repos' best scores fall off.
-    fn best(&self, words: &str, opts: &FindOpts) -> Result<(Vec<Hit>, usize)> {
+    fn best(&self, words: &str, opts: &FindOpts) -> Result<(Vec<query::Partial>, usize)> {
         // A plain search's candidate depth, shared among the repos, and from each at least as many as were asked for.
         let repos = match (&opts.repo, opts.repos.len()) {
             (Some(_), _) => 1,
@@ -989,18 +1029,23 @@ impl References {
             ..opts.clone()
         };
         let (mut found, matched) = query::counted(&self.store, words, &opts)?;
+        for (hit, _) in &mut found {
+            if copies::is(&hit.path) {
+                hit.score *= query::COPY;
+            }
+        }
         // Equal scores come in whatever order the query plan reads them.
-        found.sort_by(|a, b| {
+        found.sort_by(|(a, _), (b, _)| {
             let place = (&a.repo, &a.path, a.start_line).cmp(&(&b.repo, &b.path, b.start_line));
             b.score.total_cmp(&a.score).then(place)
         });
         let mut seen: HashMap<String, usize> = HashMap::new();
-        let mut turns: Vec<(usize, Hit)> = found
+        let mut turns: Vec<(usize, query::Partial)> = found
             .into_iter()
-            .map(|hit| {
-                let turn = seen.entry(hit.repo.clone()).or_default();
+            .map(|partial| {
+                let turn = seen.entry(partial.0.repo.clone()).or_default();
                 *turn += 1;
-                (*turn, hit)
+                (*turn, partial)
             })
             .collect();
         // Stable: within one turn the score order stays.
@@ -1009,11 +1054,12 @@ impl References {
             let scores: Vec<f64> = turns
                 .iter()
                 .filter(|(turn, _)| seen.len() == 1 || *turn == 1)
-                .map(|(_, h)| h.score)
+                .map(|(_, (h, _))| h.score)
                 .collect();
-            query::largest_drop(&scores) + 1
+            // One part with a rare word stands far above the rest; the rest still answer part of the question.
+            (query::largest_drop(&scores) + 1).max(query::depth_of(scores.len()))
         });
-        let hits: Vec<Hit> = turns.into_iter().take(limit).map(|(_, h)| h).collect();
+        let hits: Vec<query::Partial> = turns.into_iter().take(limit).map(|(_, p)| p).collect();
         let left_out = matched.saturating_sub(hits.len());
         Ok((hits, left_out))
     }
@@ -1046,8 +1092,14 @@ impl References {
             )
         });
         let origins = self.origins()?;
-        let found: Vec<ReferenceHit> = hits.into_iter().map(|part| origins.hit(part)).collect();
-        let local = found.is_empty() && self.any_local()?;
+        let found: Vec<ReferenceHit> = hits
+            .into_iter()
+            .map(|(part, missing)| ReferenceHit {
+                missing,
+                ..origins.hit(part)
+            })
+            .collect();
+        let local = found.is_empty() && self.any_local(opts.repo.as_deref(), &opts.repos)?;
         if json {
             let ranked: Vec<Ranked<ReferenceHit>> = found
                 .iter()
@@ -1109,7 +1161,8 @@ impl References {
                 }
             })
             .collect();
-        let local = found.is_empty() && self.any_local()?;
+        let (repo, _) = query::split_repo(&self.store, at);
+        let local = found.is_empty() && self.any_local(repo.as_deref(), &[])?;
         if json {
             if local {
                 eprintln!("{LOCAL}");
@@ -1172,6 +1225,37 @@ fn record_size(conn: &Connection, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Questions with the parts that answer them, each confirmed by reading it.
+#[derive(Deserialize)]
+pub struct Labels {
+    case: Vec<Case>,
+}
+
+#[derive(Deserialize)]
+struct Case {
+    query: String,
+    half: String,
+    /// `repo path qualified.name`, any one of which answers. The tail of a qualified name is enough.
+    accept: Vec<String>,
+}
+
+impl Case {
+    fn accepts(&self, hit: &Hit) -> bool {
+        self.accept.iter().any(|a| {
+            let mut parts = a.splitn(3, ' ');
+            parts.next() == Some(hit.repo.as_str())
+                && parts.next() == Some(hit.path.as_str())
+                && parts.next().is_some_and(|q| {
+                    hit.qname == q
+                        || hit
+                            .qname
+                            .strip_suffix(q)
+                            .is_some_and(|head| head.ends_with('.'))
+                })
+        })
+    }
+}
+
 #[derive(Serialize)]
 struct ReferenceHit {
     #[serde(flatten)]
@@ -1184,6 +1268,12 @@ struct ReferenceHit {
     link: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<&'static str>,
+    /// Set on a copy of another project, naming it as far as the path does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    copy_of: Option<String>,
+    /// The searched words the part holds nowhere.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    missing: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -1214,6 +1304,8 @@ impl Origins {
             link: repo.map(|r| link(r, &part)).unwrap_or_default(),
             note,
             licence,
+            copy_of: copies::of(&part.path),
+            missing: Vec::new(),
             part,
         }
     }
@@ -1247,10 +1339,20 @@ fn link(repo: &Repo, part: &Hit) -> String {
 impl ReferenceHit {
     fn line(&self) -> String {
         let note = self.note.map(|n| format!(": {n}")).unwrap_or_default();
-        let topics = match self.topics.is_empty() {
+        let mut topics = match self.topics.is_empty() {
             true => String::new(),
             false => format!("topics: {}  ", self.topics.join(", ")),
         };
+        if let Some(of) = &self.copy_of {
+            let _ = write!(
+                topics,
+                "copy of {}  ",
+                if of.is_empty() { "another project" } else { of }
+            );
+        }
+        if !self.missing.is_empty() {
+            let _ = write!(topics, "missing: {}  ", self.missing.join(", "));
+        }
         // The signature is a stranger's line of code: it has a line of its own behind a label, so nothing in it can
         // pass for the repo, the licence or another hit.
         format!(

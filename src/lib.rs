@@ -7,6 +7,7 @@ pub mod change;
 pub mod check;
 pub mod codex;
 pub mod coord;
+mod copies;
 pub mod design;
 pub mod doctor;
 pub mod facts;

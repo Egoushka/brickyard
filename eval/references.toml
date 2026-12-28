@@ -1,0 +1,512 @@
+# Forty questions over the public repos of the reference store, each with the parts that answer it. The answers were
+# found by reading the code, before any ranking ran on the question; others may answer too, so a count is a floor. Tune on the `tune` half; `held` is for counting.
+# A part is `repo path qualified.name`, and the tail of a qualified name is enough.
+
+[[case]]
+query = "retry a failed request with exponential backoff and jitter"
+half = "tune"
+accept = [
+  "qwen-code packages/harness/core/src/utils/retry.ts retryWithBackoff",
+  "qwen-code packages/core/src/utils/retry.ts retryWithBackoff",
+  "qwen-code packages/core/src/utils/retryPolicy.ts getRetryDelayMs",
+  "codex codex-rs/codex-client/src/retry.rs backoff",
+  "codex codex-rs/codex-client/src/retry.rs run_with_retry",
+  "codex codex-rs/async-utils/src/backoff.rs backoff",
+  "deepseek-harness packages/llm/llm-retry/src/index.ts localDelay",
+  "deepseek-harness packages/llm/llm-retry/src/index.ts backoff",
+  "hindsight hindsight-api-slim/hindsight_api/engine/remote_retry.py jittered_backoff",
+  "hindsight hindsight-api-slim/hindsight_api/engine/remote_retry.py call_with_retry",
+  "hindsight hindsight-api-slim/hindsight_api/engine/db_utils.py retry_with_backoff",
+  "hindsight hindsight-api-slim/hindsight_api/engine/db_utils.py _backoff_delay",
+  "crowdsec pkg/csplugin/backoff.go retryWithBackoff",
+  "OpenShell crates/openshell-core/src/create_retry.rs jitter",
+  "cua libs/cua/crates/cua-spaces-cluster/src/coordinator/gang.rs delay",
+  "netwatch src/remote/queue.rs fail",
+]
+
+[[case]]
+query = "encrypt a file with a password"
+half = "held"
+accept = [
+  "age scrypt.go NewScryptRecipient",
+  "age scrypt.go ScryptRecipient.Wrap",
+  "age age.go Encrypt",
+  "age age.go EncryptReader",
+]
+
+[[case]]
+query = "wait for a job in a postgres queue"
+half = "tune"
+accept = [
+  "pgmq pgmq-rs/src/queue/mod.rs read_with_poll",
+  "pgmq pgmq-rs/src/queue/sqlx/mod.rs read_with_poll",
+  "pgmq pgmq-rs/src/queue/sqlx/mod.rs read_with_poll_common",
+  "hindsight hindsight-api-slim/hindsight_api/worker/poller.py claim_batch",
+]
+
+[[case]]
+query = "diff two JSON values"
+half = "held"
+accept = [
+  "json-render packages/core/src/diff.ts diffToPatches",
+  "json-render packages/tui/src/machine.ts diffState",
+]
+
+[[case]]
+query = "encrypt data with a password"
+half = "tune"
+accept = [
+  "age scrypt.go NewScryptRecipient",
+  "age scrypt.go ScryptRecipient.Wrap",
+  "age age.go Encrypt",
+  "age age.go EncryptReader",
+]
+
+[[case]]
+query = "verify an OIDC id token signature and claims"
+half = "held"
+accept = [
+  "go-oidc oidc/verify.go IDTokenVerifier.Verify",
+  "go-oidc oidc/verify.go IDTokenVerifier.verifyJWT",
+]
+
+[[case]]
+query = "verify a JWT signature with a JSON web key set"
+half = "tune"
+accept = [
+  "go-oidc oidc/jwks.go RemoteKeySet.VerifySignature",
+  "go-oidc oidc/jwks.go StaticKeySet.VerifySignature",
+  "go-oidc oidc/jwks.go RemoteKeySet.verify",
+  "go-jose jwt/jwt.go JSONWebToken.Claims",
+]
+
+[[case]]
+query = "verify a passkey login assertion"
+half = "held"
+accept = [
+  "webauthn protocol/assertion.go ParsedCredentialAssertionData.Verify",
+  "webauthn webauthn/login.go WebAuthn.ValidateLogin",
+  "webauthn webauthn/login.go WebAuthn.ValidatePasskeyLogin",
+  "webauthn webauthn/login.go WebAuthn.FinishLogin",
+  "webauthn webauthn/login.go WebAuthn.FinishPasskeyLogin",
+  "webauthn webauthn/login.go validateLogin",
+]
+
+[[case]]
+query = "create a local CA and sign a leaf certificate"
+half = "tune"
+accept = [
+  "mkcert cert.go mkcert.makeCert",
+  "mkcert cert.go mkcert.newCA",
+  "mkcert cert.go mkcert.makeCertFromCSR",
+]
+
+[[case]]
+query = "limit request rate per client with a token bucket"
+half = "held"
+accept = [
+  "traefik pkg/middlewares/ratelimiter/in_memory_limiter.go inMemoryRateLimiter.Allow",
+  "traefik pkg/middlewares/ratelimiter/redis_limiter.go redisLimiter.Allow",
+  "traefik pkg/middlewares/ratelimiter/rate_limiter.go rateLimiter.ServeHTTP",
+  "cua libs/cua/crates/cua-share/src/limiter.rs check",
+  "cua libs/cua/crates/cua-share/src/limiter.rs check_at",
+  "cua libs/cua-spacesd/crates/cua-relay/src/join_limit.rs admit",
+  "SurfSense backend/license/token_bucket.py acquire_token",
+  "SurfSense backend/license/token_bucket.py _memory_fallback_acquire",
+  "tailscale tstime/rate/rate.go Limiter.Allow",
+  "tailscale tstime/rate/rate.go Limiter.allow",
+  "tailscale types/logger/tokenbucket.go tokenBucket.Get",
+  "openship apps/email/server/src/lib/rate-limit.ts createRateLimiter",
+]
+
+[[case]]
+query = "circuit breaker that stops calling a failing service"
+half = "tune"
+accept = [
+  "traefik pkg/middlewares/circuitbreaker/circuit_breaker.go New",
+  "traefik pkg/middlewares/circuitbreaker/circuit_breaker.go circuitBreaker.ServeHTTP",
+  "qwen-code packages/core/src/hooks/hook-circuit-breaker.ts HookCircuitBreaker",
+  "qwen-code packages/core/src/hooks/hook-circuit-breaker.ts recordFailure",
+  "qwen-code packages/core/src/hooks/hook-circuit-breaker.ts isMuted",
+  "cua libs/cua/crates/cua-spaces/src/share/publish.rs breaker_wait",
+]
+
+[[case]]
+query = "parse the PROXY protocol header"
+half = "held"
+accept = [
+  "go-proxyproto header.go Read",
+  "go-proxyproto header.go ReadTimeout",
+  "go-proxyproto v1.go parseVersion1",
+  "go-proxyproto v2.go parseVersion2",
+  "go-proxyproto protocol.go Conn.readHeader",
+  "warpgate warpgate-common/src/helpers/proxy_protocol.rs read_header",
+  "warpgate warpgate-common/src/helpers/proxy_protocol.rs read_header_inner",
+  "warpgate warpgate-common/src/helpers/proxy_protocol.rs read_header_before_tls",
+]
+
+[[case]]
+query = "hand a pooled server connection to a client transaction"
+half = "tune"
+accept = [
+  "pgcat src/pool.rs get",
+  "pgcat src/client.rs handle",
+]
+
+[[case]]
+query = "change a table schema without downtime"
+half = "held"
+accept = [
+  "pgroll pkg/roll/execute.go Roll.Start",
+  "pgroll pkg/roll/execute.go StartDDLOperations",
+  "pgroll pkg/roll/execute.go Roll.Complete",
+  "pgroll pkg/roll/execute.go performBackfills",
+  "pgroll pkg/backfill/backfill.go Backfill.Start",
+  "pgroll pkg/migrations/op_change_type.go OpChangeType.Start",
+  "pgroll pkg/migrations/op_alter_column.go OpAlterColumn.Start",
+  "pgroll pkg/migrations/op_add_column.go OpAddColumn.Start",
+]
+
+[[case]]
+query = "stream changes from postgres logical replication"
+half = "tune"
+accept = [
+  "pgstream internal/postgres/pg_replication_conn.go StartReplication",
+  "pgstream internal/postgres/pg_replication_conn.go ReceiveMessage",
+  "pgstream pkg/wal/replication/postgres/pg_replication_handler.go Handler.StartReplication",
+  "pgstream pkg/wal/replication/postgres/pg_replication_handler.go ReceiveMessage",
+  "pgstream pkg/wal/listener/postgres/wal_pg_listener.go Listen",
+  "pgstream pkg/wal/listener/postgres/wal_pg_listener.go listen",
+]
+
+[[case]]
+query = "parse a cron expression and find the next run"
+half = "held"
+accept = [
+  "openrun internal/types/job.go CronTrigger.NextRun",
+  "openship packages/platform/src/engine/modules/jobs/job.service.ts computeNextRun",
+  "openship packages/platform/src/engine/modules/backups/triggers/cron.ts validateCronExpression",
+  "Raven raven/proactive_engine/schedulers/cron/service.py _compute_next_run",
+]
+
+[[case]]
+query = "elect a leader with a lock that expires"
+half = "tune"
+accept = [
+  "openrun internal/metadata/leader.go LeaderElection.tryAcquire",
+  "openrun internal/metadata/leader.go LeaderElection.heartbeat",
+  "openrun internal/metadata/leader.go LeaderElection.StartLoop",
+  "patroni patroni/ha.py acquire_lock",
+  "patroni patroni/dcs/__init__.py attempt_to_acquire_leader",
+  "patroni patroni/dcs/etcd.py attempt_to_acquire_leader",
+  "patroni patroni/dcs/etcd3.py attempt_to_acquire_leader",
+  "patroni patroni/dcs/consul.py attempt_to_acquire_leader",
+  "patroni patroni/dcs/kubernetes.py attempt_to_acquire_leader",
+  "patroni patroni/dcs/zookeeper.py attempt_to_acquire_leader",
+  "patroni patroni/dcs/raft.py attempt_to_acquire_leader",
+  "cloudnative-pg internal/cmd/manager/instance/run/lease/runnable.go Runnable.Acquire",
+  "cloudnative-pg internal/cmd/manager/instance/run/lease/runnable.go Runnable.renew",
+  "cloudnative-pg internal/cmd/manager/instance/run/lease/runnable.go Runnable.preAcquire",
+  "cloudnative-pg internal/cmd/manager/instance/run/lease/runnable.go Runnable.runLeaderElection",
+]
+
+[[case]]
+query = "turn an HTTP query string into SQL filters"
+half = "held"
+accept = [
+  "crowdsec pkg/database/alertfilter.go applyAlertFilter",
+  "crowdsec pkg/database/alertfilter.go alertPredicatesFromFilter",
+  "crowdsec pkg/database/decisionfilter.go applyDecisionFilter",
+]
+
+[[case]]
+query = "split a document into chunks for embedding"
+half = "tune"
+accept = [
+  "hindsight hindsight-api-slim/hindsight_api/engine/retain/fact_extraction.py chunk_text",
+  "SurfSense surfsense_local/backend/worker/ingestion/chunking.py chunk",
+  "Raven raven/knowledge/_chunker.py ApproxTokenChunker",
+  "Raven raven/knowledge/_chunker.py ApproxTokenChunker.chunk",
+  "Raven raven/knowledge/_chunker.py ApproxTokenChunker._split_text",
+  "Raven raven/knowledge/_naive_chunker.py NaiveChunker",
+  "Raven raven/knowledge/_naive_chunker.py NaiveChunker.chunk",
+  "Raven raven/knowledge/_structure.py HeadingAwareChunker",
+  "Raven raven/knowledge/_structure.py HeadingAwareChunker.chunk",
+]
+
+[[case]]
+query = "merge duplicate entities extracted from text"
+half = "held"
+accept = [
+  "graphiti graphiti_core/utils/maintenance/node_operations.py resolve_extracted_nodes",
+  "graphiti graphiti_core/utils/maintenance/node_operations.py resolve_nodes_with_candidates",
+  "graphiti graphiti_core/utils/bulk_utils.py dedupe_nodes_bulk",
+  "graphiti graphiti_core/graphiti.py _extract_and_dedupe_nodes_bulk",
+  "graphiti graphiti_core/graphiti.py _extract_and_resolve_nodes",
+  "hindsight hindsight-api-slim/hindsight_api/engine/retain/entity_processing.py resolve_entities",
+  "hindsight hindsight-api-slim/hindsight_api/engine/memories/pg/entity_resolver.py resolve_entities_batch",
+  "hindsight hindsight-api-slim/hindsight_api/engine/memories/pg/entity_resolver.py _resolve_entities_batch_impl",
+  "hindsight hindsight-api-slim/hindsight_api/engine/memories/pg/entity_resolver.py _resolve_entities_batch_full",
+  "hindsight hindsight-api-slim/hindsight_api/engine/memories/pg/entity_resolver.py _resolve_entities_batch_trigram",
+  "hindsight hindsight-api-slim/hindsight_api/engine/memories/postgres.py resolve_entities",
+]
+
+[[case]]
+query = "nearest neighbour vector search with quantization"
+half = "tune"
+accept = [
+  "turbovec turbovec/src/lib.rs search",
+  "turbovec turbovec/src/lib.rs search_with_mask",
+  "turbovec turbovec/src/search.rs search",
+  "turbovec turbovec/src/id_map.rs search",
+  "turbovec turbovec/src/id_map.rs search_with_allowlist",
+  "turbovec turbovec/src/encode.rs encode",
+  "turbovec turbovec/src/encode.rs quantize_batch",
+  "pgvectorscale pgvectorscale/src/access_method/sbq/quantize.rs quantize",
+  "pgvectorscale pgvectorscale/src/access_method/graph/mod.rs greedy_search_streaming_init",
+  "pgvectorscale pgvectorscale/src/access_method/graph/mod.rs greedy_search_iterate",
+]
+
+[[case]]
+query = "combine keyword and vector search results by reciprocal rank fusion"
+half = "held"
+accept = [
+  "hindsight hindsight-api-slim/hindsight_api/engine/search/fusion.py reciprocal_rank_fusion",
+  "graphiti graphiti_core/search/search_utils.py rrf",
+  "Raven raven/memory_engine/skill_forge/fusion.py rrf_merge_weighted",
+  "Raven raven/agent/task_board/hybrid.py rrf_order",
+  "SurfSense surfsense_local/backend/modules/agent/tool_exposure/ranking.py ranked",
+]
+
+[[case]]
+query = "run a command in a sandbox with restricted filesystem access"
+half = "tune"
+accept = [
+  "codex codex-rs/linux-sandbox/src/bwrap.rs create_bwrap_command_args",
+  "codex codex-rs/cli/src/debug_sandbox.rs run_command_under_linux_sandbox",
+  "codex codex-rs/cli/src/debug_sandbox.rs run_command_under_seatbelt",
+  "codex codex-rs/cli/src/debug_sandbox.rs run_command_under_sandbox",
+  "codex codex-rs/sandboxing/src/seatbelt.rs create_seatbelt_command_args",
+  "codex codex-rs/sandboxing/src/seatbelt.rs create_seatbelt_command_args_with_profile",
+  "codex codex-rs/sandboxing/src/linux.rs create_linux_sandbox_command_args_for_permission_profile",
+  "qwen-code packages/core/src/sandbox/bwrap-execution.ts executeBwrap",
+  "qwen-code packages/core/src/sandbox/landlock-execution.ts executeLandlock",
+  "qwen-code packages/core/src/sandbox/execute-sandbox.ts executeSandbox",
+  "qwen-code packages/core/src/sandbox/private-root-bwrap.ts executePrivateRootBwrap",
+  "deepseek-harness packages/sandbox/sandbox-local/src/index.ts confine",
+  "deepseek-harness packages/sandbox/sandbox-local/src/profiles.ts landlockProfileArgs",
+  "deepseek-harness packages/sandbox/sandbox-local/src/profiles.ts seatbeltProfileArgs",
+  "OpenShell crates/openshell-sandbox/src/sandbox/mod.rs apply",
+  "OpenShell crates/openshell-sandbox/src/sandbox/linux/landlock.rs prepare",
+  "OpenShell crates/openshell-sandbox/src/sandbox/linux/landlock.rs enforce",
+]
+
+[[case]]
+query = "forward a port from the host into a rootless container"
+half = "held"
+accept = [
+  "rootlesskit pkg/port/builtin/parent/parent.go driver.AddPort",
+  "rootlesskit pkg/port/builtin/parent/parent.go driver.RunParentDriver",
+  "rootlesskit pkg/port/builtin/child/child.go childDriver.RunChildDriver",
+  "rootlesskit pkg/port/builtin/child/child.go childDriver.handleConnectRequest",
+  "rootlesskit pkg/port/builtin/parent/tcp/tcp.go Run",
+  "rootlesskit pkg/port/builtin/parent/tcp/tcp.go copyConnToChild",
+  "rootlesskit pkg/port/builtin/parent/udp/udp.go Run",
+  "rootlesskit pkg/port/slirp4netns/slirp4netns.go driver.AddPort",
+  "rootlesskit pkg/port/pasta/pesto.go driver.AddPort",
+]
+
+[[case]]
+query = "apply a patch the model produced to a file"
+half = "tune"
+accept = [
+  "codex codex-rs/apply-patch/src/lib.rs apply_patch",
+  "codex codex-rs/apply-patch/src/lib.rs apply_patch_with_options",
+  "codex codex-rs/apply-patch/src/lib.rs apply_hunks",
+  "codex codex-rs/apply-patch/src/lib.rs apply_hunks_with_options",
+  "codex codex-rs/apply-patch/src/lib.rs apply_hunks_to_files",
+  "pi packages/coding-agent/src/core/tools/edit-diff.ts applyEditsToNormalizedContent",
+  "pi packages/durable/src/tools/edit-diff.ts applyEditsToNormalizedContent",
+  "deepseek-harness packages/fs/fs-patch/src/apply.ts applyHunks",
+]
+
+[[case]]
+query = "truncate long tool output"
+half = "held"
+accept = [
+  "codex codex-rs/utils/string/src/truncate.rs truncate_middle_chars",
+  "codex codex-rs/utils/string/src/truncate.rs truncate_middle_with_marker",
+  "codex codex-rs/utils/string/src/truncate.rs truncate_middle_with_token_budget",
+  "codex codex-rs/utils/output-truncation/src/lib.rs formatted_truncate_text",
+  "codex codex-rs/utils/output-truncation/src/lib.rs truncate_text",
+  "codex codex-rs/utils/output-truncation/src/lib.rs truncate_text_with_plan",
+  "codex codex-rs/utils/output-truncation/src/lib.rs truncate_function_output_payload",
+  "codex codex-rs/utils/output-truncation/src/lib.rs formatted_truncate_function_output_items_with_policy",
+  "codex codex-rs/utils/output-truncation/src/lib.rs truncate_function_output_items_with_policy",
+  "pi packages/coding-agent/src/core/tools/truncate.ts truncateHead",
+  "pi packages/coding-agent/src/core/tools/truncate.ts truncateTail",
+  "pi packages/durable/src/truncate.ts truncateHead",
+  "qwen-code packages/core/src/tools/truncation.ts truncateToolOutput",
+  "qwen-code packages/harness/core/src/services/promptSuggestionService.ts truncateHeadAndTail",
+]
+
+[[case]]
+query = "detect an agent stuck repeating the same tool call"
+half = "tune"
+accept = [
+  "Cline sdk/packages/core/src/runtime/safety/loop-detection.ts checkRepeatedToolCall",
+  "Cline sdk/packages/core/src/runtime/safety/loop-detection.ts LoopDetectionTracker",
+  "deepseek-harness packages/guard/repeat-tool-reminder/src/index.ts observe",
+  "deepseek-harness packages/guard/repeat-tool-reminder/src/index.ts apply",
+  "qwen-code packages/core/src/core/turn.ts findRepeatedDuplicateProviderToolCall",
+  "Raven raven/agent/loop/failure_streak.py loop_break_nudge",
+]
+
+[[case]]
+query = "switch to another API key when rate limited"
+half = "held"
+accept = [
+  "gpt-load internal/scheduler/scheduler.go Iterator.Next",
+  "gpt-load internal/scheduler/scheduler.go Iterator.priorityCandidates",
+  "gpt-load internal/state/quota_cooldown.go CredentialRegistry.SetQuotaCooldown",
+  "gpt-load internal/state/registry.go CredentialRegistry.SetCooldown",
+  "gpt-load internal/state/registry.go CredentialRegistry.SetCooldownWithChange",
+  "gpt-load internal/state/registry.go CredentialRegistry.CollectCredentialCandidates",
+  "gpt-load internal/gateway/handler.go Handler.executeAttempts",
+]
+
+[[case]]
+query = "download a release binary and check its checksum"
+half = "tune"
+accept = [
+  "bazelisk core/core.go downloadBazelToCAS",
+  "bazelisk core/core.go downloadBazelIfNecessary",
+  "bazelisk core/core.go downloadBazel",
+]
+
+[[case]]
+query = "validate an email address in a schema"
+half = "held"
+accept = [
+  "zod packages/zod/src/v4/classic/schemas.ts email",
+  "zod packages/zod/src/v4/mini/schemas.ts email",
+  "zod packages/zod/src/v4/core/api.ts _email",
+  "zod packages/zod/src/v3/types.ts email",
+]
+
+[[case]]
+query = "compute a flexbox layout"
+half = "tune"
+accept = [
+  "taffy src/compute/flexbox.rs compute_flexbox_layout",
+  "taffy src/compute/flexbox.rs compute_preliminary",
+]
+
+[[case]]
+query = "fetch an RSS feed and skip items already seen"
+half = "held"
+accept = [
+  "rssmonster server/services/crawl/orchestration/processArticle.js processArticle",
+  "rssmonster server/services/crawl/identity/articleDuplicateMatcher.js matchArticleDuplicate",
+  "rssmonster server/services/crawl/identity/articleDuplicateMatcher.js buildArticleIdentity",
+  "rssmonster server/services/crawl/identity/findExistingArticle.js findByFeedUrlHash",
+  "rssmonster server/services/crawl/identity/findExistingArticle.js findByFeedNormalizedUrlHash",
+  "rssmonster server/services/crawl/identity/findExistingArticle.js findByUserContentSourceHash",
+  "rssmonster server/services/crawl/identity/findExistingArticle.js findByUserContentTextHash",
+  "tinyfeed app/main.go parseFeeds",
+  "tinyfeed app/main.go parseFeed",
+]
+
+[[case]]
+query = "next date of a recurring task"
+half = "tune"
+accept = [
+  "tududi backend/modules/tasks/recurringTaskService.js calculateNextDueDate",
+  "tududi backend/modules/tasks/recurringTaskService.js calculateDailyRecurrence",
+  "tududi backend/modules/tasks/recurringTaskService.js calculateWeeklyRecurrence",
+  "tududi backend/modules/tasks/recurringTaskService.js calculateMonthlyRecurrence",
+  "tududi backend/modules/tasks/operations/recurring.js calculateNextIterations",
+  "super-productivity src/app/features/task-repeat-cfg/store/get-next-repeat-occurrence.util.ts getNextRepeatOccurrence",
+  "super-productivity src/app/features/task-repeat-cfg/store/get-next-created-occurrence.util.ts getNextCreatedOccurrence",
+]
+
+[[case]]
+query = "current streak of a habit"
+half = "held"
+accept = [
+  "beaverhabits beaverhabits/frontend/streaks.py streaks",
+  "beaverhabits beaverhabits/frontend/components.py habit_streak",
+  "beaverhabits beaverhabits/frontend/components.py compose_habit_streaks",
+  "beaverhabits beaverhabits/frontend/components.py streak_text",
+  "super-productivity src/app/features/simple-counter/get-simple-counter-streak-duration.ts getSimpleCounterStreakDuration",
+  "super-productivity src/app/features/simple-counter/get-simple-counter-streak-duration.ts calculateAvoidSpecificDaysStreak",
+  "super-productivity src/app/features/simple-counter/get-simple-counter-streak-duration.ts calculateWeeklyFrequencyStreak",
+]
+
+[[case]]
+query = "download new emails over IMAP"
+half = "tune"
+accept = [
+  "Raven raven/channels/adapters/email/mailbox.py EmailMailbox.search_fetch",
+  "openship apps/email/server/src/lib/imap-idle.ts bridgeImapIdle",
+  "openship apps/email/server/src/lib/imap-driver.ts listThreads",
+  "qwen-code packages/channels/email/src/managed-email-adapter.ts poll",
+]
+
+[[case]]
+query = "share a file with a link that expires"
+half = "held"
+accept = [
+  "filebrowser share/storage.go Storage.GetByHash",
+  "filebrowser share/storage.go Storage.Gets",
+  "filebrowser share/storage.go Storage.All",
+  "filebrowser share/storage.go Storage.FindByUserID",
+]
+
+[[case]]
+query = "detect that a web page changed"
+half = "tune"
+accept = [
+  "changedetection.io changedetectionio/processors/text_json_diff/processor.py run_changedetection",
+  "changedetection.io changedetectionio/processors/restock_diff/processor.py run_changedetection",
+  "changedetection.io changedetectionio/processors/image_ssim_diff/processor.py run_changedetection",
+]
+
+[[case]]
+query = "collect CPU and memory use of docker containers"
+half = "held"
+accept = [
+  "beszel agent/docker.go dockerManager.getDockerStats",
+  "beszel agent/docker.go dockerManager.updateContainerStats",
+  "beszel agent/docker.go calculateMemoryUsage",
+  "beszel internal/entities/container/container.go ApiStats.CalculateCpuPercentLinux",
+  "beszel internal/entities/container/container.go ApiStats.CalculateCpuPercentPodman",
+]
+
+[[case]]
+query = "ban an IP after repeated failed logins"
+half = "tune"
+accept = [
+  "warpgate warpgate-core/src/login_protection/service.rs record_failed_attempt",
+  "warpgate warpgate-core/src/login_protection/service.rs note_failed_login",
+  "warpgate warpgate-core/src/login_protection/service.rs create_or_update_ip_block",
+  "warpgate warpgate-core/src/login_protection/service.rs calculate_block_duration",
+  "warpgate warpgate-core/src/login_protection/service.rs check_ip_blocked",
+  "changedetection.io changedetectionio/login_throttle.py record_failure",
+  "changedetection.io changedetectionio/login_throttle.py seconds_left",
+  "crowdsec pkg/csprofiles/csprofiles.go Runtime.EvaluateProfile",
+]
+
+[[case]]
+query = "check an access rule between two network nodes"
+half = "held"
+accept = [
+  "headscale hscontrol/types/node.go Node.CanAccess",
+  "headscale hscontrol/types/node.go Node.canAccess",
+  "headscale hscontrol/types/node.go NodeView.CanAccess",
+  "tailscale wgengine/filter/filter.go Filter.Check",
+  "tailscale wgengine/filter/filter.go Filter.CheckTCP",
+  "tailscale wgengine/filter/filter.go Filter.runIn4",
+  "tailscale wgengine/filter/filter.go Filter.runIn6",
+  "tailscale wgengine/filter/match.go matches.match",
+]
