@@ -495,6 +495,64 @@ fn added_import(cx: &Ctx, from: &str, spec: &str) -> Found {
     out
 }
 
+/// What every import of a repo points at: (importing file, spec) to the files, resolved as `map` resolves them.
+pub(crate) fn import_targets(
+    store: &Store,
+    repo: &str,
+) -> Result<HashMap<(String, String), Vec<String>>> {
+    // Files, their imports and the manifests are all a resolution reads; loading parts and calls too would
+    // cost seconds in a large repo.
+    let mut r = Repo {
+        files: Vec::new(),
+        parts: Vec::new(),
+        modules: Vec::new(),
+    };
+    let mut at: HashMap<String, usize> = HashMap::new();
+    let mut st = store.conn.prepare(
+        "SELECT f.path, i.spec FROM files f LEFT JOIN imports i ON i.file_id = f.id
+         WHERE f.repo = ?1 ORDER BY f.path, i.rowid",
+    )?;
+    for row in st.query_map([repo], |x| {
+        Ok((x.get::<_, String>(0)?, x.get::<_, Option<String>>(1)?))
+    })? {
+        let (path, spec) = row?;
+        let i = *at.entry(path.clone()).or_insert_with(|| {
+            r.files.push(File {
+                path,
+                imports: Vec::new(),
+            });
+            r.files.len() - 1
+        });
+        r.files[i].imports.extend(spec);
+    }
+    let mut st = store
+        .conn
+        .prepare("SELECT dir, name, kind FROM modules WHERE repo = ?1 ORDER BY dir")?;
+    for m in st.query_map([repo], |x| {
+        Ok(Module {
+            dir: x.get(0)?,
+            name: x.get(1)?,
+            kind: x.get(2)?,
+        })
+    })? {
+        r.modules.push(m?);
+    }
+    let cx = Ctx::new(&r);
+    let mut out = HashMap::new();
+    for f in &r.files {
+        for spec in &f.imports {
+            let to: Vec<String> = resolve_import(&cx, &f.path, spec)
+                .into_iter()
+                .map(|(path, _)| path)
+                .collect();
+            if !to.is_empty() {
+                out.insert((f.path.clone(), spec.clone()), to);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Import specs among `specs` for `from` that resolve to `to`.
 pub fn resolved_import_specs(
     store: &Store,

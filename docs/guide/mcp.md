@@ -82,6 +82,12 @@ CLI only. Output is the same text as the command line prints. If something fails
 | `map` | `target`, `page` | Modules, units and imports/calls/tests edges of a repo or path prefix; each edge marked `exact` or `by-name`. |
 | `refresh` | none | Re-index changed files now and report counts. |
 
+### Taking code
+
+| Tool | Arguments | Meaning |
+|---|---|---|
+| `take` | `parts` (required), `into` (required), `dry_run`, `own`, `allow_copyleft`, `allow_unresolved`, `without`, `tests`, `references`, `example`, `json` | Copy parts with what they need, their packages, tests and licence into a project, as [`take`](reference.md#take) does; the answer is the same as on the command line. `own` is `copy` or `depend`; `references` takes from the reference store. An `example` is noted and not run. |
+
 ### Checked change requests
 
 These change code through the change plane instead of hand edits: syntax errors, duplicate-shaped new parts and unsafe
@@ -176,6 +182,6 @@ on the command line. These tools do not refresh, and every answer opens by sayin
 
 ## Check that it works
 
-Ask your client to list the server's tools. You should see 56 tools covering the groups above, or those of your `--tools` groups. A call to `find` returns
+Ask your client to list the server's tools. You should see 57 tools covering the groups above, or those of your `--tools` groups. A call to `find` returns
 lines like `path:start-end kind name  signature`; `rules` lists `validity.syntax [invariant]`. If the server does not
 start, see [Troubleshooting](troubleshooting.md).

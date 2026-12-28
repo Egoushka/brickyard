@@ -1,0 +1,159 @@
+# What the closure walk knows about each language without reading any code: names every program may use without
+# declaring them, and how a module name maps to a package. Data, so it can move into the language configuration.
+
+[rust]
+prelude = """
+Option Some None Result Ok Err Vec String Box ToString ToOwned Clone Copy Send Sync Sized Unpin Drop Fn FnMut
+FnOnce AsyncFn AsyncFnMut AsyncFnOnce AsRef AsMut Into From Iterator IntoIterator Extend DoubleEndedIterator
+ExactSizeIterator Default PartialEq PartialOrd Eq Ord TryFrom TryInto FromIterator Debug Hash Future
+IntoFuture drop size_of align_of u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize f32 f64 bool char str _
+"""
+macros = """
+println eprintln print eprint format format_args vec assert assert_eq assert_ne debug_assert debug_assert_eq
+debug_assert_ne panic todo unimplemented unreachable write writeln matches include_str include_bytes include
+env option_env concat stringify file line column module_path cfg compile_error dbg thread_local macro_rules
+"""
+# Attributes and derives the language has of its own.
+attributes = """
+derive cfg cfg_attr test allow deny warn forbid expect must_use inline cold doc ignore should_panic
+non_exhaustive repr path default no_mangle unsafe automatically_derived target_feature track_caller deprecated
+macro_export macro_use used link link_name export_name recursion_limit feature global_allocator proc_macro
+proc_macro_derive proc_macro_attribute bench Debug Clone Copy PartialEq Eq PartialOrd Ord Hash Default rustfmt
+clippy diagnostic
+"""
+# Traits of the standard library whose methods only work when the trait is imported.
+std_traits = """
+Write Read BufRead Seek FromStr Hash Hasher BuildHasher OsStrExt OsStringExt PermissionsExt MetadataExt
+CommandExt OpenOptionsExt FileExt DirEntryExt IsTerminal FromRawFd AsRawFd IntoRawFd AsFd ExitStatusExt Error
+Any Borrow BorrowMut Deref DerefMut Add Sub Mul Div AddAssign ToSocketAddrs Pattern Step Wake
+"""
+# Traits of well known crates, with the methods that need them in scope.
+[rust.crate_traits]
+Context = ["context", "with_context"]
+Parser = ["parse", "try_parse", "parse_from", "try_parse_from"]
+Digest = ["update", "finalize"]
+Itertools = ["join", "sorted", "unique", "chunks", "group_by", "collect_vec", "dedup_by"]
+Buf = ["advance", "remaining", "get_u8", "get_u32"]
+BufMut = ["put", "put_slice", "put_u8", "put_u32"]
+Row = ["get", "try_get"]
+Executor = ["execute", "fetch_one", "fetch_all"]
+OptionalExtension = ["optional"]
+IntoResponse = ["into_response"]
+Engine = ["encode", "decode"]
+
+[python]
+builtins = """
+abs aiter all anext any ascii bin bool breakpoint bytearray bytes callable chr classmethod compile complex
+copyright credits delattr dict dir divmod enumerate eval exec exit filter float format frozenset getattr
+globals hasattr hash help hex id input int isinstance issubclass iter len license list locals map max
+memoryview min next object oct open ord pow print property quit range repr reversed round set setattr slice
+sorted staticmethod str sum super tuple type vars zip __import__ __name__ __file__ __doc__ __package__
+__spec__ __path__ __builtins__ __debug__ __build_class__ __class__ __module__ __qualname__ __annotations__
+__dict__ NotImplemented Ellipsis None True False ArithmeticError AssertionError AttributeError BaseException
+BaseExceptionGroup BlockingIOError BrokenPipeError BufferError BytesWarning ChildProcessError
+ConnectionAbortedError ConnectionError ConnectionRefusedError ConnectionResetError DeprecationWarning EOFError
+EncodingWarning EnvironmentError Exception ExceptionGroup FileExistsError FileNotFoundError FloatingPointError
+FutureWarning GeneratorExit IOError ImportError ImportWarning IndentationError IndexError InterruptedError
+IsADirectoryError KeyError KeyboardInterrupt LookupError MemoryError ModuleNotFoundError NameError
+NotADirectoryError NotImplementedError OSError OverflowError PendingDeprecationWarning PermissionError
+ProcessLookupError RecursionError ReferenceError ResourceWarning RuntimeError RuntimeWarning
+StopAsyncIteration StopIteration SyntaxError SyntaxWarning SystemError SystemExit TabError TimeoutError
+TypeError UnboundLocalError UnicodeDecodeError UnicodeEncodeError UnicodeError UnicodeTranslateError
+UnicodeWarning UserWarning ValueError Warning ZeroDivisionError _
+"""
+# `sys.stdlib_module_names` of CPython 3.13.
+stdlib = """
+__future__ abc aifc antigravity argparse array ast asynchat asyncio asyncore atexit audioop base64 bdb
+binascii bisect builtins bz2 cProfile calendar cgi cgitb chunk cmath cmd code codecs codeop collections
+colorsys compileall concurrent configparser contextlib contextvars copy copyreg crypt csv ctypes curses
+dataclasses datetime dbm decimal difflib dis distutils doctest email encodings ensurepip enum errno
+faulthandler fcntl filecmp fileinput fnmatch fractions ftplib functools gc genericpath getopt getpass gettext
+glob graphlib grp gzip hashlib heapq hmac html http idlelib imaplib imghdr imp importlib inspect io ipaddress
+itertools json keyword linecache locale logging lzma mailbox mailcap marshal math mimetypes mmap modulefinder
+msilib msvcrt multiprocessing netrc nis nntplib nt ntpath nturl2path numbers opcode operator optparse os
+ossaudiodev pathlib pdb pickle pickletools pipes pkgutil platform plistlib poplib posix posixpath pprint
+profile pstats pty pwd py_compile pyclbr pydoc pyexpat queue quopri random re readline reprlib resource
+rlcompleter runpy sched secrets select selectors shelve shlex shutil signal site smtpd smtplib sndhdr socket
+socketserver spwd sqlite3 ssl stat statistics string stringprep struct subprocess sunau symtable sys sysconfig
+syslog tabnanny tarfile telnetlib tempfile termios textwrap this threading time timeit tkinter token tokenize
+tomllib trace traceback tracemalloc tty turtle turtledemo types typing unicodedata unittest urllib uu uuid
+venv warnings wave weakref webbrowser winreg winsound wsgiref xdrlib xml xmlrpc zipapp zipfile zipimport zlib
+zoneinfo
+"""
+# Fixtures pytest gives without a definition.
+fixtures = """
+tmp_path tmp_path_factory tmpdir capsys capfd caplog monkeypatch request recwarn pytestconfig cache
+doctest_namespace record_property self cls
+"""
+
+# Import name to distribution, where they differ.
+[python.import_names]
+yaml = "pyyaml"
+PIL = "pillow"
+bs4 = "beautifulsoup4"
+sklearn = "scikit-learn"
+skimage = "scikit-image"
+cv2 = "opencv-python"
+dotenv = "python-dotenv"
+dateutil = "python-dateutil"
+jwt = "pyjwt"
+telegram = "python-telegram-bot"
+telethon = "Telethon"
+fitz = "pymupdf"
+docx = "python-docx"
+psycopg2 = "psycopg2-binary"
+google = "google-api-python-client"
+OpenSSL = "pyopenssl"
+Crypto = "pycryptodome"
+serial = "pyserial"
+magic = "python-magic"
+mcp = "mcp"
+attr = "attrs"
+
+[typescript]
+globals = """
+AbortController AbortSignal Array ArrayBuffer Atomics BigInt BigInt64Array BigUint64Array Blob Boolean
+BroadcastChannel Buffer ByteLengthQueuingStrategy CompressionStream CountQueuingStrategy Crypto CryptoKey
+CustomEvent DOMException DataView Date DecompressionStream Error EvalError Event EventSource EventTarget File
+FinalizationRegistry Float32Array Float64Array FormData Function Headers Infinity Int16Array Int32Array
+Int8Array Intl Iterator JSON Map Math MessageChannel MessageEvent MessagePort NaN Navigator Number Object
+Performance Promise Proxy RangeError ReadableByteStreamController ReadableStream ReadableStreamBYOBReader
+ReadableStreamDefaultReader ReferenceError Reflect RegExp Request Response Set SharedArrayBuffer String
+SubtleCrypto Symbol SyntaxError TextDecoder TextDecoderStream TextEncoder TextEncoderStream TransformStream
+TypeError URIError URL URLSearchParams Uint16Array Uint32Array Uint8Array Uint8ClampedArray WeakMap WeakRef
+WeakSet WebAssembly WebSocket WritableStream __dirname __filename alert arguments atob btoa
+cancelAnimationFrame clearImmediate clearInterval clearTimeout confirm console crypto decodeURI
+decodeURIComponent document encodeURI encodeURIComponent escape eval exports fetch globalThis history
+indexedDB isFinite isNaN localStorage location module navigator parseFloat parseInt performance process prompt
+queueMicrotask require requestAnimationFrame requestIdleCallback sessionStorage setImmediate setInterval
+setTimeout structuredClone undefined unescape window self screen frames parent top matchMedia getComputedStyle
+MutationObserver ResizeObserver IntersectionObserver Image Audio Notification Worker XMLHttpRequest FileReader
+DOMParser XMLSerializer Node NodeList Element HTMLElement HTMLInputElement HTMLButtonElement HTMLDivElement
+HTMLSpanElement HTMLAnchorElement HTMLFormElement HTMLTextAreaElement HTMLSelectElement HTMLCanvasElement
+HTMLImageElement HTMLDialogElement HTMLTableElement HTMLOptionElement HTMLStyleElement HTMLVideoElement
+HTMLIFrameElement HTMLLabelElement HTMLUListElement HTMLLIElement HTMLPreElement SVGElement SVGSVGElement
+Document Window Text Comment DocumentFragment ShadowRoot CSSStyleSheet CSSStyleDeclaration KeyboardEvent
+MouseEvent PointerEvent TouchEvent WheelEvent InputEvent FocusEvent DragEvent ClipboardEvent SubmitEvent
+StorageEvent CloseEvent ErrorEvent ProgressEvent PopStateEvent HashChangeEvent AnimationEvent TransitionEvent
+UIEvent EventListener CanvasRenderingContext2D DOMRect Selection Range Storage History Location RequestInit
+ResponseInit HeadersInit BodyInit RequestInfo Record Partial Required Readonly Pick Omit Exclude Extract
+NonNullable Parameters ReturnType InstanceType ConstructorParameters Awaited ThisType ThisParameterType
+OmitThisParameter Uppercase Lowercase Capitalize Uncapitalize ReadonlyArray ReadonlyMap ReadonlySet ArrayLike
+Iterable IterableIterator AsyncIterable AsyncIterableIterator AsyncIterator Generator AsyncGenerator
+PromiseLike PromiseSettledResult PropertyKey TemplateStringsArray NodeJS JSX React NoInfer ImportMeta
+ImportMetaEnv bigint ErrorConstructor ErrorOptions PropertyDescriptor PropertyDescriptorMap
+TypedPropertyDescriptor RegExpExecArray RegExpMatchArray ObjectConstructor ArrayConstructor
+FunctionConstructor NumberConstructor StringConstructor BooleanConstructor DateConstructor SymbolConstructor
+PromiseConstructor MapConstructor SetConstructor CallableFunction NewableFunction IArguments
+PromiseFulfilledResult PromiseRejectedResult WeakKey IteratorResult ArrayBufferLike ArrayBufferView
+BufferSource ClassDecorator MethodDecorator PropertyDecorator ParameterDecorator MediaQueryList DOMStringMap
+NodeListOf HTMLCollection FileList BlobPart RequestCredentials ResponseType EventInit AddEventListenerOptions
+FrameRequestCallback IdleDeadline OffscreenCanvas ImageData ImageBitmap AudioContext MediaStream Screen
+Navigation Clipboard ClipboardItem ReadableStreamReadResult TransformStreamDefaultController
+ReadableStreamDefaultController AbortPolicy PerformanceEntry Lock LockManager
+"""
+node_builtins = """
+assert async_hooks buffer child_process cluster console constants crypto dgram diagnostics_channel dns domain
+events fs http http2 https inspector module net os path perf_hooks process punycode querystring readline repl
+sea sqlite stream string_decoder sys test timers tls trace_events tty url util v8 vm wasi worker_threads zlib
+"""

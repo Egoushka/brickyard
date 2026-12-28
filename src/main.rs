@@ -1,9 +1,76 @@
 use anyhow::{Context, Result, bail};
 use brickyard::fresh::{self, Answer, Background};
-use brickyard::{query, references::References, store::Store};
+use brickyard::{
+    query,
+    references::References,
+    store::Store,
+    take::{self, Origin},
+};
 use clap::{Parser, Subcommand};
 use std::io::Write;
 use std::path::PathBuf;
+
+#[derive(clap::Args)]
+struct TakeArgs {
+    /// Parts to take: a name, `repo:name` or `repo:path:line`.
+    #[arg(required = true)]
+    parts: Vec<String>,
+    /// The project folder to take into; it may be empty or not exist yet.
+    #[arg(long)]
+    into: PathBuf,
+    /// Print what would be taken and write nothing.
+    #[arg(long)]
+    dry_run: bool,
+    /// Take copyleft code, whose terms the target then takes on.
+    #[arg(long)]
+    allow_copyleft: bool,
+    /// Write although some names cannot be resolved; they are listed.
+    #[arg(long)]
+    allow_unresolved: bool,
+    /// Stop at this name instead of following it; repeat for several.
+    #[arg(long)]
+    without: Vec<String>,
+    /// Leave the tests behind.
+    #[arg(long)]
+    no_tests: bool,
+    /// Copy your own code although the target could depend on it.
+    #[arg(long, conflicts_with = "depend")]
+    copy: bool,
+    /// Add the dependency instead of a copy.
+    #[arg(long)]
+    depend: bool,
+    /// An input, with the output wanted for it; kept in the report, not run yet.
+    #[arg(long, requires = "example_output")]
+    example_input: Option<String>,
+    /// The output wanted for `--example-input`.
+    #[arg(long, requires = "example_input")]
+    example_output: Option<String>,
+    /// Print JSON instead of text.
+    #[arg(long)]
+    json: bool,
+}
+
+impl TakeArgs {
+    fn answer(&self, origin: Origin) -> Result<String> {
+        let mut options = take::Options::into(&self.into);
+        options.dry_run = self.dry_run;
+        options.allow_copyleft = self.allow_copyleft;
+        options.allow_unresolved = self.allow_unresolved;
+        options.without = self.without.clone();
+        options.tests = !self.no_tests;
+        options.own = if self.depend {
+            Some(take::Own::Depend)
+        } else {
+            self.copy.then_some(take::Own::Copy)
+        };
+        options.example = self
+            .example_input
+            .clone()
+            .zip(self.example_output.clone())
+            .map(|(input, output)| take::Example { input, output });
+        take::answer(origin, &self.parts, &options, self.json)
+    }
+}
 
 #[derive(Parser)]
 #[command(
@@ -377,6 +444,8 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Copy a part and all it needs (helpers, packages, tests, licence) into a project.
+    Take(TakeArgs),
     /// MCP server on stdio.
     Mcp {
         /// Which tools to offer: all, or groups joined by commas: core, read, write, checks, references,
@@ -456,6 +525,8 @@ enum ReferencesCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Copy a part and all it needs into a project. Its code is placed and read, never run.
+    Take(TakeArgs),
     /// Show a hit with its commit and licence, by repo:path:line or name.
     Show {
         /// A `repo:path:line` or name from `references find`.
@@ -475,6 +546,7 @@ fn references(cmd: &ReferencesCmd) -> Result<()> {
             | ReferencesCmd::Eval { .. }
             | ReferencesCmd::Find { .. }
             | ReferencesCmd::Show { .. }
+            | ReferencesCmd::Take(_)
     ) {
         return match References::read(&dir)? {
             Some(refs) => read_references(&refs, cmd),
@@ -502,7 +574,8 @@ fn references(cmd: &ReferencesCmd) -> Result<()> {
         ReferencesCmd::List { .. }
         | ReferencesCmd::Eval { .. }
         | ReferencesCmd::Find { .. }
-        | ReferencesCmd::Show { .. } => {}
+        | ReferencesCmd::Show { .. }
+        | ReferencesCmd::Take(_) => {}
     }
     Ok(())
 }
@@ -535,6 +608,7 @@ fn read_references(refs: &References, cmd: &ReferencesCmd) -> Result<()> {
             print!("{}", refs.find(&words.join(" "), &opts, topics, *json)?);
         }
         ReferencesCmd::Show { at, json } => print!("{}", refs.show(at, *json)?),
+        ReferencesCmd::Take(args) => print!("{}", args.answer(Origin::References(refs))?),
     }
     Ok(())
 }
@@ -939,6 +1013,7 @@ fn cli_mentions(cli: &Cli) -> Vec<String> {
             repo: Some(repo), ..
         } => out.push(repo.clone()),
         Cmd::Show { at, .. } => out.extend(at.iter().cloned()),
+        Cmd::Take(args) => out.extend(args.parts.iter().cloned()),
         Cmd::Callers { name, repo, .. } => out.extend(repo.iter().chain([name]).cloned()),
         Cmd::Text { repo, path, .. } => out.extend(repo.iter().chain(path).cloned()),
         Cmd::Map {
@@ -1450,6 +1525,7 @@ fn main() -> Result<()> {
     // What an answer given before every file was checked says of itself.
     let mut behind: Option<String> = None;
     let out = match cli.cmd {
+        Cmd::Take(args) => args.answer(Origin::Workspace(&store))?,
         Cmd::Find {
             words,
             kind,

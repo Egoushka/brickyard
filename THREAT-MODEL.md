@@ -78,6 +78,19 @@ commands and local report reads (`src/proof.rs`, `src/codex.rs::notify`, `src/tr
 | Triage facts and groups | deterministic correlation with no model, scores or shell interpolation; imported findings keep stable source-scoped IDs derived from source/rule/repo/path/line plus checker ID or ordinal and update mutable fields in place; group status is limited to candidate/confirmed/rejected and proof keys are checked against recorded proofs using the real 24-hex key shape (case-normalized, unknown proof-shaped keys and failed proofs refused); plain text stored/printed as evidence; grouping suggestions shell-quote every argument and only cite known findings; all matched evidence printed with no fixed caps/thresholds; strict MCP schemas and truthful annotations (ledger/timestamp-appending writes are non-idempotent); schema v14 tables dropped on reset | `src/triage.rs`, `src/proof.rs`, `src/store.rs`, `src/mcp.rs` | `tests/triage.rs` import stability/in-place update, lifecycle, proof refusal/casing, frame links, groups, clones, findings/path prefixes, shell-quote and uncapped evidence tests; `tests/mcp.rs` schema/annotation checks, file-input rejection and append-ledger behaviour |
 | Triage process and SQL | `git log` runs with `Command::new("git")` fixed arguments and no shell in the resolved indexed repo root, optional limit parsed as `usize`; all triage SQL uses bound parameters and stable IDs; stack/report files are read only by the local CLI process (`git`/stack/report inputs), while MCP `correlate` accepts raw stack text and indexed paths only and never reads local files; no outbound network or secret reads | `src/triage.rs`, `src/main.rs`, `src/mcp.rs` | `tests/triage.rs` CLI/import/history tests, `tests/mcp.rs` MCP file-input rejection test, code review |
 
+### Taking code into a project
+
+`take` (CLI and MCP) writes into the folder the caller names, which need not be indexed: whoever may call the tool can
+create source files there as the server's user. It writes only below that folder and refuses paths and links that leave
+it. It replaces a whole file only when it wrote that file for the same piece and nobody edited it since. The target's
+manifest and module list are edited, not owned: lines are added to what is there, the answer lists the lines that
+differ, and a file that does not parse is left alone. Every file is written beside its place and then renamed, so a
+failed or killed run can be run again. It builds and runs nothing from the source. Code taken from references is
+untrusted and stays so after it is placed; its dependencies, added to the manifest, run when the target is built.
+A file marked as holding secrets, a copy of one or a link to one is refused before it is read, in the source and in the
+target. Not covered: another process changing the target while `take` runs. Guarded by `src/take/write.rs` (`within`, `write`),
+`src/take/mod.rs` (`finish`) and `tests/take.rs`.
+
 ## 4. Did we do a good enough job
 
 - Gate runs 2026-12-19 on branch `feat/change-requests` (engineering + security). Mechanical fast tier:

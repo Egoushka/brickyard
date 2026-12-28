@@ -343,6 +343,38 @@ up for git is not on that path (see [THREAT-MODEL.md](../../THREAT-MODEL.md)).
 Symlinks and unreadable files are not indexed, and `add` and `update` say how many were skipped. Hidden and
 git-ignored files are skipped, as in `index`.
 
+### take
+
+```bash
+brickyard take PART... --into DIR [--dry-run] [--copy | --depend] [--allow-copyleft] [--allow-unresolved] [--without NAME]... [--no-tests] [--json]
+brickyard references take PART... --into DIR ...
+```
+
+Copies a part and what it needs into another project of the same language: the helpers, types and constants it uses, its
+imports rewritten for the new place, the external packages it needs with the versions the source states (added to the
+target's manifest), the tests that reach it and the licence and notice texts. `PART` is a name, `repo:name` or
+`repo:path:line`; a name that several parts have is an error that lists them. `DIR` may be empty or not exist yet.
+
+The code lands under `taken/` in the target, tests under `tests/`, licence texts under `licences/`, and
+`brickyard-origins.toml` records the repository, commit, path, source hash and licence of every file. Taking again renews
+what the record owns. A file that `take` did not write, or that was edited after it wrote it, stops the whole take: it
+writes nothing until every check has passed. The manifest and the module list of the target are edited instead: the
+answer lists each line added or removed under `edit:`, and one that does not parse stops the take. Files are written
+beside their places and renamed, so an interrupted take is finished by running it again. Nothing from the source is
+built or run.
+
+| Rule | What happens |
+|---|---|
+| A name that cannot be resolved | Refused, with its place and the reason; it is never guessed. With `--allow-unresolved` the piece is written and the name listed as `unresolved`. A name cut with `--without` is listed, not refused. |
+| No licence, or a text that is not recognised | Refused, with the reason. |
+| Copyleft | Refused without `--allow-copyleft`; with it, the report says so. |
+| Your own part, in a package others can depend on | Refused until you choose: `--copy` (a second copy) or `--depend` (writes the dependency and the record, no code). |
+| Target in another language | Prints a porting brief (part, needs, tests, packages) and writes nothing. |
+| A large piece | `cut:` lines name the helpers whose removal (`--without`) drops the most. |
+
+`--dry-run` prints the full list and writes nothing. Rust, Python, TypeScript and JavaScript have closure rules; other
+languages are refused with that answer. Code from `references take` is someone else's: read it before you run it.
+
 ### taste
 
 ```bash
@@ -1219,6 +1251,7 @@ Commands:
   update  Fetch the clones and reindex changed files; all repos without a name
   eval    Count the first-five hits of a labelled question set (eval/references.toml) against the store
   find    Find parts by what they do, in reference repos only
+  take    Copy a part and all it needs into a project. Its code is placed and read, never run
   show    Show a hit with its commit and licence, by repo:path:line or name
   help    Print this message or the help of the given subcommand(s)
 ```
@@ -1301,6 +1334,41 @@ Options:
       --json                 Print JSON instead of text
 ```
 
+### `brickyard references take`
+
+```text
+Copy a part and all it needs into a project. Its code is placed and read, never run
+
+Usage: brickyard references take [OPTIONS] --into <INTO> <PARTS>...
+
+Arguments:
+  <PARTS>...  Parts to take: a name, `repo:name` or `repo:path:line`
+
+Options:
+      --into <INTO>
+          The project folder to take into; it may be empty or not exist yet
+      --dry-run
+          Print what would be taken and write nothing
+      --allow-copyleft
+          Take copyleft code, whose terms the target then takes on
+      --allow-unresolved
+          Write although some names cannot be resolved; they are listed
+      --without <WITHOUT>
+          Stop at this name instead of following it; repeat for several
+      --no-tests
+          Leave the tests behind
+      --copy
+          Copy your own code although the target could depend on it
+      --depend
+          Add the dependency instead of a copy
+      --example-input <EXAMPLE_INPUT>
+          An input, with the output wanted for it; kept in the report, not run yet
+      --example-output <EXAMPLE_OUTPUT>
+          The output wanted for `--example-input`
+      --json
+          Print JSON instead of text
+```
+
 ### `brickyard references show`
 
 ```text
@@ -1346,6 +1414,41 @@ Options:
       --old <OLD>            Its text before the change (`-` reads stdin); left out, every function of the file is new
       --all                  Every candidate with its score, not only the best one above the line
       --json                 Print JSON instead of text
+```
+
+### `brickyard take`
+
+```text
+Copy a part and all it needs (helpers, packages, tests, licence) into a project
+
+Usage: brickyard take [OPTIONS] --into <INTO> <PARTS>...
+
+Arguments:
+  <PARTS>...  Parts to take: a name, `repo:name` or `repo:path:line`
+
+Options:
+      --into <INTO>
+          The project folder to take into; it may be empty or not exist yet
+      --dry-run
+          Print what would be taken and write nothing
+      --allow-copyleft
+          Take copyleft code, whose terms the target then takes on
+      --allow-unresolved
+          Write although some names cannot be resolved; they are listed
+      --without <WITHOUT>
+          Stop at this name instead of following it; repeat for several
+      --no-tests
+          Leave the tests behind
+      --copy
+          Copy your own code although the target could depend on it
+      --depend
+          Add the dependency instead of a copy
+      --example-input <EXAMPLE_INPUT>
+          An input, with the output wanted for it; kept in the report, not run yet
+      --example-output <EXAMPLE_OUTPUT>
+          The output wanted for `--example-input`
+      --json
+          Print JSON instead of text
 ```
 
 ### `brickyard mcp`

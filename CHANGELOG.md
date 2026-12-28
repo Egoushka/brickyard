@@ -4,6 +4,7 @@
 ## Unreleased (2026-12-20)
 
 ### Changed
+- **take:** `brickyard take PART --into DIR` and the MCP tool `take` copy a part into another project with what it uses, its packages, tests and licence, and record where it came from (Rust, Python, TypeScript and JavaScript)
 - **references find:** a repo's own code ranks above vendored copies, which are named as copies; a part names the words it lacks, and the answer is no longer cut to one hit
 - **references eval:** `brickyard references eval <labels.toml>` counts the first five hits of a labelled question set against the store
 - **files that are not UTF-8:** a Latin-1 name is read whole (`café`, not `caf`) by `find`, `show`, `callers`, `text` and `design`, with its signature; the constants in a file outline read the same way
@@ -35,6 +36,7 @@
 - **paged answers:** `dups` and `audit` print totals and one page of at most 8,000 characters; `--page N` (MCP `page`) prints the next; `--json` holds everything
 - **languages by configuration:** `brickyard languages list|check|fetch`; an entry (extensions, pinned WebAssembly grammar, query, sample) adds a language without a new release; 14 entries ship; building now needs Rust 1.95
 - **twins:** `brickyard twins FILE [--old BEFORE]` names the existing function a newly added one copies or seems to repeat; read-only, `--json` for hooks
+- **take:** `brickyard take PART --into DIR` (MCP tool `take`) copies a part with its helpers, packages, tests and licence into another project of the same language and records its origin; `--dry-run` lists everything, code without a licence and names that cannot be resolved are refused, the lines added to the manifest are listed
 - **references reads:** `references find`, `show` and `list` only read the store; after a schema change or on an empty index they name `brickyard references update`, which refills it, in place of refilling it themselves
 - **references for agents:** MCP tools `references_find`, `references_show` and `references_list`, read-only; `--topic` on `find` and `list`; the best hit of each repository comes first; hits carry topics and a link to the file
 - **references:** `brickyard references add|list|remove|update|find|show` searches selected public repositories in a store and clone folder of their own (`BRICKYARD_REFERENCES`), with repo, commit and licence on every hit; github.com repos come as source archives, the code is never built or run

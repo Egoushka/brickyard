@@ -1534,6 +1534,25 @@ pub fn constants(lang: Lang, src: &[u8]) -> Vec<Constant> {
         .collect()
 }
 
+/// The row of the first place the grammar could not read, when there is one.
+pub(crate) fn error_line(node: tree_sitter::Node) -> Option<usize> {
+    if node.is_error() || node.is_missing() {
+        return Some(node.start_position().row);
+    }
+    if !node.has_error() {
+        return None;
+    }
+    let mut cursor = node.walk();
+    node.children(&mut cursor).find_map(error_line)
+}
+
+/// The syntax tree of a file, for code that reads more than its parts.
+pub(crate) fn syntax_tree(lang: Lang, src: &[u8]) -> Option<tree_sitter::Tree> {
+    let mut parser = Parser::new();
+    parser.set_language(&lang.grammar()?).ok()?;
+    parser.parse(src, None)
+}
+
 pub fn parse(lang: Lang, src: &[u8]) -> Vec<Part> {
     parse_file(lang, src).parts
 }

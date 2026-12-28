@@ -143,7 +143,7 @@ cargo install --locked --path .
 
 ## Use it from your coding agent
 
-`brickyard mcp` is an MCP server on stdio with 56 tools in a build from source (35 in release 1.0.0). Add it to your MCP client (Claude Code, Cursor and others) and name the repository it should answer about:
+`brickyard mcp` is an MCP server on stdio with 57 tools in a build from source (35 in release 1.0.0). Add it to your MCP client (Claude Code, Cursor and others) and name the repository it should answer about:
 
 ```text
 {"command": "brickyard", "args": ["mcp", "--root", "/path/to/repo"]}
@@ -167,7 +167,7 @@ Give `--root` more than once, or a manifest with `--manifest repos.toml`, to sea
 | tie a bug to parts, callers and failing tests | `brickyard bug add`, `brickyard correlate` |
 | query a file of design verdicts | `brickyard taste find "muted text"` |
 
-Not in the latest release yet: `text`, `callers`, `show NAME NAME` (several targets at once), `twins`, `check`, `references`, `languages`, `bug add`, `correlate`, `group`, `taste find`, `taste show` and `taste render`. A build from source has them.
+Not in the latest release yet: `text`, `callers`, `show NAME NAME` (several targets at once), `twins`, `check`, `take`, `references`, `languages`, `bug add`, `correlate`, `group`, `taste find`, `taste show` and `taste render`. A build from source has them.
 
 - **Better questions.** Say what the part should do and add words its code probably uses: `brickyard find "refresh git remote state fetch sync poll"`.
 - **Facts and guesses are marked.** Callers and map edges end in `[exact]` or `[by-name]`; `twins` says `is a copy of` for a fact and `may do the job of` for a suggestion.
@@ -176,6 +176,20 @@ Not in the latest release yet: `text`, `callers`, `show NAME NAME` (several targ
 - **Its recall is measured.** `brickyard eval` scores `find` on labelled questions, and CI fails below the baseline.
 
 Every command and its options are in the [reference](docs/guide/reference.md).
+
+## Use code you already have
+
+`brickyard take` copies a part into another project with the helpers it uses, its packages, its tests and its licence,
+and records where it came from.
+
+```sh
+brickyard take slugify --into ../app --dry-run   # the full list: files, packages, tests, unresolved names
+brickyard take slugify --into ../app --copy
+```
+
+It refuses code without a licence, asks before it makes a second copy of code the project could depend on, and writes
+nothing while a name cannot be resolved unless you pass `--allow-unresolved`. It works on Rust, Python, TypeScript and JavaScript. See the
+[reference](docs/guide/reference.md#take).
 
 ## Code you did not write
 

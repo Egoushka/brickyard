@@ -4,6 +4,7 @@ use crate::fresh::{self, Answer};
 use crate::query::{self, FindOpts};
 use crate::references::References;
 use crate::store::Store;
+use crate::take::{self, Origin};
 use crate::toolset::Toolset;
 use rmcp::{
     ServerHandler, ServiceExt,
@@ -111,6 +112,33 @@ pub struct ReferencesShowArgs {
 pub struct ReferencesListArgs {
     /// Only repos with this topic.
     topic: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TakeArgs {
+    /// Parts to take: a name, `repo:name` or `repo:path:line`.
+    parts: Vec<String>,
+    /// The project folder to take into; it may be empty or not exist yet.
+    into: String,
+    /// Print what would be taken and write nothing.
+    dry_run: Option<bool>,
+    /// Take copyleft code, whose terms the target then takes on.
+    allow_copyleft: Option<bool>,
+    /// Write although some names cannot be resolved; they are listed.
+    allow_unresolved: Option<bool>,
+    /// Names to stop at instead of following them.
+    without: Option<Vec<String>>,
+    /// Bring the tests that reach the parts; on by default.
+    tests: Option<bool>,
+    /// For your own code that sits in a package: `copy` it anyway, or `depend` on the package.
+    own: Option<take::Own>,
+    /// An input with the output wanted for it; kept in the report, not run yet.
+    example: Option<take::Example>,
+    /// Take from the reference repos instead of the indexed ones.
+    references: Option<bool>,
+    /// Answer in JSON.
+    json: Option<bool>,
 }
 
 /// One read of the store of reference repos; it is never created here.
@@ -1748,6 +1776,34 @@ impl Server {
         self.with_mentions(&refs, |s| {
             let (text, _ok) = crate::design::guard(s, &files, false, a.receipt.as_deref())?;
             Ok(text)
+        })
+    }
+
+    #[tool(
+        description = "Copy a part and all it needs (helpers, types, packages, tests, licence) into a project of the same language, or get a porting brief for another. Names it cannot resolve are listed, never guessed, and nothing from the source is run. Try dry_run first.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn take(&self, Parameters(a): Parameters<TakeArgs>) -> String {
+        let mut options = take::Options::into(&a.into);
+        options.dry_run = a.dry_run.unwrap_or(false);
+        options.allow_copyleft = a.allow_copyleft.unwrap_or(false);
+        options.allow_unresolved = a.allow_unresolved.unwrap_or(false);
+        options.without = a.without.unwrap_or_default();
+        options.tests = a.tests.unwrap_or(true);
+        options.own = a.own;
+        options.example = a.example;
+        let json = a.json.unwrap_or(false);
+        if a.references.unwrap_or(false) {
+            return references(|r| take::answer(Origin::References(r), &a.parts, &options, json));
+        }
+        let mentions: Vec<&str> = a.parts.iter().map(String::as_str).collect();
+        self.with_mentions(&mentions, |s| {
+            take::answer(Origin::Workspace(s), &a.parts, &options, json)
         })
     }
 

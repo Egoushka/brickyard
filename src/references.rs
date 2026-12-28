@@ -332,6 +332,22 @@ impl References {
         Ok(())
     }
 
+    /// Where a reference repo came from and the commit it holds.
+    pub(crate) fn provenance(&self, name: &str) -> Result<(String, String)> {
+        let repo = self.repo(name)?;
+        Ok((repo.source, repo.commit))
+    }
+
+    /// The licence recorded for one file of a reference repo.
+    pub(crate) fn licence_of(&self, repo: &str, path: &str) -> Result<String> {
+        Ok(self.licences()?.of(repo, path).0)
+    }
+
+    /// The parts of every reference repo, for reading.
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
     fn repos(&self) -> Result<Vec<Repo>> {
         let mut st = self.store.conn.prepare(
             "SELECT name, source, path, cloned, commit_id FROM reference_repos ORDER BY name",
@@ -1475,23 +1491,10 @@ struct Licences {
 }
 
 impl Licences {
-    /// The licence of the file at `path` and what to warn of. A file's own header speaks for it; where the folder
-    /// around it says otherwise both are shown, and the warning is that of the stricter one.
+    /// The licence of the file at `path` and what to warn of.
     fn of(&self, repo: &str, path: &str) -> (String, Option<&'static str>) {
-        let folder = self.folder(repo, path);
-        match self.files.get(&(repo.to_string(), path.to_string())) {
-            Some(file) => match folder {
-                Some(folder) if folder != file => (
-                    format!("{file} by file header, folder {folder}"),
-                    note(&format!("{file}, {folder}")),
-                ),
-                _ => (file.clone(), note(file)),
-            },
-            None => {
-                let folder = folder.unwrap_or(UNKNOWN);
-                (folder.to_string(), note(folder))
-            }
-        }
+        let header = self.files.get(&(repo.to_string(), path.to_string()));
+        licence_over(header.map(String::as_str), self.folder(repo, path))
     }
 
     /// The licence of the nearest directory above `path` that has a licence file.
@@ -1505,6 +1508,25 @@ impl Licences {
             if dir.is_empty() {
                 return None;
             }
+        }
+    }
+}
+
+/// The licence over a file and what to warn of. A file's own header speaks for it; where the folder around it says
+/// otherwise both are shown, and the warning is that of the stricter one.
+pub(crate) fn licence_over(
+    header: Option<&str>,
+    folder: Option<&str>,
+) -> (String, Option<&'static str>) {
+    match (header, folder) {
+        (Some(header), Some(folder)) if folder != header => (
+            format!("{header} by file header, folder {folder}"),
+            note(&format!("{header}, {folder}")),
+        ),
+        (Some(header), _) => (header.to_string(), note(header)),
+        (None, folder) => {
+            let folder = folder.unwrap_or(UNKNOWN);
+            (folder.to_string(), note(folder))
         }
     }
 }
@@ -1526,7 +1548,7 @@ const PERMISSIVE: [&str; 12] = [
 
 /// `licence` is a list of ids or SPDX expressions. Any copyleft id in it marks it, and so does any id that is not
 /// known to be permissive: a choice between two is for the reader to make, not for us.
-fn note(licence: &str) -> Option<&'static str> {
+pub(crate) fn note(licence: &str) -> Option<&'static str> {
     let mut words = licence
         .split([',', ' ', '(', ')'])
         .filter(|w| !w.is_empty());
@@ -1559,7 +1581,7 @@ fn note(licence: &str) -> Option<&'static str> {
 }
 
 /// The `SPDX-License-Identifier` of a source file's header: the comments before its first line of code.
-fn header_licence(mut file: impl BufRead) -> Option<String> {
+pub(crate) fn header_licence(mut file: impl BufRead) -> Option<String> {
     const TAG: &str = "SPDX-License-Identifier:";
     let mut found = BTreeSet::new();
     let mut line = Vec::new();

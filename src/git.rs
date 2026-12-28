@@ -28,6 +28,36 @@ fn run(root: &Path, args: &[&str]) -> Option<Output> {
         .ok()
 }
 
+fn line(root: &Path, args: &[&str]) -> Option<String> {
+    let out = run(root, args)?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !text.is_empty()).then_some(text)
+}
+
+/// The commit a checkout is at.
+pub(crate) fn head(root: &Path) -> Option<String> {
+    line(root, &["rev-parse", "HEAD"])
+}
+
+/// Where a checkout came from, with any user name or token in the address left out.
+pub(crate) fn remote(root: &Path) -> Option<String> {
+    let url = line(root, &["config", "--get", "remote.origin.url"])?;
+    Some(match url.split_once("://") {
+        Some((scheme, rest)) => match rest.split_once('@') {
+            Some((user, host)) if !user.contains('/') => format!("{scheme}://{host}"),
+            _ => url,
+        },
+        None => url,
+    })
+}
+
+/// Whether any of `paths` differs from the commit the checkout is at.
+pub(crate) fn changed(root: &Path, paths: &[&str]) -> bool {
+    let mut args = vec!["status", "--porcelain", "--"];
+    args.extend_from_slice(paths);
+    line(root, &args).is_some()
+}
+
 fn names(out: &[u8]) -> Vec<String> {
     out.split(|&b| b == 0)
         .filter(|p| !p.is_empty())

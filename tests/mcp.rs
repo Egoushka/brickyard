@@ -103,6 +103,7 @@ fn a3_initialize_list_and_call_find() {
             "replace",
             "rules",
             "show",
+            "take",
             "test_result",
             "tests_import",
             "text",
