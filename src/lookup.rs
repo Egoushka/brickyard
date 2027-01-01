@@ -637,6 +637,7 @@ impl<'a> Show<'a> {
                             .map(|p| Candidate {
                                 span: (p.start_byte, p.end_byte),
                                 hit: Hit {
+                                    id: 0,
                                     repo: repo.clone(),
                                     path: path.clone(),
                                     start_line: p.start_line as i64,

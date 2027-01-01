@@ -1,11 +1,12 @@
 # Threat model: brickyard
 
-Last reviewed: 2026-12-20 (gate run on `feat/bug-correlation`)
+Last reviewed: 2027-01-01 (gate run on `feat/s0-b3`)
 
 ## 1. What are we working on
 
 Brickyard is a local Rust CLI and stdio MCP server. It indexes code and design parts from the owner's
-personal and infra repositories into a SQLite store, answers queries, applies checked change requests,
+personal and infra repositories into a SQLite store, answers queries with test/use/copy/change facts,
+finds same implementations, entry points and feature reach across repos, applies checked change requests,
 runs requested proof commands, records coordination state (claims, waivers, ledger), plans/applies
 proof-backed campaigns across repository trees, files board items, stores bug/root-cause triage records,
 imports checker findings/test/coverage facts and caches local git churn/co-change for deterministic
@@ -16,6 +17,8 @@ agent / MCP client --stdio JSON-RPC--> brickyard (src/main.rs, src/mcp.rs)
                                           |-- store + indexed repo files (~/.local/state/brickyard/*.db)
                                           |-- shell proof command in a repo root (src/proof.rs)
                                           |-- local report/stack inputs and `git log` in a repo root (src/triage.rs)
+                                          |-- `git rev-parse`/`diff`/`log` in an indexed repo root (src/partfacts.rs, `same`)
+                                          |-- indexed source spans read for config literals (src/feature.rs)
                                           '-- board command BRICKYARD_BOARD_CMD (src/codex.rs notify)
 ```
 
@@ -39,8 +42,9 @@ files).
 
 **Dangerous functions:** filesystem writes (`src/change.rs`, `src/campaign.rs`, `src/design.rs`); shell
 commands and local report reads (`src/proof.rs`, `src/codex.rs::notify`, `src/triage.rs::history_refresh`,
-`src/main.rs` CLI stack/report inputs; MCP `correlate` never reads local files); SQL via `rusqlite` (`src/store.rs`,
-`src/codex.rs`, `src/coord.rs`, `src/campaign.rs`, `src/triage.rs`); filesystem walks and indexing
+`src/partfacts.rs` git commands, `src/feature.rs` source-span reads, `src/main.rs` CLI stack/report inputs;
+MCP `correlate` never reads local files); SQL via `rusqlite` (`src/store.rs`,
+`src/codex.rs`, `src/coord.rs`, `src/campaign.rs`, `src/triage.rs`, `src/query.rs`, `src/same.rs`); filesystem walks and indexing
 (`src/store.rs`, `src/parse.rs`).
 
 ## 2. What can go wrong
@@ -60,6 +64,9 @@ commands and local report reads (`src/proof.rs`, `src/codex.rs::notify`, `src/tr
 | Untrusted triage facts (finding/test/coverage/stack/git text) reach an agent as instructions or overwrite stable records | T/I | `bug add/show`, `correlate`, `findings import/list`, `tests import`, `coverage import`, `history refresh`, `group *` | floor 19, 20a; S1/S6/S8 |
 | Command or SQL injection through triage IDs, paths, repo names or imported fields | T/E | `bug *`, `group *`, `findings *`, `tests *`, `coverage *`, `history *`, `correlate` | ASVS 1.2.4; floor 13, 26 |
 | Arbitrary local file or history read via a triage argument | I | CLI stack/report inputs (`--stack FILE`, `stack:FILE`, existing-file target), `history refresh` current_dir; MCP `correlate` rejects file paths/targets | local-caller boundary; S8 |
+| Arbitrary local file or git history read through `find`, `same`, `feature` or `dups` | I | `src/partfacts.rs` runs `git rev-parse`/`diff`/`log` in the resolved indexed repo root when `same` prints change dates; `src/feature.rs` reads indexed source spans through `Store::abs`; indexing reads only indexed roots | local-caller boundary; fixed arguments; no shell |
+| Untrusted source text, paths, names or config literals from the index reach an agent as instructions | T/I | `find` facts suffix, `same`, `feature`, `dups` output | floor 19, 20a; S8 |
+| SQL injection through new `dups` filters, `same` query or `feature` target/name | T | CLI/MCP strings (`dups` target/repo/lang/group, `same` query/repo/lang, `feature` name/target) | ASVS 1.2.4; floor 13 |
 
 ## 3. What are we going to do about it
 
@@ -77,6 +84,7 @@ commands and local report reads (`src/proof.rs`, `src/codex.rs::notify`, `src/tr
 | Duplicate parallel work | cross-tree duplicate guard; claims are one conditional upsert with scope/agent/expiry predicate (expired takeover, same-agent refresh) and `claims` is read-only; shared ledger; SQLite busy timeout, WAL switch retried on busy during parallel fresh-store opens, immediate transactions for schema init and refresh, atomic board reservation | `src/coord.rs`, `src/codex.rs`, `src/store.rs`, `src/change.rs` | `tests/slices.rs` concurrent claim/expired takeover/concurrent notify |
 | Triage facts and groups | deterministic correlation with no model, scores or shell interpolation; imported findings keep stable source-scoped IDs derived from source/rule/repo/path/line plus checker ID or ordinal and update mutable fields in place; group status is limited to candidate/confirmed/rejected and proof keys are checked against recorded proofs using the real 24-hex key shape (case-normalized, unknown proof-shaped keys and failed proofs refused); plain text stored/printed as evidence; grouping suggestions shell-quote every argument and only cite known findings; all matched evidence printed with no fixed caps/thresholds; strict MCP schemas and truthful annotations (ledger/timestamp-appending writes are non-idempotent); schema v14 tables dropped on reset | `src/triage.rs`, `src/proof.rs`, `src/store.rs`, `src/mcp.rs` | `tests/triage.rs` import stability/in-place update, lifecycle, proof refusal/casing, frame links, groups, clones, findings/path prefixes, shell-quote and uncapped evidence tests; `tests/mcp.rs` schema/annotation checks, file-input rejection and append-ledger behaviour |
 | Triage process and SQL | `git log` runs with `Command::new("git")` fixed arguments and no shell in the resolved indexed repo root, optional limit parsed as `usize`; all triage SQL uses bound parameters and stable IDs; stack/report files are read only by the local CLI process (`git`/stack/report inputs), while MCP `correlate` accepts raw stack text and indexed paths only and never reads local files; no outbound network or secret reads | `src/triage.rs`, `src/main.rs`, `src/mcp.rs` | `tests/triage.rs` CLI/import/history tests, `tests/mcp.rs` MCP file-input rejection test, code review |
+| Part facts, `same`, `feature`, scoped `dups` | `same` git facts run `Command::new("git")` with `-C` on the resolved indexed repo root and fixed arguments, no shell; one `git log --name-only` pass per repo cached by HEAD in the `changed`/`heads` tables; `feature` reads only indexed file spans resolved through `Store::abs` and emits only trimmed config-like literals (non-empty, no whitespace, known extension/filename), never raw source; all new SQL is bound parameters; entry tables `entries`, `entry_roots`, `entry_refs`, `heads`, `changed` are added through `ADDED_TABLES` without a schema version bump and `PARSER_VERSION` 2 reparses files once; output lines carry only paths, names, facts and config literals as data; `dups --group` accepts a shape-hash prefix only | `src/partfacts.rs`, `src/same.rs`, `src/feature.rs`, `src/entry.rs`, `src/query.rs`, `src/store.rs`, `src/mcp.rs` | `tests/consolidate.rs` workspace/facts/same/dups/feature and extensionless refresh tests, `tests/mcp.rs` schema/annotations, code review |
 
 ### Taking code into a project
 
@@ -157,6 +165,18 @@ target. Not covered: another process changing the target while `take` runs. Guar
   agent file, wired fixture check, usage counters) is updated and tested in the workspace worktree
   (workspace PR body records the mechanical check outputs). Landing and installing the 1.0.0 devbox
   binary plus live verification happen after the brickyard PR merges; the PR body records those checks.
+- Consolidation follow-up (`feat/s0-b3`): adds part facts to `find`, `same`, scoped `dups`, `feature`
+  and entry-point tables (`entries`, `entry_roots`, `entry_refs`, `heads`, `changed`) through
+  `ADDED_TABLES` without a schema bump and `PARSER_VERSION` 2; `same` runs fixed
+  `git rev-parse`/`diff`/`log` commands on an indexed repo root, and `feature` reads indexed source
+  spans through `Store::abs` to name config literals; all new SQL uses bound parameters. Gate round 1
+  (engineering + security) found `same` shape mates ignored `--repo`/`--lang`, missing tests for those
+  filters, `dups` language/group/path-prefix scopes, entry-point families and Python/Node shebangs, a
+  fixed 120-char config literal cap, stop-word-only `feature` matching every entry, and this
+  threat-model update missing. Fixed: shape mates apply both filters; named tests added in
+  `tests/consolidate.rs`, `src/entry.rs`, `src/parse.rs`; cap removed; empty query words match
+  nothing; threat model updated. Security gate round 1 passed S1-S9 with S10 fixed by this update;
+  final round 2 verdict recorded in the PR body.
 - Next review trigger: a new MCP tool or schema change, a new outbound fetch or secret path, a new write
   target outside indexed repo trees, a new imported local-input format or git command, or a change to
   proof/notify command execution.

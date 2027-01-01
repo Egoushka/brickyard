@@ -180,10 +180,40 @@ pub struct MapArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DupsArgs {
+    /// A repo name, `repo:path/prefix` or a path prefix: only groups with a copy there.
+    target: Option<String>,
+    /// Only groups with a copy in this repo.
+    repo: Option<String>,
+    /// Only copies in this language.
+    lang: Option<String>,
+    /// Only groups whose copies sit in two or more repos.
+    across: Option<bool>,
     /// List every same-shape group instead of cutting at the largest drop.
     all: Option<bool>,
+    /// The members of the group whose shape hash starts with this prefix (see JSON shape_hash).
+    group: Option<String>,
     /// Which page of a long answer (from 1).
     page: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SameArgs {
+    /// The capability in plain words ("price of a turn", "retry with backoff").
+    query: String,
+    /// Only this repo.
+    repo: Option<String>,
+    /// Only this language.
+    lang: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FeatureArgs {
+    /// An entry point (a route, CLI command, MCP tool name, hook or job); omit to list the entry points of the target.
+    name: Option<String>,
+    /// A repo name, `repo:path/prefix` or a path prefix to look in.
+    target: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1635,13 +1665,51 @@ impl Server {
     )]
     async fn dups(&self, Parameters(a): Parameters<DupsArgs>) -> String {
         let all = a.all.unwrap_or(false);
+        let opts = query::DupOpts {
+            target: a.target,
+            repo: a.repo,
+            lang: a.lang,
+            across: a.across.unwrap_or(false),
+            all,
+            group: a.group.clone(),
+        };
         self.with(|s| {
-            let groups = query::dups(s, all)?;
+            let groups = query::dups_scoped(s, &opts)?;
             Ok(match crate::indexed::nothing(s)? {
                 Some(none) if groups.is_empty() => none,
-                _ => query::dup_lines(&groups, all, a.page.unwrap_or(1)),
+                _ => query::dup_lines(&groups, all || a.group.is_some(), a.page.unwrap_or(1)),
             })
         })
+    }
+
+    #[tool(
+        description = "Every implementation of a capability across the repos, built for recall: matches on any word of the query (stemmed, identifiers split), cuts nothing by score. Parts of the same or a renamed shape are one line naming their repos; then single parts with facts; parts matching only by file name come last.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn same(&self, Parameters(a): Parameters<SameArgs>) -> String {
+        let opts = crate::same::SameOpts {
+            repo: a.repo,
+            lang: a.lang,
+        };
+        self.with(|s| crate::same::same(s, &a.query, &opts))
+    }
+
+    #[tool(
+        description = "Everything one entry point reaches: the entry (HTTP route, CLI command, MCP tool, hook, scheduled job), the parts reached through calls, the tests that reach them and the config files touched. Without a name, lists the entry points of the target.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn feature(&self, Parameters(a): Parameters<FeatureArgs>) -> String {
+        self.with(|s| crate::feature::feature(s, a.name.as_deref(), a.target.as_deref()))
     }
 
     #[tool(

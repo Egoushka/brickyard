@@ -42,6 +42,27 @@ impl Lang {
         })
     }
 
+    /// Language of an extensionless script from its first line: `#!/usr/bin/env python3`, `#!/bin/sh`.
+    pub fn from_shebang(line: &str) -> Option<Lang> {
+        let mut words = line.strip_prefix("#!")?.split_whitespace();
+        let base = |w: &str| w.rsplit('/').next().unwrap_or(w).to_string();
+        let mut prog = base(words.next()?);
+        if prog == "env" {
+            // `env -S node`, `env FOO=1 python3`: the first word that is neither a flag nor an assignment.
+            prog = base(words.find(|w| !w.starts_with('-') && !w.contains('='))?);
+        }
+        // `python3.11` is python.
+        let prog = prog.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        Some(match prog {
+            "python" => Lang::Python,
+            "node" | "nodejs" => Lang::JavaScript,
+            "sh" | "bash" | "dash" | "ash" | "ksh" | "zsh" => {
+                languages::of("script.sh").filter(|l| l.name() == "bash")?
+            }
+            _ => return None,
+        })
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Lang::Rust => "rust",
@@ -2211,6 +2232,32 @@ mod tests {
         );
         let p = parse(Lang::JavaScript, src.as_bytes());
         assert!(p.iter().any(|p| p.name == "after"));
+    }
+
+    #[test]
+    fn shebang_names_python_node_and_shells() {
+        assert_eq!(
+            Lang::from_shebang("#!/usr/bin/env python3"),
+            Some(Lang::Python)
+        );
+        assert_eq!(
+            Lang::from_shebang("#!/usr/bin/python3.11"),
+            Some(Lang::Python)
+        );
+        assert_eq!(
+            Lang::from_shebang("#!/usr/bin/env -S node --experimental"),
+            Some(Lang::JavaScript)
+        );
+        assert_eq!(
+            Lang::from_shebang("#!/usr/bin/node"),
+            Some(Lang::JavaScript)
+        );
+        assert_eq!(
+            Lang::from_shebang("#!/bin/sh").map(|l| l.name()),
+            crate::languages::of("script.sh").map(|l| l.name())
+        );
+        assert_eq!(Lang::from_shebang("#!/usr/bin/env ruby"), None);
+        assert_eq!(Lang::from_shebang("not a shebang"), None);
     }
 
     #[test]

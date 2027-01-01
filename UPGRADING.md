@@ -6,6 +6,10 @@ Versions follow [semantic versioning](https://semver.org): a patch (`x.y.Z`) is 
 
 ## 1.0.0 to the next release
 
+- `find` lines now end with `| facts` (tested by, used in, copies and repos, last change), and ties in text rank order tested and used parts first. A script that parses a line should cut at ` | `.
+- `dups` takes an optional target and `--repo`, `--lang`, `--across` and `--group`; output stays one page of group blocks.
+- New: `same`, `feature` (CLI and MCP tools), and entry tables in the index; existing files are parsed again on the next refresh because the parser version moved to 2. Nothing to run.
+- `brickyard mcp` now offers 59 tools in a build from source.
 - Test results, coverage, waivers, bugs, campaigns and the ledger move out of the index into a facts database on the first
   open. Nothing to run. With a `repos.toml` it is `.brickyard/facts.db` beside that file: include the folder in your
   backup. A binary older than this one still writes the old tables; the next newer one moves those rows, and the older

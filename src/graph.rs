@@ -594,8 +594,23 @@ pub(crate) fn with_ts_resolver<T>(
 pub(crate) fn family(path: &str) -> &'static str {
     match Lang::from_path(path) {
         Some(Lang::TypeScript | Lang::Tsx | Lang::JavaScript) => "js",
-        Some(lang) => lang.name(),
+        Some(lang) => family_of_lang(lang.name()),
         None => "other",
+    }
+}
+
+/// Calls do not cross languages: a Rust `run()` never reaches a Python `run`. TypeScript and JavaScript call each
+/// other; Bash and shell scripts are one family.
+pub fn family_of_lang(lang: &str) -> &'static str {
+    match lang {
+        "rust" => "rust",
+        "python" => "python",
+        "typescript" | "javascript" => "js",
+        "go" => "go",
+        "csharp" => "csharp",
+        "shell" | "bash" => "shell",
+        "kotlin" => "kotlin",
+        _ => "other",
     }
 }
 
@@ -657,7 +672,7 @@ pub(crate) fn edges_naming(store: &Store, repo: &str, name: &str) -> Result<Vec<
     ))
 }
 
-fn is_container(kind: &str) -> bool {
+pub fn is_container(kind: &str) -> bool {
     matches!(
         kind,
         "impl" | "class" | "struct" | "trait" | "interface" | "record" | "enum"
@@ -701,6 +716,73 @@ fn imports_of(r: &Repo) -> Imports {
         }
     }
     (out, imported)
+}
+
+/// A repo's files and modules without its parts: enough to say which files a file imports.
+pub struct Sight {
+    repo: Repo,
+    imported: std::cell::OnceCell<Vec<Vec<(usize, &'static str)>>>,
+}
+
+impl Sight {
+    pub fn load(store: &Store, repo: &str) -> Result<Sight> {
+        let mut files: Vec<File> = Vec::new();
+        let mut at: HashMap<i64, usize> = HashMap::new();
+        let mut st = store
+            .conn
+            .prepare("SELECT id, path FROM files WHERE repo = ?1 ORDER BY path")?;
+        for r in st.query_map([repo], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })? {
+            let (id, path) = r?;
+            at.insert(id, files.len());
+            files.push(File {
+                path,
+                imports: Vec::new(),
+            });
+        }
+        let mut st = store.conn.prepare(
+            "SELECT i.file_id, i.spec FROM imports i JOIN files f ON f.id = i.file_id WHERE f.repo = ?1 ORDER BY i.rowid",
+        )?;
+        for r in st.query_map([repo], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })? {
+            let (fid, spec) = r?;
+            if let Some(&i) = at.get(&fid) {
+                files[i].imports.push(spec);
+            }
+        }
+        let mut modules = Vec::new();
+        let mut st = store
+            .conn
+            .prepare("SELECT dir, name, kind FROM modules WHERE repo = ?1 ORDER BY dir")?;
+        for r in st.query_map([repo], |r| {
+            Ok(Module {
+                dir: r.get(0)?,
+                name: r.get(1)?,
+                kind: r.get(2)?,
+            })
+        })? {
+            modules.push(r?);
+        }
+        Ok(Sight {
+            repo: Repo {
+                files,
+                parts: Vec::new(),
+                modules,
+            },
+            imported: std::cell::OnceCell::new(),
+        })
+    }
+
+    /// How `from` imports `to` (both repo-relative paths), if it does.
+    pub fn imports(&self, from: &str, to: &str) -> Option<&'static str> {
+        let files = &self.repo.files;
+        let f = files.binary_search_by(|x| x.path.as_str().cmp(from)).ok()?;
+        let t = files.binary_search_by(|x| x.path.as_str().cmp(to)).ok()?;
+        let links = self.imported.get_or_init(|| imports_of(&self.repo).1);
+        links[f].iter().find(|(j, _)| *j == t).map(|(_, how)| *how)
+    }
 }
 
 /// Calls resolved one calling part at a time. A name may be defined by many parts and called from many places, so the
@@ -1219,7 +1301,20 @@ fn repo_counts(store: &Store) -> Result<Vec<RepoCount>> {
     Ok(out)
 }
 
-fn in_scope(path: &str, prefix: &str) -> bool {
+/// A target as `map` and `dups` read it: `repo`, `repo:path/prefix` or a path prefix over every repo.
+pub fn split_target(store: &Store, t: &str) -> (Option<String>, String) {
+    let (head, tail) = t.split_once(':').unwrap_or((t, ""));
+    match store
+        .roots
+        .iter()
+        .find(|r| r.name == head && !head.is_empty())
+    {
+        Some(r) => (Some(r.name.clone()), tail.trim_matches('/').to_string()),
+        None => (None, t.trim_matches('/').to_string()),
+    }
+}
+
+pub fn in_scope(path: &str, prefix: &str) -> bool {
     prefix.is_empty() || path == prefix || path.starts_with(&format!("{prefix}/"))
 }
 

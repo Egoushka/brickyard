@@ -194,15 +194,50 @@ enum Cmd {
     },
     /// Same-shape parts, most duplicated lines first.
     Dups {
+        /// `repo`, `repo:path/prefix` or a path prefix: only groups with a copy there.
+        target: Option<String>,
+        /// Only groups with a copy in this repo.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Only copies in this language.
+        #[arg(long)]
+        lang: Option<String>,
+        /// Only groups whose copies sit in two or more repos.
+        #[arg(long)]
+        across: bool,
         /// Print every group, not one page of them.
         #[arg(long)]
         all: bool,
+        /// The members of the group whose shape hash starts with this prefix (see --json).
+        #[arg(long)]
+        group: Option<String>,
         /// Which page of a long answer to print.
         #[arg(long, default_value_t = 1)]
         page: usize,
         /// Print every group as JSON instead of one page of text.
         #[arg(long, conflicts_with = "page")]
         json: bool,
+    },
+    /// Every implementation of a capability across repos, grouped by shape, with facts. Favours recall: any
+    /// query word matches, nothing is cut by score.
+    Same {
+        /// What the capability does, in plain words: any word matches after stemming and splitting identifiers.
+        words: Vec<String>,
+        /// Only parts in this repo.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Only parts in this language.
+        #[arg(long)]
+        lang: Option<String>,
+    },
+    /// Everything one entry point (route, CLI command, MCP tool, hook, job) reaches: parts, tests, config.
+    /// No name: list the entry points of the target.
+    Feature {
+        /// An entry point name or path word; without it, every entry point is listed.
+        name: Vec<String>,
+        /// A repo name, `repo:path/prefix` or a path prefix to look in.
+        #[arg(long)]
+        target: Option<String>,
     },
     /// Files and parts per language.
     Stats,
@@ -1545,7 +1580,8 @@ fn main() -> Result<()> {
             };
             let words = words.join(" ");
             let (out, said) = fresh::answer(&mut store, check, |store| {
-                let hits = query::find(store, &words, &opts)?;
+                let found = query::find_facts(store, &words, &opts)?;
+                let hits: Vec<query::Hit> = found.iter().map(|f| f.hit.clone()).collect();
                 let weak = query::none_fits(store, &words, &hits)?;
                 Ok(Answer {
                     text: if json {
@@ -1553,7 +1589,7 @@ fn main() -> Result<()> {
                     } else {
                         match brickyard::indexed::nothing(store)? {
                             Some(none) if hits.is_empty() => none,
-                            _ => query::found(store, &hits, &opts, weak)?,
+                            _ => query::found_from(store, &found, &opts, weak)?,
                         }
                     },
                     used: query::files_of(&hits),
@@ -1629,14 +1665,40 @@ fn main() -> Result<()> {
             out
         }
         Cmd::Dups {
-            all, json: true, ..
-        } => pretty(&query::dups(&store, all)?)?,
-        Cmd::Dups { all, page, .. } => {
-            let groups = query::dups(&store, all)?;
-            match brickyard::indexed::nothing(&store)? {
-                Some(none) if groups.is_empty() => none,
-                _ => query::dup_lines(&groups, all, page),
+            target,
+            repo,
+            lang,
+            across,
+            all,
+            group,
+            page,
+            json,
+        } => {
+            let opts = query::DupOpts {
+                target,
+                repo,
+                lang,
+                across,
+                all,
+                group: group.clone(),
+            };
+            let groups = query::dups_scoped(&store, &opts)?;
+            if json {
+                pretty(&groups)?
+            } else {
+                match brickyard::indexed::nothing(&store)? {
+                    Some(none) if groups.is_empty() => none,
+                    _ => query::dup_lines(&groups, all || group.is_some(), page),
+                }
             }
+        }
+        Cmd::Same { words, repo, lang } => {
+            let opts = brickyard::same::SameOpts { repo, lang };
+            brickyard::same::same(&store, &words.join(" "), &opts)?
+        }
+        Cmd::Feature { name, target } => {
+            let name = name.join(" ");
+            brickyard::feature::feature(&store, Some(name.as_str()), target.as_deref())?
         }
         Cmd::Stats => query::stats(&store)?,
         Cmd::Change { file, dry_run } => {

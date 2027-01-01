@@ -86,7 +86,7 @@ brickyard find WORDS... [--kind KIND] [--lang LANG] [--limit N]
 | `--lang LANG` | Only this language: `rust`, `python`, `typescript`, `javascript`, `go`, `csharp`. |
 | `--limit N` | Return exactly N results. Without it, the count is cut at the largest score drop. |
 
-Output is one line per part: `path:start-end kind qname  signature`. If nothing matches, it prints `no match`. If the query has no searchable words (empty, or only stop words), it fails with `Error: no searchable words in ""` and exit code 1.
+Output is one line per part: `path:start-end kind qname  signature`, then ` | ` and its facts: tested by, used in, copies and repos, last change. Inside a tier of close text scores, tested and used parts come first. If nothing matches, it prints `no match`. If the query has no searchable words (empty, or only stop words), it fails with `Error: no searchable words in ""` and exit code 1.
 
 ### show
 
@@ -148,10 +148,26 @@ brickyard callers NAME [--repo NAME] [--all]
 ### dups
 
 ```bash
-brickyard dups [--all]
+brickyard dups [TARGET] [--repo REPO] [--lang LANG] [--across] [--all] [--group GROUP]
 ```
 
-Groups parts that have the same shape, most duplicated lines first. It prints `N duplicated lines, M parts` for each group, then one line per member. Without `--all` it cuts at the largest drop; `--all` lists every group. If there are none, it prints `no same-shape parts`.
+Groups parts that have the same shape, most duplicated lines first. It prints `N duplicated lines, M parts` for each group, then one line per member. Without `--all` it cuts at the largest drop; `--all` lists every group. If there are none, it prints `no same-shape parts`. `TARGET` is `repo`, `repo:path/prefix` or a path prefix and keeps groups with a copy there; every copy of such a group is still listed. `--repo` and `--lang` narrow the scope, `--across` keeps groups whose copies sit in two or more repos, and `--group HASH` lists one group's members.
+
+### same
+
+```bash
+brickyard same WORDS... [--repo REPO] [--lang LANG]
+```
+
+Matches any query word after stop words, simple stemming and identifier splitting, and prints every implementation of a capability across repos. Parts of the same or a renamed shape become one line naming their repos and part names; remaining parts are listed with facts, and parts matching only by path are grouped by folder. Nothing is cut by score.
+
+### feature
+
+```bash
+brickyard feature [NAME...] [--target TARGET]
+```
+
+Starts at an entry point (HTTP route, CLI command, MCP tool, hook, scheduled job) and prints the parts its handlers reach, through exact then by-name calls, the tests that reach them, and the config files they touch. With no name it lists the entry points of the target or workspace.
 
 ### twins
 
@@ -497,12 +513,48 @@ Options:
 ```text
 Same-shape parts, most duplicated lines first
 
-Usage: brickyard dups [OPTIONS]
+Usage: brickyard dups [OPTIONS] [TARGET]
+
+Arguments:
+  [TARGET]  `repo`, `repo:path/prefix` or a path prefix: only groups with a copy there
 
 Options:
+      --repo <REPO>          Only groups with a copy in this repo
+      --lang <LANG>          Only copies in this language
+      --across               Only groups whose copies sit in two or more repos
       --all                  Print every group, not one page of them
+      --group <GROUP>        The members of the group whose shape hash starts with this prefix (see --json)
       --page <PAGE>          Which page of a long answer to print [default: 1]
       --json                 Print every group as JSON instead of one page of text
+```
+
+### `brickyard same`
+
+```text
+Every implementation of a capability across repos, grouped by shape, with facts. Favours recall: any query word matches, nothing is cut by score
+
+Usage: brickyard same [OPTIONS] [WORDS]...
+
+Arguments:
+  [WORDS]...  What the capability does, in plain words: any word matches after stemming and splitting identifiers
+
+Options:
+      --repo <REPO>          Only parts in this repo
+      --lang <LANG>          Only parts in this language
+```
+
+### `brickyard feature`
+
+```text
+Everything one entry point (route, CLI command, MCP tool, hook, job) reaches: parts, tests, config. No name: list the entry points of the target
+
+Usage: brickyard feature [OPTIONS] [NAME]...
+
+Arguments:
+  [NAME]...  An entry point name or path word; without it, every entry point is listed
+
+Options:
+      --target <TARGET>      A repo name, `repo:path/prefix` or a path prefix to look in
 ```
 
 ### `brickyard stats`

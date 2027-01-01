@@ -4,7 +4,10 @@
 /// Every tool is in exactly one group.
 pub const GROUPS: &[(&str, &[&str])] = &[
     ("core", &["find", "show", "callers", "edit", "audit"]),
-    ("read", &["text", "map", "dups", "refresh"]),
+    (
+        "read",
+        &["text", "map", "dups", "same", "feature", "refresh"],
+    ),
     (
         "write",
         &["add", "replace", "rename", "delete", "move", "take"],

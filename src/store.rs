@@ -1,5 +1,6 @@
 //! SQLite store and incremental refresh.
 
+use crate::entry;
 use crate::parse::{self, Lang, Part};
 use anyhow::{Context, Result};
 use rayon::prelude::*;
@@ -110,7 +111,7 @@ const SCHEMA_VERSION: i64 = 15;
 
 /// Bumped when what is read out of a file changes. The tables stay: a file whose rows were written by another
 /// version is read again at the next refresh, and nothing else in the database is touched.
-pub(crate) const PARSER_VERSION: i64 = 1;
+pub(crate) const PARSER_VERSION: i64 = 2;
 
 const CONN_PRAGMAS: &str = "PRAGMA synchronous=NORMAL;";
 const SCHEMA: &str = "
@@ -183,12 +184,29 @@ CREATE TABLE IF NOT EXISTS file_language(repo TEXT NOT NULL, path TEXT NOT NULL,
   PRIMARY KEY(repo, path)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS parsed_by(repo TEXT NOT NULL, path TEXT NOT NULL, design INTEGER NOT NULL,
   hash TEXT NOT NULL, version INTEGER NOT NULL, PRIMARY KEY(repo, path, design)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS refs_name ON refs(name);
+CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL, line INTEGER NOT NULL,
+  kind TEXT NOT NULL, label TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS entries_file ON entries(file_id);
+CREATE TABLE IF NOT EXISTS entry_roots(entry_id INTEGER NOT NULL, part_id INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS entry_roots_entry ON entry_roots(entry_id);
+CREATE INDEX IF NOT EXISTS entry_roots_part ON entry_roots(part_id);
+CREATE TABLE IF NOT EXISTS entry_refs(entry_id INTEGER NOT NULL, name TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS entry_refs_entry ON entry_refs(entry_id);
+CREATE INDEX IF NOT EXISTS entry_refs_name ON entry_refs(name);
+CREATE TABLE IF NOT EXISTS heads(repo TEXT PRIMARY KEY, head TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS changed(repo TEXT NOT NULL, path TEXT NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(repo, path));
 ";
-const ADDED_TABLE_NAMES: [&str; 4] = [
+const ADDED_TABLE_NAMES: [&str; 9] = [
     "proof_files",
     "components_pending",
     "file_language",
     "parsed_by",
+    "entries",
+    "entry_roots",
+    "entry_refs",
+    "heads",
+    "changed",
 ];
 const ADDED_PROOF_COLUMNS: [&str; 2] = ["tree_hash", "evidence_hash"];
 
@@ -640,7 +658,12 @@ fn sync_root(
     let (listed, mut refused) = crate::git::files(&root.path)?;
     let listed: Vec<String> = listed
         .into_iter()
-        .filter(|rel| (Lang::from_path(rel).is_some() || is_manifest(rel)) && own(rel))
+        .filter(|rel| {
+            (Lang::from_path(rel).is_some()
+                || script_lang(&root.path.join(rel), rel).is_some()
+                || is_manifest(rel))
+                && own(rel)
+        })
         .collect();
     refused.retain(|rel| own(rel));
     let mut moved = Moved {
@@ -657,7 +680,7 @@ fn sync_root(
                 _ => fresh.push(rel),
             }
         }
-        if Lang::from_path(rel).is_some() && !known.contains_key(&key) {
+        if lang_of(&root.path.join(rel), rel).is_some() && !known.contains_key(&key) {
             fresh.push(rel);
         }
     }
@@ -679,7 +702,7 @@ fn sync_root(
     }
     for rel in fresh {
         let path = root.path.join(rel);
-        if let (Some(lang), Some((mtime, size))) = (Lang::from_path(rel), stamp(&path)) {
+        if let (Some(lang), Some((mtime, size))) = (lang_of(&path, rel), stamp(&path)) {
             let key = (root.name.clone(), rel.clone());
             moved.candidates.push((key, path, lang, mtime, size));
         }
@@ -691,7 +714,7 @@ fn sync_root(
             Some((mtime, size)) => {
                 let (_, had_mtime, had_size, _) = known[&key];
                 if (mtime, size) != (had_mtime, had_size) {
-                    match Lang::from_path(rel) {
+                    match lang_of(&path, rel) {
                         Some(lang) => moved.candidates.push((key, path, lang, mtime, size)),
                         // Its language is no longer configured.
                         None => moved.removed.push(key),
@@ -724,6 +747,7 @@ struct Parsed {
     parts: Vec<Part>,
     imports: Vec<String>,
     errors: Vec<parse::SyntaxError>,
+    entries: Vec<entry::Entry>,
 }
 
 /// A manifest file seen in the walk: it makes a module of its directory.
@@ -733,6 +757,29 @@ struct Manifest {
     mtime: i64,
     size: i64,
     abs: PathBuf,
+}
+
+/// Language of an extensionless file from its shebang. Only the first line is read, and only when the file
+/// starts with `#!`.
+fn script_lang(path: &Path, rel: &str) -> Option<Lang> {
+    use std::io::{BufRead, Read};
+    if rel.rsplit('/').next()?.contains('.') {
+        return None;
+    }
+    let mut f = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let mut magic = [0u8; 2];
+    f.read_exact(&mut magic).ok()?;
+    if &magic != b"#!" {
+        return None;
+    }
+    let mut line = Vec::new();
+    f.read_until(b'\n', &mut line).ok()?;
+    Lang::from_shebang(&format!("#!{}", String::from_utf8_lossy(&line)))
+}
+
+/// A file's language from its extension or, for an extensionless script, its shebang.
+fn lang_of(path: &Path, rel: &str) -> Option<Lang> {
+    Lang::from_path(rel).or_else(|| script_lang(path, rel))
 }
 
 fn is_manifest(rel: &str) -> bool {
@@ -935,21 +982,27 @@ type FileRows = HashMap<(String, String), (i64, i64, i64, String)>;
 
 /// What the index holds of each file, of the repos in `only` when given. One read by another parser version, or parsed
 /// under another description of its language than today's, has a stamp and hash that no file has, so it is read again.
-fn known_files(conn: &Connection, only: Option<&BTreeSet<String>>) -> rusqlite::Result<FileRows> {
+/// `abs` resolves a stored repo and path to the file on disk, for languages read from a file's first line.
+fn known_files(
+    conn: &Connection,
+    only: Option<&BTreeSet<String>>,
+    abs: &dyn Fn(&str, &str) -> PathBuf,
+) -> rusqlite::Result<FileRows> {
     let all = "SELECT f.repo, f.path, f.id, f.mtime, f.size, f.hash, l.revision, p.version FROM files f
                LEFT JOIN file_language l ON l.repo=f.repo AND l.path=f.path
                LEFT JOIN parsed_by p ON p.repo=f.repo AND p.path=f.path AND p.design=0 AND p.hash=f.hash";
     let row = |r: &rusqlite::Row| {
+        let repo: String = r.get(0)?;
         let path: String = r.get(1)?;
         let parsed_as: Option<String> = r.get(6)?;
         let ours = r.get::<_, Option<i64>>(7)? == Some(PARSER_VERSION);
-        let held =
-            if ours && parsed_as.as_deref() == Lang::from_path(&path).and_then(Lang::revision) {
-                (r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)
-            } else {
-                (r.get(2)?, -1, -1, String::new())
-            };
-        Ok(((r.get(0)?, path), held))
+        let revision = lang_of(&abs(&repo, &path), &path).and_then(Lang::revision);
+        let held = if ours && parsed_as.as_deref() == revision {
+            (r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)
+        } else {
+            (r.get(2)?, -1, -1, String::new())
+        };
+        Ok(((repo, path), held))
     };
     let Some(repos) = only else {
         return conn.prepare(all)?.query_map([], row)?.collect();
@@ -1453,13 +1506,14 @@ impl Store {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
                 })
                 .optional()?;
+            let disk = self.abs(repo, path);
             let read = match row {
                 Some((mtime, size, parsed_as, version)) => {
                     version == Some(PARSER_VERSION)
-                        && stamp(&self.abs(repo, path)) == Some((mtime, size))
-                        && parsed_as.as_deref() == Lang::from_path(path).and_then(Lang::revision)
+                        && stamp(&disk) == Some((mtime, size))
+                        && parsed_as.as_deref() == lang_of(&disk, path).and_then(Lang::revision)
                 }
-                None => crate::parse::Lang::from_path(path).is_none(),
+                None => lang_of(&disk, path).is_none(),
             };
             if !read {
                 return Ok(true);
@@ -1475,7 +1529,16 @@ impl Store {
     /// time one of those changes was made.
     pub fn sync(&mut self) -> Result<Option<SystemTime>> {
         let began = SystemTime::now();
-        let known = known_files(&self.conn, None)?;
+        let roots = &self.roots;
+        let fallback = &self.root;
+        let abs = |repo: &str, rel: &str| -> PathBuf {
+            roots
+                .iter()
+                .find(|r| r.name == repo)
+                .map_or(fallback, |r| &r.path)
+                .join(rel)
+        };
+        let known = known_files(&self.conn, None, &abs)?;
         let indexed = self.indexed_repos()?;
         let active = self.active_roots(&indexed);
         if known.is_empty() || !active.iter().all(|r| crate::git::checkout(&r.path)) {
@@ -1545,7 +1608,7 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let known_now = known_files(&tx, None)?;
+        let known_now = known_files(&tx, None, &abs)?;
         let mut components = write_parsed(
             &tx,
             &parsed,
@@ -1606,7 +1669,16 @@ impl Store {
         let (t0, began) = (Instant::now(), SystemTime::now());
         type Key = (String, String);
         let mut changed = BTreeSet::new();
-        let known = known_files(&self.conn, only)?;
+        let roots = &self.roots;
+        let fallback = &self.root;
+        let abs = |repo: &str, rel: &str| -> PathBuf {
+            roots
+                .iter()
+                .find(|r| r.name == repo)
+                .map_or(fallback, |r| &r.path)
+                .join(rel)
+        };
+        let known = known_files(&self.conn, only, &abs)?;
         let known_repos = self.indexed_repos()?;
         // Worktrees are metadata until targeted or already indexed; indexing hundreds of stale sessions
         // on every workspace refresh is not a cache, it is a full duplicate copy of every checkout.
@@ -1660,7 +1732,7 @@ impl Store {
                         .unwrap_or(path)
                         .to_string_lossy()
                         .replace('\\', "/");
-                    let lang = Lang::from_path(&rel);
+                    let lang = lang_of(path, &rel);
                     let manifest = is_manifest(&rel);
                     let design = crate::design::is_design_file(&rel);
                     let unsupported_design = crate::design::is_unsupported_design_file(&rel);
@@ -1756,7 +1828,7 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let known_now = known_files(&tx, only)?;
+        let known_now = known_files(&tx, only, &abs)?;
         let mut components_changed =
             write_parsed(&tx, &parsed, &known_now, &mut out, &mut changed)?;
         // A lookup refresh reparsed component sources since the design facts were last built. A refresh of some
@@ -1843,6 +1915,10 @@ fn parse_changed(candidates: Vec<Candidate>, known: &FileRows) -> (Vec<(Parsed, 
                 _ => Some(parse::try_parse_file(lang, &src)?),
             };
             let ms = t.elapsed().as_secs_f64() * 1e3;
+            let entries = parsed
+                .as_ref()
+                .map(|p| entry::scan(lang.name(), &rel, &parse::readable(&src), &p.parts))
+                .unwrap_or_default();
             let (parts, imports, errors) = parsed
                 .map(|p| (p.parts, p.imports, p.errors))
                 .unwrap_or_default();
@@ -1857,6 +1933,7 @@ fn parse_changed(candidates: Vec<Candidate>, known: &FileRows) -> (Vec<(Parsed, 
                     parts,
                     imports,
                     errors,
+                    entries,
                 },
                 ms,
             ))
@@ -1941,6 +2018,7 @@ fn write_parsed(
         }
         let path_words = format!("{} {}", p.repo, p.rel);
         let path_words = parse::split_words(&path_words).join(" ");
+        let mut part_ids: Vec<i64> = Vec::with_capacity(p.parts.len());
         for part in &p.parts {
             tx.execute(
                 "INSERT INTO parts(file_id, lang, kind, name, qname, sig, doc, start_line, end_line,
@@ -1962,6 +2040,7 @@ fn write_parsed(
                 ],
             )?;
             let id = tx.last_insert_rowid();
+            part_ids.push(id);
             for c in &part.calls {
                 tx.execute(
                     "INSERT INTO refs(part_id, name, recv) VALUES(?1,?2,?3)",
@@ -1978,6 +2057,25 @@ fn write_parsed(
                     path_words
                 ],
             )?;
+        }
+        for e in &p.entries {
+            tx.execute(
+                "INSERT INTO entries(file_id, line, kind, label) VALUES(?1,?2,?3,?4)",
+                params![file_id, e.line as i64, e.kind, e.label],
+            )?;
+            let eid = tx.last_insert_rowid();
+            for &r in e.roots.iter().filter_map(|r| part_ids.get(*r)) {
+                tx.execute(
+                    "INSERT INTO entry_roots(entry_id, part_id) VALUES(?1,?2)",
+                    params![eid, r],
+                )?;
+            }
+            for name in &e.refs {
+                tx.execute(
+                    "INSERT INTO entry_refs(entry_id, name) VALUES(?1,?2)",
+                    params![eid, name],
+                )?;
+            }
         }
     }
     Ok(components_changed)
@@ -2007,6 +2105,13 @@ fn drop_file_parts(tx: &rusqlite::Transaction, file_id: i64) -> Result<()> {
     )?;
     tx.execute("DELETE FROM imports WHERE file_id=?1", [file_id])?;
     tx.execute("DELETE FROM syntax_errors WHERE file_id=?1", [file_id])?;
+    for t in ["entry_roots", "entry_refs"] {
+        tx.execute(
+            &format!("DELETE FROM {t} WHERE entry_id IN (SELECT id FROM entries WHERE file_id=?1)"),
+            [file_id],
+        )?;
+    }
+    tx.execute("DELETE FROM entries WHERE file_id=?1", [file_id])?;
     tx.execute("DELETE FROM parts WHERE file_id=?1", [file_id])?;
     Ok(())
 }

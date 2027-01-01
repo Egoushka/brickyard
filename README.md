@@ -143,7 +143,7 @@ cargo install --locked --path .
 
 ## Use it from your coding agent
 
-`brickyard mcp` is an MCP server on stdio with 57 tools in a build from source (35 in release 1.0.0). Add it to your MCP client (Claude Code, Cursor and others) and name the repository it should answer about:
+`brickyard mcp` is an MCP server on stdio with 59 tools in a build from source (35 in release 1.0.0). Add it to your MCP client (Claude Code, Cursor and others) and name the repository it should answer about:
 
 ```text
 {"command": "brickyard", "args": ["mcp", "--root", "/path/to/repo"]}
@@ -160,16 +160,22 @@ Give `--root` more than once, or a manifest with `--manifest repos.toml`, to sea
 | search text, config and docs too | `brickyard text "connection refused" RETRY_LIMIT` |
 | see who uses a name | `brickyard callers parse_config` |
 | see modules and how they depend on each other | `brickyard map` |
-| list copies, renamed ones included | `brickyard dups` |
+| list copies, renamed ones included | `brickyard dups`, narrowed with `--repo`, `--lang`, `--across` or a target |
+| find every implementation of a capability across repos | `brickyard same price of a turn` |
+| follow a feature from entry point to calls, tests and config | `brickyard feature` |
 | check whether a file you changed repeats something | `brickyard twins src/a.rs` |
 | check a whole change before it lands | `brickyard check --dir . --base origin/main --at ship` |
 | turn on one more language | `brickyard languages fetch kotlin` |
 | tie a bug to parts, callers and failing tests | `brickyard bug add`, `brickyard correlate` |
 | query a file of design verdicts | `brickyard taste find "muted text"` |
 
-Not in the latest release yet: `text`, `callers`, `show NAME NAME` (several targets at once), `twins`, `check`, `take`, `references`, `languages`, `bug add`, `correlate`, `group`, `taste find`, `taste show` and `taste render`. A build from source has them.
+Not in the latest release yet: `text`, `callers`, `show NAME NAME` (several targets at once), `twins`, `check`, `take`, `references`, `languages`, `same`, `feature`, `bug add`, `correlate`, `group`, `taste find`, `taste show` and `taste render`. A build from source has them.
 
 - **Better questions.** Say what the part should do and add words its code probably uses: `brickyard find "refresh git remote state fetch sync poll"`.
+- **Usage in the answer.** Each `find` line ends with facts: tested by, used in, copies and repos, last change. Ties in text rank order tested and used parts first, and facts counted from names alone say "about N".
+- **Every implementation of a capability.** `brickyard same` matches any word of the query (stemmed, identifiers split), groups renamed copies with the repos they live in, then lists the rest by part or folder.
+- **A feature end to end.** `brickyard feature NAME` starts at an HTTP route, CLI command, MCP tool, hook or scheduled job and follows calls to the parts it reaches, its tests and the config files it touches.
+- **Scoped duplicates and workspace indexing.** `dups` takes a repo, path or language scope and `--across` keeps copies that span repos. A `[workspace]` root indexes the manifest directory once, skipping every repo folder, and extensionless scripts get a language from their `#!` line.
 - **Facts and guesses are marked.** Callers and map edges end in `[exact]` or `[by-name]`; `twins` says `is a copy of` for a fact and `may do the job of` for a suggestion.
 - **It stays current.** Each answer checks the files it names against the disk, and only changed files are parsed again. The index lives in `$XDG_STATE_HOME/brickyard/`, outside your working tree.
 - **What cannot be rebuilt is kept apart.** Test results, waivers and bugs sit in a [second database](docs/guide/reference.md#index) that no index rebuild touches.

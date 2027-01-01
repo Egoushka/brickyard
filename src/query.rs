@@ -2,7 +2,9 @@
 
 use crate::budget;
 use crate::copies;
+use crate::graph;
 use crate::parse::split_words;
+use crate::partfacts::{self as facts, Facts};
 use crate::store::Store;
 use anyhow::{Context, Result, bail};
 use rusqlite::{params, params_from_iter};
@@ -13,6 +15,9 @@ use std::fmt::Write;
 /// One code part. Serialized as is by every `--json` read command.
 #[derive(Debug, Clone, Serialize)]
 pub struct Hit {
+    /// Row id of the part in this store.
+    #[serde(skip)]
+    pub id: i64,
     /// Repo name in a workspace store; empty in a per-root store.
     pub repo: String,
     pub path: String,
@@ -44,6 +49,7 @@ const HIT_COLS_LEN: usize = 12;
 
 fn hit_row(r: &rusqlite::Row) -> rusqlite::Result<Hit> {
     Ok(Hit {
+        id: 0,
         repo: r.get(0)?,
         path: r.get(1)?,
         start_line: r.get(2)?,
@@ -65,7 +71,12 @@ pub fn repo_hits(store: &Store, repo: &str) -> Result<HashMap<i64, Hit>> {
     let mut st = store.conn.prepare(&format!(
         "SELECT {HIT_COLS}, p.id FROM parts p JOIN files f ON f.id = p.file_id WHERE f.repo = ?1"
     ))?;
-    let rows = st.query_map([repo], |r| Ok((r.get(HIT_COLS_LEN)?, hit_row(r)?)))?;
+    let rows = st.query_map([repo], |r| {
+        let id: i64 = r.get(HIT_COLS_LEN)?;
+        let mut hit = hit_row(r)?;
+        hit.id = id;
+        Ok((id, hit))
+    })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -133,7 +144,7 @@ const TEST: f64 = 0.6;
 pub(crate) const COPY: f64 = TEST;
 
 // Words that carry no intent in a natural-language query.
-const STOP: &[&str] = &[
+pub const STOP: &[&str] = &[
     "a",
     "an",
     "the",
@@ -377,11 +388,13 @@ fn matching(
     write!(sql, " ORDER BY s DESC LIMIT {}", n.min(i64::MAX as usize))?;
     let mut st = store.conn.prepare(&sql)?;
     let rows = st.query_map(params_from_iter(args.iter()), |r| {
+        let id: i64 = r.get(HIT_COLS_LEN + 1)?;
         let hit = Hit {
+            id,
             score: r.get(HIT_COLS_LEN)?,
             ..hit_row(r)?
         };
-        Ok((r.get(HIT_COLS_LEN + 1)?, hit))
+        Ok((id, hit))
     })?;
     let hits = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     let matched = hits.len();
@@ -446,6 +459,7 @@ fn shares(
         .map(|(score, id)| {
             let hit = one.query_row([id], |r| {
                 Ok(Hit {
+                    id,
                     score,
                     ..hit_row(r)?
                 })
@@ -538,18 +552,79 @@ pub fn lines(hits: &[Hit]) -> String {
     hits.iter().map(|h| h.line() + "\n").collect()
 }
 
+/// A hit with the facts computed for it.
+pub struct Found {
+    pub hit: Hit,
+    pub facts: Facts,
+}
+
+/// Tier of each score, best first: a new tier starts where the relative drop to the next score is bigger than
+/// the list's own average drop, so scores that differ by noise (the same words in two copies) share a tier.
+fn tiers(scores: &[f64]) -> Vec<usize> {
+    let drops: Vec<f64> = scores
+        .windows(2)
+        .map(|w| ((w[0] - w[1]) / w[0].abs().max(f64::MIN_POSITIVE)).max(0.0))
+        .collect();
+    let mean = drops.iter().sum::<f64>() / drops.len().max(1) as f64;
+    let mut tier = 0;
+    let mut out = vec![0];
+    for d in drops {
+        if d > mean {
+            tier += 1;
+        }
+        out.push(tier);
+    }
+    out.truncate(scores.len());
+    out
+}
+
+/// A list of hits with facts, ordered by text first (score tiers) and facts second (tested, then how much reaches
+/// the part) inside a tier.
+fn with_facts(store: &Store, hits: Vec<Hit>) -> Result<Vec<Found>> {
+    let facts = facts::of(store, &hits, false)?;
+    let scores: Vec<f64> = hits.iter().map(|h| h.score).collect();
+    let tier = tiers(&scores);
+    let mut found: Vec<(usize, Found)> = tier
+        .into_iter()
+        .zip(hits.into_iter().zip(facts))
+        .map(|(t, (hit, facts))| (t, Found { hit, facts }))
+        .collect();
+    found.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| b.1.facts.rank().cmp(&a.1.facts.rank()))
+    });
+    Ok(found.into_iter().map(|(_, f)| f).collect())
+}
+
+/// `find` with facts: the same hits as `find`, ordered by text first (score tiers) and facts second (tested,
+/// then how much reaches the part) inside a tier.
+pub fn find_facts(store: &Store, query: &str, opts: &FindOpts) -> Result<Vec<Found>> {
+    let hits = find(store, query, opts)?;
+    with_facts(store, hits)
+}
+
+pub fn found_lines(found: &[Found]) -> String {
+    if found.is_empty() {
+        return "no match\n".into();
+    }
+    found
+        .iter()
+        .map(|f| format!("{}  | {}\n", f.hit.line(), f.facts.text()))
+        .collect()
+}
+
 const NOTHING_FITS: &str =
     "nothing matches this well: each part below shares only a little of what was asked\n";
 
-/// What `find` prints: `lines`, one page of them at most unless a number was asked for. `weak` is `none_fits`.
-pub fn found(store: &Store, hits: &[Hit], opts: &FindOpts, weak: bool) -> Result<String> {
-    if hits.is_empty()
+/// What `find` prints: one line per hit with its facts, one page at most unless a number was asked for.
+pub fn found_from(store: &Store, found: &[Found], opts: &FindOpts, weak: bool) -> Result<String> {
+    if found.is_empty()
         && let Some(why) = never_matches(store, opts)?
     {
         return Ok(why);
     }
     let mut out = String::from(if weak { NOTHING_FITS } else { "" });
-    let all = lines(hits);
+    let all = found_lines(found);
     if opts.limit.is_some() || out.len() + all.len() <= budget::PAGE {
         return Ok(out + &all);
     }
@@ -565,9 +640,15 @@ pub fn found(store: &Store, hits: &[Hit], opts: &FindOpts, weak: bool) -> Result
     let _ = writeln!(
         out,
         "{} more: pass --limit (MCP limit) for them",
-        hits.len() - kept
+        found.len() - kept
     );
     Ok(out)
+}
+
+/// What `find` prints for raw hits: facts are computed and the result is ranked again inside each text tier.
+pub fn found(store: &Store, hits: &[Hit], opts: &FindOpts, weak: bool) -> Result<String> {
+    let found = with_facts(store, hits.to_vec())?;
+    found_from(store, &found, opts, weak)
 }
 
 /// The line for a kind or language filter that no part of the index has.
@@ -791,6 +872,119 @@ pub fn dups(store: &Store, all: bool) -> Result<Vec<DupGroup>> {
         groups.truncate(largest_drop(&v) + 1);
     }
     Ok(groups)
+}
+
+/// Which parts a `dups` scope keeps.
+#[derive(Debug, Default, Clone)]
+pub struct DupOpts {
+    /// `repo`, `repo:path/prefix` or a path prefix, as in `map`.
+    pub target: Option<String>,
+    pub repo: Option<String>,
+    pub lang: Option<String>,
+    /// Only groups whose copies sit in two or more repos.
+    pub across: bool,
+    /// Every group, still one page of the text answer.
+    pub all: bool,
+    /// The members of one group, by shape hash (a prefix is enough).
+    pub group: Option<String>,
+}
+
+fn in_dup_scope(h: &Hit, store: &Store, opts: &DupOpts) -> bool {
+    if opts.repo.as_ref().is_some_and(|r| *r != h.repo) {
+        return false;
+    }
+    let Some(t) = &opts.target else { return true };
+    let (repo, prefix) = graph::split_target(store, t);
+    repo.is_none_or(|r| r == h.repo) && graph::in_scope(&h.path, &prefix)
+}
+
+/// Same-shape parts (renamed-identifier clones), most duplicated lines first, narrowed by scope and language.
+/// The scope picks groups with a copy inside it; every copy of those groups counts, wherever it is.
+pub fn dups_scoped(store: &Store, opts: &DupOpts) -> Result<Vec<DupGroup>> {
+    indexed(store)?;
+    let mut st = store.conn.prepare(&format!(
+        "SELECT {HIT_COLS} FROM parts p JOIN files f ON f.id = p.file_id
+         WHERE p.shash IN (SELECT shash FROM parts GROUP BY shash HAVING count(*) > 1)
+           AND (?1 IS NULL OR p.lang = ?1)
+         ORDER BY p.shash, f.repo, f.path, p.start_line",
+    ))?;
+    let mut groups: Vec<DupGroup> = Vec::new();
+    for hit in st.query_map([&opts.lang], hit_row)? {
+        let hit = hit?;
+        if groups.last().is_none_or(|g| g.shape_hash != hit.shash) {
+            groups.push(DupGroup {
+                dup_lines: 0,
+                shape_hash: hit.shash.clone(),
+                members: Vec::new(),
+            });
+        }
+        groups.last_mut().expect("pushed").members.push(hit);
+    }
+    for g in &mut groups {
+        crate::store::one_checkout(&mut g.members, None, |h| {
+            [&h.repo, &h.path, &h.qname, &h.shash]
+        });
+    }
+    groups.retain(|g| g.members.len() > 1);
+    if let Some(prefix) = &opts.group {
+        groups.retain(|g| g.shape_hash.starts_with(prefix.as_str()));
+    } else {
+        groups.retain(|g| g.members.iter().any(|h| in_dup_scope(h, store, opts)));
+        if opts.across {
+            groups.retain(|g| {
+                let mut repos: Vec<&str> = g.members.iter().map(|h| h.repo.as_str()).collect();
+                repos.sort_unstable();
+                repos.dedup();
+                repos.len() > 1
+            });
+        }
+    }
+    for g in &mut groups {
+        let sizes: Vec<i64> = g
+            .members
+            .iter()
+            .map(|h| h.end_line - h.start_line + 1)
+            .collect();
+        g.dup_lines = sizes.iter().sum::<i64>() - sizes.iter().max().copied().unwrap_or(0);
+    }
+    groups.sort_by(|a, b| {
+        b.dup_lines
+            .cmp(&a.dup_lines)
+            .then_with(|| a.shape_hash.cmp(&b.shape_hash))
+    });
+    if !opts.all && opts.group.is_none() && !groups.is_empty() {
+        let v: Vec<f64> = groups.iter().map(|g| g.dup_lines as f64).collect();
+        groups.truncate(largest_drop(&v) + 1);
+    }
+    Ok(groups)
+}
+
+/// Which members of a group a line names: the first in each repo, then the next ones until the count reaches
+/// `want`.
+pub fn spread(members: &[Hit], want: usize) -> Vec<bool> {
+    let n = members.len();
+    let mut pick = vec![false; n];
+    let mut seen = std::collections::HashSet::new();
+    for (i, h) in members.iter().enumerate() {
+        if seen.insert(h.repo.as_str()) {
+            pick[i] = true;
+        }
+    }
+    let have = pick.iter().filter(|p| **p).count();
+    for p in pick
+        .iter_mut()
+        .filter(|p| !**p)
+        .take(want.saturating_sub(have))
+    {
+        *p = true;
+    }
+    pick
+}
+
+/// How many copies of a group a line names: the square root of the copies (at least two), the way candidate
+/// depth grows.
+pub fn names(n: usize) -> usize {
+    ((n as f64).sqrt().ceil() as usize).max(2).min(n)
 }
 
 /// The totals and one page of the groups. `all` says whether `groups` is every group or stops at the largest drop.
